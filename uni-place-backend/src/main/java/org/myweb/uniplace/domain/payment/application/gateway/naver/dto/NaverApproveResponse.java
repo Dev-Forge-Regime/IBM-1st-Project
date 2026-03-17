@@ -1,7 +1,6 @@
 package org.myweb.uniplace.domain.payment.application.gateway.naver.dto;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.JsonNode;
 import lombok.Getter;
 
 @Getter
@@ -23,6 +22,22 @@ public class NaverApproveResponse {
         private String paymentId;
 
         @JsonProperty("detail")
-        private JsonNode detail;
+        private Detail detail;
+    }
+
+    @Getter
+    public static class Detail {
+
+        @JsonProperty("paymentId")
+        private String paymentId;
+
+        @JsonProperty("merchantPayKey")
+        private String merchantPayKey;
+
+        @JsonProperty("admissionState")
+        private String admissionState;
+
+        @JsonProperty("totalPayAmount")
+        private Integer totalPayAmount;
     }
 }
