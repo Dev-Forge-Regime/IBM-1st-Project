@@ -163,6 +163,8 @@ function normalizeViewportScaleArtifacts() {
 
 export default function App() {
   const { user } = useAuth();
+  const chatRole = (user?.userRole || user?.role || 'guest').toLowerCase();
+  const chatKey = JSON.stringify([user?.userId ?? user?.id ?? null, chatRole]);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -398,14 +400,11 @@ export default function App() {
       </Routes>
 
       {/* 챗봇 — 어드민이면 AdminChatBot만, 일반 유저면 ChatBot만 */}
-      {user?.userRole === 'ADMIN' ||
-      user?.role === 'ADMIN' ||
-      user?.userRole === 'admin' ||
-      user?.role === 'admin' ? (
-        <AdminChatBot user={user} />
+      {chatRole === 'admin' ? (
+        <AdminChatBot key={chatKey} user={user} />
       ) : (
         <ChatBot
-          key={user?.userId ?? user?.id ?? 'guest'}
+          key={chatKey}
           user={user}
           geminiApiKey={GEMINI_API_KEY}
           useBackend={USE_BACKEND_AI}

@@ -2,15 +2,23 @@ package org.myweb.uniplace.domain.ai.application.gateway;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.EnumSet;
+import java.util.Set;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.ai.exception.AiServiceException;
+import org.myweb.uniplace.domain.user.domain.entity.User;
+import org.myweb.uniplace.domain.user.repository.UserRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
+import org.myweb.uniplace.global.security.AuthUser;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
@@ -18,12 +26,24 @@ import org.springframework.web.client.RestClient;
 @Component
 public class AiGatewayImpl implements AiGateway {
 
+    private static final Set<AiIntent> POLICY_SEARCH_INTENTS = EnumSet.of(
+        AiIntent.AI_AGENT_RAG_SEARCH, AiIntent.AI_AGENT_CHATBOT, AiIntent.GENERAL_QA,
+        AiIntent.ADMIN_CHATBOT, AiIntent.VOICE_CHATBOT
+    );
+
     private final RestClient restClient;
     private final AiGatewayProperties properties;
+    private final UserRepository users;
+    private final String internalToken;
 
-    public AiGatewayImpl(@Qualifier("aiRestClient") RestClient restClient, AiGatewayProperties properties) {
+    public AiGatewayImpl(
+        @Qualifier("aiRestClient") RestClient restClient, AiGatewayProperties properties,
+        UserRepository users, @Value("${ai.internal.token:}") String internalToken
+    ) {
         this.restClient = restClient;
         this.properties = properties;
+        this.users = users;
+        this.internalToken = internalToken.strip();
     }
 
     @Override
@@ -38,6 +58,7 @@ public class AiGatewayImpl implements AiGateway {
                 .uri(path)
                 .contentType(MediaType.APPLICATION_JSON)
                 .header("X-AI-Contract-Version", properties.getContractVersion())
+                .headers(headers -> addPolicyRole(headers, request, path))
                 .body(request)
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, (req, res) -> {
@@ -63,6 +84,28 @@ public class AiGatewayImpl implements AiGateway {
         } catch (Exception e) {
             throw new AiServiceException("AI gateway call failed", e);
         }
+    }
+
+    private void addPolicyRole(HttpHeaders headers, AiGatewayRequest request, String path) {
+        if (request == null || !POLICY_SEARCH_INTENTS.contains(request.getIntent())
+                || internalToken.isEmpty() || !path.startsWith("/") || path.startsWith("//")) {
+            return;
+        }
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof AuthUser principal)
+                || !principal.getUserId().equals(request.getUserId())) {
+            return;
+        }
+        String role = principal.getRole();
+        if (!"tenant".equals(role) && !"admin".equals(role)) {
+            return;
+        }
+        users.findById(principal.getUserId()).filter(User::canLogin)
+            .filter(user -> user.getUserRole().name().equals(role))
+            .ifPresent(user -> {
+                headers.set("X-Internal-Token", internalToken);
+                headers.set("X-Policy-Role", role);
+            });
     }
 
     private String resolvePath(AiGatewayRequest request) {
