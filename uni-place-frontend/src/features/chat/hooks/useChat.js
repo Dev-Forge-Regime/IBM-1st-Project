@@ -53,7 +53,7 @@ export function useChat(params) {
   var geminiApiKey = params.geminiApiKey;
   var useBackend = params.useBackend || false;
   var userId = user ? user.userId || user.id || null : null;
-  var userRole = user ? user.userRole || user.role || 'guest' : 'guest';
+  var userRole = (user?.userRole || user?.role || 'guest').toLowerCase();
 
   var messagesState = useState(function () {
     return loadHistory(userId, userRole);
@@ -148,24 +148,6 @@ export function useChat(params) {
     }
     return actions;
   }
-
-  // userId가 바뀌면(로그인/로그아웃) 해당 사용자의 히스토리로 교체
-  var prevUserIdRef = useRef(userId);
-  useEffect(
-    function () {
-      if (prevUserIdRef.current !== userId) {
-        // 이전 userId의 현재 메시지를 먼저 저장 (전환 전 히스토리 보존)
-        var prevMessages = messagesRef.current;
-        if (prevMessages.length > 0) {
-          saveHistory(prevUserIdRef.current, userRole, prevMessages);
-        }
-        prevUserIdRef.current = userId;
-        var loaded = loadHistory(userId, userRole);
-        setMessages(loaded);
-      }
-    },
-    [userId, userRole]
-  );
 
   useEffect(
     function () {

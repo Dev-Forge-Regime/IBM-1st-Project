@@ -28,7 +28,8 @@ export function loadHistory(userId, userRole) {
     if (!raw) return [];
     const all = JSON.parse(raw);
     const key = userId != null ? String(userId) : 'guest';
-    const records = Array.isArray(all[key]) ? all[key] : [];
+    const entry = all[key];
+    const records = Array.isArray(entry) ? entry : entry?.role === userRole ? entry.messages : [];
     const retentionMs = getRetentionDays(userRole) * 24 * 60 * 60 * 1000;
     const now = Date.now();
     return records.filter(function (msg) {
@@ -47,9 +48,12 @@ export function saveHistory(userId, userRole, messages) {
     const key = userId != null ? String(userId) : 'guest';
     const retentionMs = getRetentionDays(userRole) * 24 * 60 * 60 * 1000;
     const now = Date.now();
-    all[key] = messages.filter(function (m) {
-      return now - m.ts < retentionMs;
-    });
+    all[key] = {
+      role: userRole,
+      messages: messages.filter(function (m) {
+        return now - m.ts < retentionMs;
+      }),
+    };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
   } catch (e) {}
 }

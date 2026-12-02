@@ -36,12 +36,18 @@ import org.myweb.uniplace.domain.property.domain.entity.Room;
 import org.myweb.uniplace.domain.property.repository.SpaceRepository;
 import org.myweb.uniplace.domain.reservation.application.SpaceSlotAvailability;
 import org.myweb.uniplace.domain.reservation.repository.SpaceReservationRepository;
+import org.myweb.uniplace.domain.user.domain.entity.User;
+import org.myweb.uniplace.domain.user.domain.enums.UserRole;
+import org.myweb.uniplace.domain.user.repository.UserRepository;
 import org.myweb.uniplace.global.config.AiClientConfig;
+import org.myweb.uniplace.global.security.AuthUser;
 import org.myweb.uniplace.global.web.RequestIdFilter;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.client.RestClient;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,13 +62,52 @@ class AiWireContractTest {
     private static final String USER = "wire-contract-tenant";
     private final ObjectMapper json = new ObjectMapper();
     private final AiGatewayProperties properties = new AiGatewayProperties();
+    private final UserRepository users = mock(UserRepository.class);
     private final RestClient client;
     private final AiGateway gateway;
 
     AiWireContractTest() {
         properties.setBaseUrl(System.getenv("UNIPLACE_AI_CONTRACT_URL"));
         client = new AiClientConfig().aiRestClient(properties);
-        gateway = new AiGatewayImpl(client, properties);
+        gateway = new AiGatewayImpl(client, properties, users,
+            System.getenv().getOrDefault("UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN", ""));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN", matches = ".+")
+    void policySearchUsesTheAuthenticatedCurrentRole() {
+        var tenant = mock(User.class);
+        when(tenant.canLogin()).thenReturn(true);
+        when(tenant.getUserRole()).thenReturn(UserRole.tenant);
+        when(users.findById("wire-tenant")).thenReturn(Optional.of(tenant));
+        var administrator = mock(User.class);
+        when(administrator.canLogin()).thenReturn(true);
+        when(administrator.getUserRole()).thenReturn(UserRole.admin);
+        when(users.findById("wire-admin")).thenReturn(Optional.of(administrator));
+
+        assertThat(searchPolicy("wire-guest", "guest", "공개정책검증")).contains("공개된 이용 기준");
+        assertThat(searchPolicy("wire-guest", "guest", "운영정책검증")).doesNotContain("제한된 운영 기준");
+        assertThat(searchPolicy("wire-tenant", "tenant", "입주정책검증")).contains("입주자 전용 기준");
+        assertThat(searchPolicy("wire-tenant", "tenant", "운영정책검증")).doesNotContain("제한된 운영 기준");
+        assertThat(searchPolicy("wire-admin", "admin", "운영정책검증")).contains("제한된 운영 기준");
+
+        when(administrator.getUserRole()).thenReturn(UserRole.tenant);
+        assertThat(searchPolicy("wire-admin", "admin", "운영정책검증")).doesNotContain("제한된 운영 기준");
+        when(tenant.canLogin()).thenReturn(false);
+        assertThat(searchPolicy("wire-tenant", "tenant", "입주정책검증")).doesNotContain("입주자 전용 기준");
+    }
+
+    private String searchPolicy(String userId, String role, String prompt) {
+        var principal = new AuthUser(userId, role);
+        var auth = UsernamePasswordAuthenticationToken.authenticated(principal, null, principal.getAuthorities());
+        SecurityContextHolder.getContext().setAuthentication(auth);
+        try {
+            return gateway.execute(AiGatewayRequest.builder()
+                .intent(AI_AGENT_RAG_SEARCH).userId(userId).prompt(prompt)
+                .slots(Map.of("userRole", "admin")).build()).getAnswer();
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     @Test
