@@ -37,8 +37,11 @@ import org.myweb.uniplace.domain.property.repository.SpaceRepository;
 import org.myweb.uniplace.domain.reservation.application.SpaceSlotAvailability;
 import org.myweb.uniplace.domain.reservation.repository.SpaceReservationRepository;
 import org.myweb.uniplace.global.config.AiClientConfig;
+import org.myweb.uniplace.global.web.RequestIdFilter;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.client.RestClient;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -68,6 +71,19 @@ class AiWireContractTest {
         assertThat(paths.path(properties.getCommonSpaceRecommendPath()).has("post")).isTrue();
         assertThat(paths.path(properties.getRoomAvailabilitySearchPath()).has("post")).isTrue();
         assertThat(paths.path(properties.getPaymentSummaryDocumentPath()).has("post")).isTrue();
+    }
+
+    @Test
+    void springAndFastApiReturnTheSameRequestId() throws Exception {
+        var incoming = new MockHttpServletRequest("GET", "/ai");
+        var outgoing = new MockHttpServletResponse();
+        incoming.addHeader(RequestIdFilter.HEADER, "wire-contract-trace");
+
+        new RequestIdFilter().doFilter(incoming, outgoing, (request, response) -> {
+            var fastApi = client.get().uri("/health").retrieve().toBodilessEntity();
+            assertThat(fastApi.getHeaders().getFirst(RequestIdFilter.HEADER)).isEqualTo("wire-contract-trace");
+        });
+        assertThat(outgoing.getHeader(RequestIdFilter.HEADER)).isEqualTo("wire-contract-trace");
     }
 
     @Test
