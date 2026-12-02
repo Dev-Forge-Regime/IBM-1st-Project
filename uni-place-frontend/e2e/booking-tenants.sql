@@ -1,0 +1,68 @@
+-- The runner creates an empty, disposable booking_e2e database and applies Flyway first.
+INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role, first_sign)
+SELECT id, id, CONCAT(id, '@example.invalid'),
+       '$2b$10$D13LblwPGo7BI.zjNDqZ5uvfOLWxRSKCA6pr97gZI0J1z7vAYNupW',
+       '2000-01-01', tel, 'tenant', 'N'
+FROM (SELECT 'booking-a' id, '01000000001' tel UNION ALL SELECT 'booking-b', '01000000002'
+      UNION ALL SELECT 'booking-dates', '01000000003'
+      UNION ALL SELECT 'booking-chat', '01000000004'
+      UNION ALL SELECT 'booking-chat-other', '01000000005'
+      UNION ALL SELECT 'booking-deep', '01000000006') tenants;
+
+INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role, first_sign)
+VALUES ('booking-admin', 'Booking admin', 'booking-admin@example.invalid',
+        '$2b$10$D13LblwPGo7BI.zjNDqZ5uvfOLWxRSKCA6pr97gZI0J1z7vAYNupW',
+        '2000-01-01', '01000000007', 'admin', 'N');
+
+-- Synthetic identifier for comparing public and administrator property responses.
+UPDATE building SET building_lessor_rrn = '000000-1234567' WHERE building_id = 1;
+
+-- Push the contracted buildings out of the first page of the public directory.
+INSERT INTO building (building_id, building_nm, building_addr)
+WITH RECURSIVE directory_ids(building_id) AS (
+    SELECT 8000 UNION ALL SELECT building_id + 1 FROM directory_ids WHERE building_id < 8050
+)
+SELECT building_id, CONCAT('Directory fixture ', building_id), '테스트 주소'
+FROM directory_ids;
+
+INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price, payment_day,
+                      contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
+SELECT u.user_id, r.room_id, CURDATE() - INTERVAL 1 DAY, CURDATE() + INTERVAL 1 MONTH,
+       100, 1, 'active', 'Test', '000', 'Test', 'test'
+FROM (SELECT 'booking-a' user_id, 1 room_num UNION ALL SELECT 'booking-b', 2
+      UNION ALL SELECT 'booking-chat', 4 UNION ALL SELECT 'booking-chat-other', 5) u
+JOIN (SELECT room_id, ROW_NUMBER() OVER (ORDER BY room_id) room_num
+      FROM rooms WHERE building_id = 1) r USING (room_num);
+
+-- Future boundaries keep all four UI dates selectable. Other tests use their own two tenants.
+INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price, payment_day,
+                      contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
+SELECT 'booking-dates', room_id, CURDATE() + INTERVAL 10 DAY, CURDATE() + INTERVAL 12 DAY,
+       100, 1, 'active', 'Test', '000', 'Test', 'test'
+FROM rooms WHERE building_id = 1 ORDER BY room_id LIMIT 1 OFFSET 2;
+
+-- A large building where the only 40-person slot is beyond both initial pages.
+INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price, payment_day,
+                      contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
+SELECT 'booking-deep', room_id, CURDATE() - INTERVAL 1 DAY, CURDATE() + INTERVAL 1 MONTH,
+       100, 1, 'active', 'Test', '000', 'Test', 'test'
+FROM rooms WHERE building_id = 2 ORDER BY room_id LIMIT 1;
+
+INSERT INTO common_space (space_id, space_nm, building_id, space_capacity, space_floor)
+WITH RECURSIVE space_numbers(space_id) AS (
+    SELECT 6000 UNION ALL SELECT space_id + 1 FROM space_numbers WHERE space_id < 6072
+)
+SELECT space_id, CONCAT('대형 건물 테스트 공간 ', space_id), 2, IF(space_id <= 6021, 40, 8), 1
+FROM space_numbers;
+
+-- Fully occupy the first 21 capacity-matching spaces for that contract date.
+INSERT INTO space_reservations (building_id, space_id, user_id, sr_start_at, sr_end_at, sr_no_people, sr_st)
+SELECT 2, s.space_id, c.user_id,
+       TIMESTAMPADD(HOUR, hours.start_hour, TIMESTAMPADD(DAY, 4, c.contract_start)),
+       TIMESTAMPADD(HOUR, hours.start_hour + 2, TIMESTAMPADD(DAY, 4, c.contract_start)),
+       1, 'confirmed'
+FROM common_space s
+CROSS JOIN (SELECT 8 AS start_hour UNION ALL SELECT 10 UNION ALL SELECT 12
+            UNION ALL SELECT 14 UNION ALL SELECT 16 UNION ALL SELECT 18) hours
+JOIN contract c ON c.user_id = 'booking-deep'
+WHERE s.space_id BETWEEN 6001 AND 6021;

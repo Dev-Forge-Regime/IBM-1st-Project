@@ -9,6 +9,7 @@ public enum ErrorCode {
     // ===== Auth / Security =====
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "AUTH_401", "인증이 필요합니다."),
     FORBIDDEN(HttpStatus.FORBIDDEN, "AUTH_403", "접근 권한이 없습니다."),
+    AI_ORDER_REQUEST_CONFLICT(HttpStatus.CONFLICT, "AI_ORDER_409", "같은 요청 번호로 다른 발주서를 생성할 수 없습니다."),
 
     TOKEN_INVALID(HttpStatus.UNAUTHORIZED, "AUTH_410", "토큰이 유효하지 않습니다."),
     TOKEN_EXPIRED(HttpStatus.UNAUTHORIZED, "AUTH_411", "토큰이 만료되었습니다."),
@@ -83,6 +84,7 @@ public enum ErrorCode {
     CART_ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "CART_404", "장바구니 항목을 찾을 수 없습니다."),
     CART_NOT_FOUND(HttpStatus.NOT_FOUND, "CART_404_1", "장바구니를 찾을 수 없습니다."),
     FILE_NOT_FOUND(HttpStatus.NOT_FOUND, "FILE_404", "파일을 찾을 수 없습니다."),
+    AI_DOCUMENT_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "FILE_AI_503", "AI 문서 서비스를 사용할 수 없습니다."),
     BOARD_NOT_FOUND(HttpStatus.NOT_FOUND, "BOARD_404", "게시글을 찾을 수 없습니다."),
     REPLY_NOT_FOUND(HttpStatus.NOT_FOUND, "REPLY_404", "댓글을 찾을 수 없습니다."),
 
@@ -122,11 +124,13 @@ public enum ErrorCode {
     SPACE_RESERVATION_INVALID_SLOT(HttpStatus.BAD_REQUEST, "SPACE_RSV_400_2", "예약 슬롯이 올바르지 않습니다."),
     SPACE_RESERVATION_PEOPLE_INVALID(HttpStatus.BAD_REQUEST, "SPACE_RSV_400_3", "예약 인원이 올바르지 않습니다."),
     SPACE_RESERVATION_TIME_CONFLICT(HttpStatus.CONFLICT, "SPACE_RSV_409", "이미 예약된 시간대와 겹칩니다."),
+    SPACE_RESERVATION_REQUEST_KEY_CONFLICT(HttpStatus.CONFLICT, "SPACE_RSV_409_REQUEST_KEY", "같은 신청 식별자로 다른 예약을 요청할 수 없습니다."),
+    SPACE_RESERVATION_ALREADY_STARTED(HttpStatus.CONFLICT, "SPACE_RSV_409_STARTED", "이미 시작된 시간대입니다. 다른 시간을 선택해주세요."),
     SPACE_RESERVATION_CANNOT_CANCEL(HttpStatus.BAD_REQUEST, "SPACE_RSV_400_4", "취소할 수 없는 예약 상태입니다."),
     SPACE_RESERVATION_ACCESS_DENIED(HttpStatus.FORBIDDEN, "SPACE_RSV_403", "해당 예약에 접근 권한이 없습니다."),
     SPACE_RESERVATION_TENANT_ONLY(HttpStatus.FORBIDDEN, "SPACE_RSV_403_1", "입주자만 공용공간을 예약할 수 있습니다."),
     SPACE_RESERVATION_USER_INACTIVE(HttpStatus.FORBIDDEN, "SPACE_RSV_403_2", "비활성 상태의 계정은 예약할 수 없습니다."),
-    SPACE_RESERVATION_BUILDING_MISMATCH(HttpStatus.FORBIDDEN, "SPACE_RSV_403_3", "해당 건물에 활성 계약이 있는 입주자만 예약할 수 있습니다."),
+    SPACE_RESERVATION_BUILDING_MISMATCH(HttpStatus.FORBIDDEN, "SPACE_RSV_403_3", "선택한 이용일에 해당 건물의 활성 계약이 있어야 예약할 수 있습니다."),
 
     // ===== 추가 본 ===========
     INSPECTION_NOT_FOUND(HttpStatus.NOT_FOUND, "INSPECTION_404", "점검 기록을 찾을 수 없습니다."),

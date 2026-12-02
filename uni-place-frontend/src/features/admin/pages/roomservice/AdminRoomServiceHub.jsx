@@ -1,14 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import styles from './AdminRoomServiceHub.module.css';
 import { propertyApi } from '../../../property/api/propertyApi';
 import { api } from '../../../../app/http/axiosInstance';
+import { newRequestId } from '../../../../shared/utils/requestId';
 import RoomServiceDashboard from './AdminRoomServiceDashboard';
 
 export default function AdminServiceHub() {
   const [genLoading, setGenLoading] = useState(false);
   const [buildings, setBuildings] = useState([]);
   const [selectedBuildingId, setSelectedBuildingId] = useState('');
+  const generating = useRef(false);
+  const pendingForm = useRef(null);
 
   useEffect(() => {
     propertyApi.getBuildings({ page: 1, size: 100 })
@@ -20,43 +23,45 @@ export default function AdminServiceHub() {
   }, []);
 
   const handleGenerateOrder = async () => {
-    if (genLoading) return;
+    if (generating.current) return;
     if (!selectedBuildingId) {
       alert('빌딩을 선택해주세요.');
       return;
     }
+    generating.current = true;
     setGenLoading(true);
     try {
-      // 1단계: Spring → Python으로 발주 제안 (DB에서 품목 데이터 자동 수집)
-      const suggestRes = await api.post('/ai/payment/order-suggestion', {
-        intent: 'PAYMENT_ORDER_SUGGESTION',
-        buildingId: Number(selectedBuildingId),
-      });
-      const suggestData = suggestRes.data;
-      const meta = suggestData?.data?.metadata || suggestData?.metadata || {};
-      const suggestions = meta.suggestions || [];
+      const buildingId = Number(selectedBuildingId);
+      if (pendingForm.current?.buildingId !== buildingId) {
+        const suggestRes = await api.post('/ai/payment/order-suggestion', {
+          intent: 'PAYMENT_ORDER_SUGGESTION',
+          buildingId,
+        });
+        const suggestData = suggestRes.data;
+        const meta = suggestData?.data?.metadata || suggestData?.metadata || {};
+        const suggestions = meta.suggestions || [];
 
-      if (!suggestions.length) {
-        const answer = suggestData?.data?.answer || suggestData?.answer || '';
-        const msg = answer && !/^No /i.test(answer) ? answer : '발주 추천할 품목이 없습니다. 모든 상품의 재고가 충분합니다.';
-        alert(msg);
-        return;
+        if (!suggestions.length) {
+          const answer = suggestData?.data?.answer || suggestData?.answer || '';
+          const msg = answer && !/^No /i.test(answer) ? answer : '발주 추천할 품목이 없습니다. 모든 상품의 재고가 충분합니다.';
+          alert(msg);
+          return;
+        }
+
+        const building = buildings.find((item) => Number(item.buildingId) === buildingId);
+        pendingForm.current = {
+          intent: 'PAYMENT_ORDER_FORM_CREATE',
+          requestId: newRequestId(),
+          buildingId,
+          approved: true,
+          approvedItems: suggestions,
+          building_nm: building?.buildingNm || '',
+          building_addr: building?.buildingAddr || '',
+          lessor_nm: building?.buildingLessorNm || '',
+          lessor_tel: building?.buildingLessorTel || '',
+        };
       }
-
-      // 선택된 빌딩 정보
-      const selectedBldg = buildings.find((b) => String(b.buildingId) === String(selectedBuildingId));
-
-      // 2단계: 제안된 품목으로 발주서 생성
-      const formRes = await api.post('/ai/payment/order-form', {
-        intent: 'PAYMENT_ORDER_FORM_CREATE',
-        buildingId: Number(selectedBuildingId),
-        approved: true,
-        approvedItems: suggestions,
-        building_nm: selectedBldg?.buildingNm || '',
-        building_addr: selectedBldg?.buildingAddr || '',
-        lessor_nm: selectedBldg?.buildingLessorNm || '',
-        lessor_tel: selectedBldg?.buildingLessorTel || '',
-      });
+      const formRes = await api.post('/ai/payment/order-form', pendingForm.current);
       const formData = formRes.data;
       const formMeta = formData?.data?.metadata || formData?.metadata || {};
       const fileName = formMeta.file_name;
@@ -74,6 +79,7 @@ export default function AdminServiceHub() {
         a.click();
         a.remove();
         window.URL.revokeObjectURL(url);
+        pendingForm.current = null;
       } else {
         alert(formData?.data?.answer || '발주서 생성에 실패했습니다.');
       }
@@ -82,6 +88,7 @@ export default function AdminServiceHub() {
       console.error('[발주서] 에러:', e?.response?.status, JSON.stringify(errData, null, 2));
       alert(errData?.message || e?.message || '발주서 생성 중 오류가 발생했습니다.');
     } finally {
+      generating.current = false;
       setGenLoading(false);
     }
   };

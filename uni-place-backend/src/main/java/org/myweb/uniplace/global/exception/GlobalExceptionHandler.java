@@ -97,6 +97,11 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleDataIntegrityViolation(DataIntegrityViolationException e) {
         String message = rootMessage(e).toLowerCase();
 
+        if (message.contains("uq_space_active_slot")) {
+            return ResponseEntity.status(ErrorCode.SPACE_RESERVATION_TIME_CONFLICT.getStatus())
+                .body(ApiResponse.error(ErrorCode.SPACE_RESERVATION_TIME_CONFLICT));
+        }
+
         if (message.contains("uq_users_email") || message.contains("user_email")) {
             return ResponseEntity
                 .status(ErrorCode.DUPLICATE_EMAIL.getStatus())

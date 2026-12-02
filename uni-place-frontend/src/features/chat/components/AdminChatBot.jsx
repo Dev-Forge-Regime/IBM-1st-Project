@@ -7,6 +7,7 @@ import ErrorActionNotice from '../../../shared/components/ErrorActionNotice/Erro
 import styles from './AdminChatBot.module.css';
 import adminChatbotIcon from './chatbot_icon_admin.png';
 import { QUICK_QUESTIONS } from '../config/chatConfig';
+import { downloadDocument, isDocumentDownload } from '../api/downloadDocument';
 
 const ADMIN_HISTORY_KEY = 'uniplace_admin_chat_history';
 const HISTORY_WINDOW = 8;
@@ -512,6 +513,7 @@ function ListingCard({ item, imgError, onImgError }) {
 // ── 메시지 버블 ───────────────────────────────────────────────────────────────
 function AdminActionButtons({ buttons }) {
   const navigate = useNavigate();
+  const [downloadError, setDownloadError] = useState('');
   if (!buttons?.length) return null;
   return (
     <div className={styles.actionButtons}>
@@ -521,6 +523,11 @@ function AdminActionButtons({ buttons }) {
           className={styles.actionBtn}
           onClick={() => {
             const url = btn.url || '';
+            if (isDocumentDownload(url)) {
+              setDownloadError('');
+              downloadDocument(url).catch(() => setDownloadError('파일을 다운로드할 수 없습니다.'));
+              return;
+            }
             if (
               url.startsWith('http') ||
               url.startsWith('/ai/') ||
@@ -538,6 +545,7 @@ function AdminActionButtons({ buttons }) {
           {btn.label}
         </button>
       ))}
+      {downloadError && <span role="alert">{downloadError}</span>}
     </div>
   );
 }

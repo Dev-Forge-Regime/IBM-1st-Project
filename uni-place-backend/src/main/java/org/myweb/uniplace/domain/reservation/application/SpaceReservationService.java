@@ -14,7 +14,12 @@ import org.springframework.data.domain.Pageable;
 
 public interface SpaceReservationService {
 
-    Page<SpaceReservableResponse> reservableSpaces(Integer buildingId, LocalDate date, Pageable pageable);
+    Page<SpaceReservableResponse> reservableSpaces(AuthUser me, Integer buildingId, LocalDate date, Pageable pageable);
+
+    Page<SpaceReservableResponse> reservableSpaces(AuthUser me, Integer buildingId, LocalDate date,
+            String spaceName, Pageable pageable);
+
+    SpaceReservableResponse reservableSpace(AuthUser me, Integer buildingId, Integer spaceId, LocalDate date);
 
     SpaceReservationResponse create(AuthUser me, CreateSpaceReservationRequest request);
 

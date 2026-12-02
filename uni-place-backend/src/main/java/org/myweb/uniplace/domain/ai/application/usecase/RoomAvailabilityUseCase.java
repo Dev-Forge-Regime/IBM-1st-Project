@@ -1,6 +1,7 @@
 package org.myweb.uniplace.domain.ai.application.usecase;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +65,7 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
 
         // ── 방 목록 조회 ──────────────────────────────────────────────
         slots.put("items", fetchRoomItems(slots));
+        slots.put("rental_costs_source", Map.of("source", "rooms", "as_of", Instant.now().toString()));
 
         return super.execute(AiGatewayRequest.builder()
             .intent(request.getIntent())
@@ -84,8 +86,8 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
             org.myweb.uniplace.domain.property.api.dto.request.RoomSearchRequest.builder()
                 .buildingNm(stringSlot(slots, "building_nm", "buildingNm"))
                 .buildingAddr(stringSlot(slots, "building_addr", "buildingAddr"))
-                .maxRentPrice(toBigDecimal(intSlot(slots, "max_rent_price", "rentPrice", "rent_price")))
-                .minRentPrice(toBigDecimal(intSlot(slots, "min_rent_price")))
+                .maxRentPrice(decimalSlot(slots, "max_rent_price", "rentPrice", "rent_price"))
+                .minRentPrice(decimalSlot(slots, "min_rent_price"))
                 .minRoomCapacity(intSlot(slots, "room_capacity", "roomCapacity"))
                 .petAllowedYn(parsePetAllowed(stringSlot(slots, "pet_allowed_yn", "petAllowedYn")))
                 .roomType(parseRoomType(stringSlot(slots, "room_type", "roomType")))
@@ -107,9 +109,10 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
         item.put("room_no",        room.getRoomNo());
         item.put("building_nm",    room.getBuildingNm() != null ? room.getBuildingNm() : "알 수 없음");
         item.put("building_addr",  room.getBuildingAddr());
-        item.put("rent_price",     toInteger(room.getRentPrice()));
-        item.put("deposit",        toInteger(room.getDeposit()));
-        item.put("manage_fee",     toInteger(room.getManageFee()));
+        item.put("rent_price",     room.getRentPrice());
+        item.put("deposit",        room.getDeposit());
+        item.put("manage_fee",     room.getManageFee());
+        item.put("rental_costs",   room.getRentalCosts());
         item.put("room_capacity",  room.getRoomCapacity());
         item.put("room_type",      room.getRoomType() != null ? room.getRoomType().name() : null);
         item.put("parking",        room.getParkingCapacity() != null && room.getParkingCapacity() > 0);
@@ -174,11 +177,13 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
         return null;
     }
 
-    private BigDecimal toBigDecimal(Integer value) {
-        return value != null ? BigDecimal.valueOf(value) : null;
-    }
-
-    private Integer toInteger(BigDecimal value) {
-        return value != null ? value.intValue() : null;
+    private BigDecimal decimalSlot(Map<String, Object> slots, String... keys) {
+        String value = stringSlot(slots, keys);
+        if (value == null) return null;
+        try {
+            return new BigDecimal(value);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }
