@@ -34,10 +34,12 @@ test('two tenants contest a recommended slot, then the other tenant books it aft
       timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
     }).format(new Date(Date.now() + 7 * 86400000));
     const request = { buildingId: 1, spaceId: 1, srStartAt: date + 'T10:00', srEndAt: date + 'T12:00' };
+    const requestId = 'booking-recommendation-e2e';
     const recommendation = await pages[0].request.post(origin + '/api/ai/common-space/recommend', {
-      headers: { Authorization: 'Bearer ' + tokens[0] }, data: request,
+      headers: { Authorization: 'Bearer ' + tokens[0], 'X-Request-ID': requestId }, data: request,
     });
     expect(recommendation.status()).toBe(200);
+    expect(recommendation.headers()['x-request-id']).toBe(requestId);
     const [slot] = (await recommendation.json()).data.metadata.recommendations;
     expect(slot).toMatchObject({ space_id: 1, building_id: 1, start_at: request.srStartAt, end_at: request.srEndAt });
     const query = new URLSearchParams({
