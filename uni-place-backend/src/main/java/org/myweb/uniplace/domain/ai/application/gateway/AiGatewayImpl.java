@@ -41,9 +41,10 @@ public class AiGatewayImpl implements AiGateway {
                 .body(request)
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    if (request.getIntent() == AiIntent.PAYMENT_ORDER_FORM_CREATE
-                            && res.getStatusCode().value() == 409) {
-                        throw new BusinessException(ErrorCode.AI_ORDER_REQUEST_CONFLICT);
+                    if (request.getIntent() == AiIntent.PAYMENT_ORDER_FORM_CREATE) {
+                        int status = res.getStatusCode().value();
+                        if (status == 409) throw new BusinessException(ErrorCode.AI_ORDER_REQUEST_CONFLICT);
+                        if (status == 410) throw new BusinessException(ErrorCode.AI_DOCUMENT_EXPIRED);
                     }
                     String body = "";
                     try {

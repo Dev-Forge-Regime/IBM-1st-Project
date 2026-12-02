@@ -10,6 +10,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.myweb.uniplace.global.security.JwtProvider;
+import org.myweb.uniplace.domain.file.application.AiDocumentAccess;
 import org.myweb.uniplace.global.storage.StorageService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -46,6 +47,7 @@ class AiDownloadAccessMySqlTest {
     private static final String MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private static final byte[] WORKBOOK = "synthetic workbook contents".getBytes(StandardCharsets.UTF_8);
     private static final String LEGACY_ORDER = "purchase_order_legacy.xlsx";
+    private static final String EXPIRED_ORDER = "purchase_order_expired.xlsx";
     private static final String ORDER_ROUTE = "/ai/payment/order-form/download/" + LEGACY_ORDER;
 
     @Container
@@ -57,6 +59,7 @@ class AiDownloadAccessMySqlTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private JwtProvider jwt;
     @Autowired private StorageService storage;
+    @Autowired private AiDocumentAccess aiDocuments;
     @Autowired private EntityManager entityManager;
 
     @DynamicPropertySource
@@ -148,6 +151,10 @@ class AiDownloadAccessMySqlTest {
                     .andExpect(status().isForbidden());
             mvc.perform(get(ORDER_ROUTE).header("Authorization", adminToken))
                     .andExpect(status().isOk()).andExpect(content().bytes(WORKBOOK));
+            mvc.perform(get(ORDER_ROUTE.replace(LEGACY_ORDER, EXPIRED_ORDER)).header("Authorization", adminToken))
+                    .andExpect(status().isGone())
+                    .andExpect(jsonPath("$.errorCode").value("FILE_AI_410"))
+                    .andExpect(header().string("Cache-Control", "no-store"));
 
             jdbc.update("UPDATE users SET user_role = 'tenant' WHERE user_id = ?", ADMIN);
             entityManager.clear();
@@ -157,6 +164,45 @@ class AiDownloadAccessMySqlTest {
         } finally {
             storage.delete(oldOrderPath, storedName);
         }
+    }
+
+    @Test
+    void expirationKeepsOwnershipAndRemovesOnlyExpiredBytes() throws Exception {
+        int expired = uploadSummary("payment_summary_expired.xlsx");
+        int active = uploadSummary("payment_summary_active.xlsx");
+        int existing = uploadSummary("payment_summary_existing.xlsx");
+        jdbc.update("UPDATE private_ai_document_files SET expires_at = UTC_TIMESTAMP(6) WHERE file_id = ?", expired);
+        jdbc.update("UPDATE private_ai_document_files SET expires_at = NULL WHERE file_id = ?", existing);
+        String link = "/files/" + expired + "/download";
+        String ownerToken = bearer(OWNER, "tenant");
+        mvc.perform(get(link).header("Authorization", bearer(OTHER, "tenant"))).andExpect(status().isForbidden());
+        mvc.perform(get(link).header("Authorization", ownerToken))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.errorCode").value("FILE_AI_410"))
+                .andExpect(header().string("Cache-Control", "no-store"));
+        assertThat(jdbc.queryForObject("SELECT content FROM private_ai_document_files WHERE file_id = ?",
+                byte[].class, expired)).isEqualTo(WORKBOOK);
+
+        aiDocuments.purgeExpiredContent();
+        aiDocuments.purgeExpiredContent();
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM private_ai_document_files
+                WHERE file_id = ? AND owner_user_id = ? AND content IS NULL AND purged_at IS NOT NULL
+                """, Integer.class, expired, OWNER)).isOne();
+        mvc.perform(get(link).header("Authorization", ownerToken)).andExpect(status().isGone());
+        for (int available : new int[]{active, existing}) {
+            mvc.perform(get("/files/" + available + "/download").header("Authorization", ownerToken))
+                    .andExpect(status().isOk()).andExpect(content().bytes(WORKBOOK));
+        }
+    }
+
+    private int uploadSummary(String filename) throws Exception {
+        var result = mvc.perform(multipart("/v1/ai/files/upload")
+                .file(new MockMultipartFile("files", filename, MIME, WORKBOOK))
+                .header("X-Internal-Token", TOKEN).param("fileParentType", "AI_DOCUMENT")
+                .param("fileParentId", "0").param("documentOwnerId", OWNER))
+                .andExpect(status().isOk()).andReturn();
+        return json.readTree(result.getResponse().getContentAsString()).at("/data/files/0/fileId").asInt();
     }
 
     private void addAccount(String id, String role, String telephone) {
@@ -182,10 +228,14 @@ class AiDownloadAccessMySqlTest {
     private static HttpServer createAiStub() {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.createContext("/api/v1/ai/payments/order-forms/downloads/" + LEGACY_ORDER, exchange -> {
+            server.createContext("/api/v1/ai/payments/order-forms/downloads/", exchange -> {
                 try (exchange) {
                     if (!TOKEN.equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"))) {
                         exchange.sendResponseHeaders(401, -1);
+                        return;
+                    }
+                    if (exchange.getRequestURI().getPath().endsWith("/" + EXPIRED_ORDER)) {
+                        exchange.sendResponseHeaders(410, -1);
                         return;
                     }
                     exchange.sendResponseHeaders(200, WORKBOOK.length);

@@ -13,7 +13,7 @@ import {
 import { HISTORY_WINDOW, SPACE_BOOKING_QUESTION } from '../config/chatConfig';
 import { reservationApi } from '../../reservation/api/reservationApi';
 import { newRequestId } from '../../../shared/utils/requestId';
-import { downloadDocument } from '../api/downloadDocument';
+import { documentDownloadMessage, downloadDocument, expiredDocumentMessage } from '../api/downloadDocument';
 
 function spaceBookingActions(recommendations, criteria) {
   const bookingActions = [];
@@ -474,7 +474,7 @@ export function useChat(params) {
       if (!action || !msg || msg.role !== 'assistant') return;
       if (action.type === 'download_order_form' && action.fileName) {
         downloadDocument('/api/ai/payment/order-form/download/' + encodeURIComponent(action.fileName))
-          .catch(() => setError('발주서를 다운로드할 수 없습니다.'));
+          .catch((error) => setError(documentDownloadMessage(error, '발주서를 다운로드할 수 없습니다.')));
         return;
       }
 
@@ -524,6 +524,11 @@ export function useChat(params) {
             });
           })
           .catch(function (e) {
+            if (e?.response?.status === 410) {
+              orderRequests.current.delete(msg);
+              setError(expiredDocumentMessage);
+              return;
+            }
             setError(
               e && e.message ? e.message : '발주서 생성 중 오류가 발생했습니다.'
             );

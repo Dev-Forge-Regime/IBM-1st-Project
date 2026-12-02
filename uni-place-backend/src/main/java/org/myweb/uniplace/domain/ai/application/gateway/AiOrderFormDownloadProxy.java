@@ -45,6 +45,9 @@ public class AiOrderFormDownloadProxy {
             .onStatus(status -> status.value() == 404, (request, response) -> {
                 throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
             })
+            .onStatus(status -> status.value() == 410, (request, response) -> {
+                throw new BusinessException(ErrorCode.AI_DOCUMENT_EXPIRED);
+            })
             .body(byte[].class);
 
         byte[] payload = body != null ? body : new byte[0];

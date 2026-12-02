@@ -1,5 +1,11 @@
 import { api } from '../../../app/http/axiosInstance';
 
+export const expiredDocumentMessage = '문서 보관 기간이 끝났습니다. 새로 생성해 주세요.';
+
+export function documentDownloadMessage(error, fallback = '파일을 다운로드할 수 없습니다.') {
+  return error?.response?.status === 410 ? expiredDocumentMessage : fallback;
+}
+
 export function isDocumentDownload(url) {
   return /^\/(?:api\/)?(?:files\/(?:admin\/)?\d+\/download|ai\/payment\/order-form\/download\/[^/?#]+)$/.test(url);
 }

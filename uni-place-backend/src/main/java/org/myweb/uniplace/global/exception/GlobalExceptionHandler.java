@@ -6,6 +6,7 @@ import org.myweb.uniplace.global.response.ApiResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
@@ -21,9 +22,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiResponse<Void>> handleBusiness(BusinessException e) {
         ErrorCode ec = e.getErrorCode();
-        return ResponseEntity
-                .status(ec.getStatus())
-                .body(ApiResponse.error(ec));
+        var response = ResponseEntity.status(ec.getStatus());
+        if (ec == ErrorCode.AI_DOCUMENT_EXPIRED) {
+            response.cacheControl(CacheControl.noStore());
+        }
+        return response.body(ApiResponse.error(ec));
     }
 
     @ExceptionHandler(PaymentGatewayException.class)
