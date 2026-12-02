@@ -13,7 +13,8 @@ import {
 import { HISTORY_WINDOW, SPACE_BOOKING_QUESTION } from '../config/chatConfig';
 import { reservationApi } from '../../reservation/api/reservationApi';
 import { newRequestId } from '../../../shared/utils/requestId';
-import { documentDownloadMessage, downloadDocument, expiredDocumentMessage } from '../api/downloadDocument';
+import { documentDownloadMessage, downloadDocument } from '../api/downloadDocument';
+import { orderFormRegenerationMessage } from '../api/orderFormApi';
 
 function spaceBookingActions(recommendations, criteria) {
   const bookingActions = [];
@@ -485,6 +486,7 @@ export function useChat(params) {
           : [];
         if (!approvedItems.length) return;
         let order = orderRequests.current.get(msg);
+        const recoverFirst = Boolean(order);
         if (!order) {
           order = { requestId: newRequestId(), pending: false };
           orderRequests.current.set(msg, order);
@@ -500,7 +502,8 @@ export function useChat(params) {
             requestId: order.requestId,
             approvedItems: approvedItems,
           },
-          userId
+          userId,
+          { recoverFirst }
         )
           .then(function (result) {
             var normalized = normalizeBackendResult(result);
@@ -524,9 +527,10 @@ export function useChat(params) {
             });
           })
           .catch(function (e) {
-            if (e?.response?.status === 410) {
+            const regenerationMessage = orderFormRegenerationMessage(e);
+            if (regenerationMessage) {
               orderRequests.current.delete(msg);
-              setError(expiredDocumentMessage);
+              setError(regenerationMessage);
               return;
             }
             setError(

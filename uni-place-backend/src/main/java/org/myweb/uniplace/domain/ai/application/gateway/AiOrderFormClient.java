@@ -1,6 +1,9 @@
 package org.myweb.uniplace.domain.ai.application.gateway;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.Map;
+import java.util.regex.Pattern;
 import org.myweb.uniplace.domain.file.application.AiDocumentAccess;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
@@ -16,7 +19,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 @Component
-public class AiOrderFormDownloadProxy {
+public class AiOrderFormClient {
+
+    private static final Pattern REQUEST_ID = Pattern.compile("[0-9a-f]{32}");
 
     private final RestClient aiRestClient;
     private final AiGatewayProperties properties;
@@ -25,7 +30,7 @@ public class AiOrderFormDownloadProxy {
     @Value("${ai.internal.token:}")
     private String internalToken;
 
-    public AiOrderFormDownloadProxy(
+    public AiOrderFormClient(
         @Qualifier("aiRestClient") RestClient aiRestClient,
         AiGatewayProperties properties,
         AiDocumentAccess aiDocuments
@@ -36,8 +41,7 @@ public class AiOrderFormDownloadProxy {
     }
 
     public ResponseEntity<ByteArrayResource> download(String fileName, AuthUser me) {
-        aiDocuments.requireAdministrator(me);
-        if (internalToken.isBlank()) throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
+        requireAccess(me);
         byte[] body = aiRestClient.get()
             .uri(properties.getPaymentOrderFormDownloadPath() + "/{fileName}", fileName)
             .header("X-Internal-Token", internalToken)
@@ -60,4 +64,34 @@ public class AiOrderFormDownloadProxy {
             .contentLength(payload.length)
             .body(resource);
     }
+
+    public OrderFormStatus status(String requestId, AuthUser me) {
+        requireAccess(me);
+        if (!REQUEST_ID.matcher(requestId).matches()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
+        String owner = Base64.getUrlEncoder().encodeToString(me.getUserId().getBytes(StandardCharsets.UTF_8));
+        OrderFormStatus status = aiRestClient.get()
+            .uri(properties.getPaymentOrderFormStatusPath() + "/{requestId}", requestId)
+            .header("X-Internal-Token", internalToken)
+            .header("X-Order-Owner", owner)
+            .retrieve()
+            .onStatus(code -> code.value() == 404, (request, response) -> {
+                throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
+            })
+            .body(OrderFormStatus.class);
+        if (status == null) {
+            throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
+        }
+        return status;
+    }
+
+    private void requireAccess(AuthUser me) {
+        aiDocuments.requireAdministrator(me);
+        if (internalToken.isBlank()) {
+            throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
+        }
+    }
+
+    public record OrderFormStatus(String status, String answer, Map<String, Object> metadata) {}
 }
