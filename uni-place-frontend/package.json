@@ -29,6 +29,7 @@
     "preview": "vite preview",
     "pretest": "npm run check:source-tree",
     "test": "vitest run",
+    "test:e2e:booking": "bash e2e/run-booking-conflict.sh",
     "test:watch": "vitest"
   },
   "browserslist": {
@@ -44,6 +45,7 @@
     ]
   },
   "devDependencies": {
+    "@playwright/test": "1.63.0",
     "@vitejs/plugin-react": "4.7.0",
     "eslint": "^8.57.1",
     "eslint-config-prettier": "^10.1.8",

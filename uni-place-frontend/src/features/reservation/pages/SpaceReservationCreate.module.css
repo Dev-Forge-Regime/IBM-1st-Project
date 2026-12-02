@@ -207,6 +207,28 @@
   cursor: pointer;
 }
 
+.spaceSearch {
+  display: flex;
+  gap: 8px;
+}
+.spaceSearch .input {
+  flex: 1;
+  min-width: 0;
+}
+.spaceSearch button {
+  flex: 0 0 auto;
+}
+
+.spacePager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  color: #7a6a50;
+  font-size: 12px;
+}
+
 .autoSelectedBadge {
   margin: 0;
   font-size: 12px;

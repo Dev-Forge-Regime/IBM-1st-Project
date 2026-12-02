@@ -1,0 +1,717 @@
+import { test, expect } from '@playwright/test';
+
+const origin = 'http://127.0.0.1:14174';
+test.use({ launchOptions: { executablePath: process.env.CHROMIUM_PATH } });
+test.setTimeout(90000);
+
+async function login(page, account) {
+  await page.goto(origin + '/login');
+  await page.getByPlaceholder('이메일을 입력해주세요.').fill(account + '@example.invalid');
+  await page.getByPlaceholder('비밀번호를 입력해주세요.').fill('BookingTest2026!');
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/auth/login') && r.request().method() === 'POST'),
+    page.locator('form button[type="submit"]').click(),
+  ]);
+  expect(response.status()).toBe(200);
+  await page.waitForURL(origin + '/');
+  return (await response.json()).data.accessToken;
+}
+
+const confirm = page => page.getByRole('button', { name: /예약 확정/ });
+async function submit(page) {
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/space-reservations') && r.request().method() === 'POST'),
+    confirm(page).click(),
+  ]);
+  return response;
+}
+
+test('two tenants contest a recommended slot, then the other tenant books it after cancellation', async ({ browser }) => {
+  const pages = await Promise.all([browser.newPage(), browser.newPage()]);
+  try {
+    const tokens = await Promise.all(pages.map((page, i) => login(page, ['booking-a', 'booking-b'][i])));
+    const date = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date(Date.now() + 7 * 86400000));
+    const request = { buildingId: 1, spaceId: 1, srStartAt: date + 'T10:00', srEndAt: date + 'T12:00' };
+    const recommendation = await pages[0].request.post(origin + '/api/ai/common-space/recommend', {
+      headers: { Authorization: 'Bearer ' + tokens[0] }, data: request,
+    });
+    expect(recommendation.status()).toBe(200);
+    const [slot] = (await recommendation.json()).data.metadata.recommendations;
+    expect(slot).toMatchObject({ space_id: 1, building_id: 1, start_at: request.srStartAt, end_at: request.srEndAt });
+    const query = new URLSearchParams({
+      buildingId: slot.building_id, spaceId: slot.space_id, startAt: slot.start_at, endAt: slot.end_at,
+    });
+    const bookingUrl = origin + '/reservations/space/create?' + query;
+    await Promise.all(pages.map(async page => {
+      await page.goto(bookingUrl);
+      await expect(page.getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
+      await expect(confirm(page)).toBeEnabled();
+    }));
+    const responses = await Promise.all(pages.map(submit));
+    expect(responses.map(r => r.status()).sort()).toEqual([200, 409]);
+    const winnerIndex = responses.findIndex(r => r.ok());
+    const previous = (await responses[winnerIndex].json()).data;
+    expect(previous.reservationId).toEqual(expect.any(Number));
+    expect(previous.srStartAt.slice(0, 16)).toBe(slot.start_at);
+    expect(previous.spaceId).toBe(slot.space_id);
+    const winner = pages[winnerIndex];
+    const loser = pages[1 - winnerIndex];
+    expect((await responses[1 - winnerIndex].json()).errorCode).toBe('SPACE_RSV_409');
+    await expect(loser.getByText(/이미 예약된 시간대/)).toBeVisible();
+    await expect(loser.getByRole('button', { name: /12:00.*14:00/ })).toBeVisible();
+    await expect(loser.getByRole('button', { name: /10:00.*12:00/ })).toHaveCount(0);
+    await expect(confirm(loser)).toBeDisabled();
+
+    await winner.goto(origin + '/reservations/space/list');
+    winner.on('dialog', dialog => dialog.accept());
+    const cancelUrl = origin + '/api/space-reservations/cancel/' + previous.reservationId;
+    let deliverResponse;
+    const delayedResponse = new Promise(resolve => { deliverResponse = resolve; });
+    await winner.route(cancelUrl, async route => {
+      const response = await route.fetch();
+      await delayedResponse;
+      await route.fulfill({ response });
+    }, { times: 1 });
+
+    const cancellation = winner.waitForResponse(r => r.url() === cancelUrl && r.request().method() === 'PUT');
+    try {
+      await winner.getByRole('button', { name: '예약 취소' }).click();
+      await expect(winner.getByRole('button', { name: '취소 중…' })).toBeDisabled();
+      const retry = await winner.request.put(cancelUrl, {
+        headers: { Authorization: 'Bearer ' + tokens[winnerIndex] },
+      });
+      expect(retry.status()).toBe(200);
+      expect((await retry.json()).data.srSt).toBe('cancelled');
+    } finally {
+      deliverResponse();
+    }
+    expect((await cancellation).status()).toBe(200);
+    await expect(winner.getByText('취소됨', { exact: true })).toBeVisible();
+    await loser.reload();
+    await expect(loser.getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
+    const rebooking = await submit(loser);
+    expect(rebooking.status()).toBe(200);
+    const current = (await rebooking.json()).data;
+    expect(current.reservationId).toEqual(expect.any(Number));
+    expect(current.reservationId).not.toBe(previous.reservationId);
+    expect(current.srStartAt).toBe(previous.srStartAt);
+    expect(current.spaceId).toBe(previous.spaceId);
+  } finally {
+    await Promise.all(pages.map(page => page.context().close()));
+  }
+});
+
+function shiftDate(isoDate, days) {
+  const day = new Date(isoDate + 'T00:00:00Z');
+  day.setUTCDate(day.getUTCDate() + days);
+  return day.toISOString().slice(0, 10);
+}
+
+test('availability, booking and AI follow both inclusive contract boundaries', async ({ page }) => {
+  const token = await login(page, 'booking-dates');
+  const headers = { Authorization: 'Bearer ' + token };
+  const contracts = await page.request.get(origin + '/api/contracts/me', { headers });
+  expect(contracts.ok()).toBeTruthy();
+  const [contract] = (await contracts.json()).data;
+  const { buildingId, contractStart, contractEnd } = contract;
+  const cases = [
+    [shiftDate(contractStart, -1), false], [contractStart, true],
+    [contractEnd, true], [shiftDate(contractEnd, 1), false],
+  ];
+  for (const [date, eligible] of cases) {
+    await test.step(date, async () => {
+      const evening = date === contractEnd;
+      const data = { buildingId, spaceId: 1,
+        srStartAt: date + (evening ? 'T18:00' : 'T10:00'),
+        srEndAt: date + (evening ? 'T20:00' : 'T12:00') };
+      const ai = await page.request.post(origin + '/api/ai/common-space/recommend', { headers, data });
+      expect(ai.status()).toBe(200);
+      const { recommendations } = (await ai.json()).data.metadata;
+      const query = new URLSearchParams({ buildingId, spaceId: 1, startAt: data.srStartAt, endAt: data.srEndAt });
+      const [availability] = await Promise.all([
+        page.waitForResponse(r => r.url().includes('/space-reservations/spaces?') &&
+          new URL(r.url()).searchParams.get('date') === date),
+        page.goto(origin + '/reservations/space/create?' + query),
+      ]);
+      if (eligible) {
+        expect(availability.status()).toBe(200);
+        expect(recommendations).toContainEqual(expect.objectContaining({ space_id: 1, start_at: data.srStartAt }));
+        await expect(page.getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
+        expect((await submit(page)).status()).toBe(200);
+      } else {
+        expect(availability.status()).toBe(403);
+        expect((await availability.json()).errorCode).toBe('SPACE_RSV_403_3');
+        expect(recommendations).toEqual([]);
+        await expect(page.getByText(/선택한 이용일에 해당 건물의 활성 계약/)).toBeVisible();
+        await expect(confirm(page)).toBeDisabled();
+        const rejected = await page.request.post(origin + '/api/space-reservations',
+          { headers, data: { ...data, srNoPeople: 1 } });
+        expect(rejected.status()).toBe(403);
+        expect((await rejected.json()).errorCode).toBe('SPACE_RSV_403_3');
+      }
+    });
+  }
+});
+
+test('enforces booking ownership and administrator permissions', async ({ request }) => {
+  const api = origin + '/api';
+  const bearer = accessToken => ({ Authorization: 'Bearer ' + accessToken });
+  const signIn = async account => {
+    const response = await request.post(api + '/auth/login', {
+      data: { userEmail: account + '@example.invalid', userPwd: 'BookingTest2026!' },
+    });
+    expect(response.status()).toBe(200);
+    return bearer((await response.json()).data.accessToken);
+  };
+  const [owner, other, admin] = await Promise.all([
+    signIn('booking-chat-other'), signIn('booking-chat'), signIn('booking-admin'),
+  ]);
+
+  const date = seoulDayAfter(9);
+  const data = { buildingId: 1, spaceId: 1, srStartAt: date + 'T10:00',
+    srEndAt: date + 'T12:00', srNoPeople: 1 };
+  const booking = await request.post(api + '/space-reservations', { headers: owner, data });
+  expect(booking.status()).toBe(200);
+  const { reservationId } = (await booking.json()).data;
+  const mine = api + '/space-reservations/me';
+  const cancel = api + '/space-reservations/cancel/' + reservationId;
+  const adminList = api + '/admin/space-reservations';
+  const adminBooking = adminList + '/' + reservationId;
+  const recommend = api + '/ai/common-space/recommend';
+  const availability = api + '/space-reservations/spaces/1?buildingId=1&date=' + date;
+
+  expect((await request.get(mine)).status()).toBe(401);
+  expect((await request.post(recommend, { data })).status()).toBe(401);
+  const guestToken = await request.post(api + '/auth/guest-token');
+  expect(guestToken.status()).toBe(200);
+  const guest = { headers: bearer((await guestToken.json()).data.accessToken) };
+  expect((await request.get(mine, guest)).status()).toBe(403);
+  expect((await request.get(availability, guest)).status()).toBe(403);
+  expect((await request.put(cancel, guest)).status()).toBe(403);
+  expect((await request.post(recommend, { ...guest, data })).status()).toBe(403);
+
+  const ownerBookings = await request.get(mine, { headers: owner });
+  expect(ownerBookings.status()).toBe(200);
+  expect((await ownerBookings.json()).data.content).toContainEqual(expect.objectContaining({ reservationId }));
+  const otherBookings = await request.get(mine, { headers: other });
+  expect(otherBookings.status()).toBe(200);
+  expect((await otherBookings.json()).data.content).not.toContainEqual(expect.objectContaining({ reservationId }));
+  const denied = await request.put(cancel, { headers: other });
+  expect(denied.status()).toBe(403);
+  expect((await denied.json()).errorCode).toBe('SPACE_RSV_403');
+  expect((await request.get(adminList, { headers: owner })).status()).toBe(403);
+  expect((await request.get(adminBooking, { headers: owner })).status()).toBe(403);
+  for (const action of ['confirm', 'end', 'cancel']) {
+    expect((await request.put(adminBooking + '/' + action, { headers: owner })).status()).toBe(403);
+  }
+
+  const detail = await request.get(adminBooking, { headers: admin });
+  expect(detail.status()).toBe(200);
+  expect((await detail.json()).data.srSt).toBe('requested');
+  const confirmed = await request.put(adminBooking + '/confirm', { headers: admin });
+  expect(confirmed.status()).toBe(200);
+  expect((await confirmed.json()).data.srSt).toBe('confirmed');
+  const cancelled = await request.put(cancel, { headers: owner });
+  expect(cancelled.status()).toBe(200);
+  expect((await cancelled.json()).data.srSt).toBe('cancelled');
+});
+
+test('elapsed slots disappear from the booking screen and AI and cannot be created', async ({ page }) => {
+  const token = await login(page, 'booking-a');
+  const headers = { Authorization: 'Bearer ' + token };
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
+  const date = shiftDate(today, -1);
+  const data = { buildingId: 1, spaceId: 1, srStartAt: date + 'T10:00', srEndAt: date + 'T12:00' };
+  const query = new URLSearchParams({ buildingId: 1, spaceId: 1, startAt: data.srStartAt, endAt: data.srEndAt });
+  const [schedule] = await Promise.all([
+    page.waitForResponse(r => r.url().includes('/space-reservations/spaces?') &&
+      new URL(r.url()).searchParams.get('date') === date),
+    page.goto(origin + '/reservations/space/create?' + query),
+  ]);
+  expect(schedule.status()).toBe(200);
+  const spaces = (await schedule.json()).data.content;
+  expect(spaces.find(s => s.spaceId === 1).availableSlots).toEqual([]);
+  await expect(page.getByText('예약 가능 슬롯 없음')).toBeVisible();
+  await expect(confirm(page)).toBeDisabled();
+  const ai = await page.request.post(origin + '/api/ai/common-space/recommend', { headers, data });
+  expect(ai.status()).toBe(200);
+  expect((await ai.json()).data.metadata.recommendations).toEqual([]);
+  const booking = await page.request.post(origin + '/api/space-reservations',
+    { headers, data: { ...data, srNoPeople: 1 } });
+  expect(booking.status()).toBe(409);
+  expect((await booking.json()).errorCode).toBe('SPACE_RSV_409_STARTED');
+});
+
+
+async function openBookingForm(page) {
+  const token = await login(page, 'booking-dates');
+  const contracts = await page.request.get(origin + '/api/contracts/me', {
+    headers: { Authorization: 'Bearer ' + token },
+  });
+  expect(contracts.ok()).toBeTruthy();
+  const [contract] = (await contracts.json()).data;
+  const date = shiftDate(contract.contractStart, 1);
+  const query = new URLSearchParams({ buildingId: 1, spaceId: 1, startAt: date + 'T00:00' });
+  await page.goto(origin + '/reservations/space/create?' + query);
+  return { date, token };
+}
+
+test('shows capacity and prevents oversized bookings and AI recommendations', async ({ page }) => {
+  const { date, token } = await openBookingForm(page);
+  const size = page.getByRole('spinbutton', { name: /이용 인원.*최대/ });
+  const capacity = Number(await size.getAttribute('max'));
+  expect(capacity).toBeGreaterThan(0);
+  await page.getByRole('button', { name: '08:00~10:00', exact: true }).click();
+  await size.fill(String(capacity + 1));
+  await expect(page.getByText(`최대 ${capacity}명까지 예약할 수 있습니다.`)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'AI 시간 추천' })).toBeDisabled();
+  await expect(confirm(page)).toBeDisabled();
+
+  const headers = { Authorization: 'Bearer ' + token };
+  const group = { buildingId: 1, spaceId: 1, srNoPeople: capacity + 1 };
+  const blocked = await page.request.post(origin + '/api/space-reservations', {
+    headers, data: { ...group, srStartAt: date + 'T08:00', srEndAt: date + 'T10:00' },
+  });
+  expect(blocked.status()).toBe(400);
+  expect((await blocked.json()).errorCode).toBe('SPACE_400_2');
+  const none = await page.request.post(origin + '/api/ai/common-space/recommend', { headers, data: { ...group, date } });
+  expect(none.ok()).toBeTruthy();
+  expect((await none.json()).data.metadata.recommendations).toEqual([]);
+
+  await size.fill(String(capacity));
+  await expect(confirm(page)).toBeEnabled();
+  const [suggestion] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/ai/common-space/recommend')),
+    page.getByRole('button', { name: 'AI 시간 추천' }).click(),
+  ]);
+  expect(suggestion.status()).toBe(200);
+  const { recommendations } = (await suggestion.json()).data.metadata;
+  expect(recommendations).toContainEqual(expect.objectContaining({
+    building_id: 1, space_id: 1, start_at: date + 'T08:00', end_at: date + 'T10:00',
+  }));
+  await page.getByRole('button', { name: /추천 시간 선택 · 08:00~10:00/ }).click();
+  const booked = await submit(page);
+  expect(booked.status()).toBe(200);
+  expect((await booked.json()).data.srNoPeople).toBe(capacity);
+});
+
+test('retries the exact booking after losing the original success response', async ({ page }) => {
+  const { date, token } = await openBookingForm(page);
+  const path = origin + '/api/space-reservations';
+  let first;
+  await page.route(path, async route => {
+    const response = await route.fetch();
+    first = { request: route.request().postDataJSON(), status: response.status(), body: await response.json() };
+    await route.abort();
+  }, { times: 1 });
+
+  await page.getByRole('button', { name: '18:00~20:00', exact: true }).click();
+  await confirm(page).click();
+  await expect(page.getByText('예약 결과를 확인하지 못했습니다. 같은 내용으로 다시 신청할 수 있습니다.'))
+    .toBeVisible();
+  expect(first.status).toBe(200);
+  expect(first.request.idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
+  expect(first.request.srStartAt).toContain(date + 'T18:00');
+  const retry = await submit(page);
+  expect(retry.request().postDataJSON()).toEqual(first.request);
+  expect(retry.status()).toBe(200);
+  expect((await retry.json()).data.reservationId).toBe(first.body.data.reservationId);
+  await expect(page).toHaveURL(/\/me\?tab=space&sub=list$/);
+
+  const changed = await page.request.post(path, {
+    headers: { Authorization: 'Bearer ' + token },
+    data: { ...first.request, srNoPeople: 2 },
+  });
+  expect(changed.status()).toBe(409);
+  expect((await changed.json()).errorCode).toBe('SPACE_RSV_409_REQUEST_KEY');
+});
+
+const chatQuestion = '우리 건물 공용공간 예약 추천해줘';
+const spaceDialog = page => page.getByRole('dialog').filter({
+  has: page.getByRole('heading', { name: '🛋️ 공용시설 예약', exact: true }),
+});
+
+test('opens a real chat recommendation and guides the tenant to a fresh slot if it becomes unavailable', async ({ browser }) => {
+  const [tenant, other] = await Promise.all([browser.newPage(), browser.newPage()]);
+  try {
+    const [, otherToken] = await Promise.all([login(tenant, 'booking-chat'), login(other, 'booking-chat-other')]);
+    await tenant.getByRole('button', { name: 'AI 챗봇 열기' }).click();
+    const [response] = await Promise.all([
+      tenant.waitForResponse(r => r.url().endsWith('/ai/common-space/recommend')),
+      tenant.getByRole('button', { name: chatQuestion }).click(),
+    ]);
+    expect(response.status()).toBe(200);
+    const { recommendations } = (await response.json()).data.metadata;
+    expect(recommendations.length).toBeGreaterThanOrEqual(2);
+    for (const item of recommendations) {
+      const label = `${item.space_name} · ${item.start_at.slice(0, 16).replace('T', ' ')}~${item.end_at.slice(11, 16)} 선택`;
+      await expect(tenant.getByRole('button', { name: label, exact: true })).toBeVisible();
+    }
+    const item = recommendations[1];
+    const option = tenant.getByRole('button', {
+      name: `${item.space_name} · ${item.start_at.slice(0, 16).replace('T', ' ')}~${item.end_at.slice(11, 16)} 선택`,
+      exact: true,
+    });
+    const dialog = spaceDialog(tenant);
+    await option.click();
+    await expect(dialog.getByLabel('날짜')).toHaveValue(item.start_at.slice(0, 10));
+    await expect(dialog.getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
+    await expect(confirm(dialog)).toBeEnabled();
+    await dialog.getByRole('button', { name: '닫기' }).click();
+
+    const occupied = await other.request.post(origin + '/api/space-reservations', {
+      headers: { Authorization: 'Bearer ' + otherToken },
+      data: {
+        buildingId: item.building_id, spaceId: item.space_id, srStartAt: item.start_at,
+        srEndAt: item.end_at, srNoPeople: 1,
+      },
+    });
+    expect(occupied.status()).toBe(200);
+    await option.click();
+    await expect(dialog.getByText(/추천 시간이 더 이상 예약 가능하지 않습니다/)).toBeVisible();
+    await expect(confirm(dialog)).toBeDisabled();
+    await expect(dialog.getByRole('button', { name: '08:00~10:00', exact: true })).toHaveCount(0);
+    await dialog.getByRole('button', { name: '10:00~12:00', exact: true }).click();
+
+    const booked = await submit(tenant);
+    expect(booked.status()).toBe(200);
+    expect((await booked.json()).data).toMatchObject({
+      buildingId: item.building_id, spaceId: item.space_id, srSt: 'requested',
+    });
+    const list = tenant.getByRole('dialog').filter({
+      has: tenant.getByRole('heading', { name: '📋 공용시설 예약 조회', exact: true }),
+    });
+    await expect(list.getByText(item.space_name, { exact: true })).toBeVisible();
+  } finally {
+    await Promise.all([tenant.context().close(), other.context().close()]);
+  }
+});
+
+const bookingCriteria = page => page.getByRole('form', { name: '공용공간 추천 조건' });
+
+function seoulDayAfter(days) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
+  return shiftDate(today, days);
+}
+
+test('filters chat recommendations by the requested date and keeps the original party size through booking', async ({ page }) => {
+  const token = await login(page, 'booking-chat');
+  const date = seoulDayAfter(4);
+  await page.getByRole('button', { name: 'AI 챗봇 열기' }).click();
+  const criteria = bookingCriteria(page);
+  await criteria.getByLabel('이용일').fill(date);
+  await criteria.getByLabel('이용 인원').fill('16');
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/ai/common-space/recommend')),
+    criteria.getByRole('button', { name: chatQuestion }).click(),
+  ]);
+  expect(response.request().postDataJSON()).toMatchObject({ date, srNoPeople: 16 });
+  expect(response.status()).toBe(200);
+  const { recommendations } = (await response.json()).data.metadata;
+  expect(recommendations.length).toBeGreaterThan(0);
+  const schedules = await page.request.get(origin + '/api/space-reservations/spaces', {
+    headers: { Authorization: 'Bearer ' + token }, params: { date, buildingId: 1, size: 50 },
+  });
+  expect(schedules.status()).toBe(200);
+  const { content: spaces } = (await schedules.json()).data;
+  expect(spaces.some(space => space.spaceCapacity != null && space.spaceCapacity < 16)).toBeTruthy();
+  for (const slot of recommendations) {
+    const space = spaces.find(space => space.spaceId === slot.space_id);
+    expect(space).toBeDefined();
+    expect(space.spaceCapacity === null || space.spaceCapacity >= 16).toBeTruthy();
+    expect(slot.start_at.slice(0, 10)).toBe(date);
+  }
+
+  await criteria.getByLabel('이용일').fill(seoulDayAfter(5));
+  await criteria.getByLabel('이용 인원').fill('3');
+  const item = recommendations[0];
+  const label = `${item.space_name} · ${item.start_at.slice(0, 16).replace('T', ' ')}~${item.end_at.slice(11, 16)} 선택`;
+  await page.getByRole('button', { name: label, exact: true }).click();
+  const dialog = spaceDialog(page);
+  await expect(dialog.getByLabel('날짜')).toHaveValue(date);
+  await expect(dialog.getByRole('spinbutton', { name: /이용 인원/ })).toHaveValue('16');
+  const booked = await submit(page);
+  expect(booked.status()).toBe(200);
+  const booking = (await booked.json()).data;
+  expect(booking).toMatchObject({ spaceId: item.space_id, srNoPeople: 16, srSt: 'requested' });
+  expect(booking.srStartAt.slice(0, 16)).toBe(item.start_at.slice(0, 16));
+});
+
+test('finds a bookable room beyond the first fifty spaces and opens its exact schedule', async ({ page }) => {
+  const token = await login(page, 'booking-deep');
+  const headers = { Authorization: 'Bearer ' + token };
+  const contracts = await page.request.get(origin + '/api/contracts/me', { headers });
+  expect(contracts.ok()).toBeTruthy();
+  const [contract] = (await contracts.json()).data;
+  const date = shiftDate(contract.contractStart, 4);
+  const firstPage = await page.request.get(origin + '/api/space-reservations/spaces', {
+    headers, params: { date, buildingId: 2, size: 50 },
+  });
+  expect(firstPage.ok()).toBeTruthy();
+  const { content } = (await firstPage.json()).data;
+  expect(content).toHaveLength(50);
+  expect(content.some(space => space.spaceId === 6000)).toBe(false);
+  const otherBuilding = await page.request.get(origin + '/api/space-reservations/spaces/6000', {
+    headers, params: { date, buildingId: 1 },
+  });
+  expect(otherBuilding.status()).toBe(403);
+  const wrongSpace = await page.request.get(origin + '/api/space-reservations/spaces/1', {
+    headers, params: { date, buildingId: 2 },
+  });
+  expect(wrongSpace.status()).toBe(404);
+
+  await page.getByRole('button', { name: 'AI 챗봇 열기' }).click();
+  const criteria = bookingCriteria(page);
+  await criteria.getByLabel('이용일').fill(date);
+  await criteria.getByLabel('이용 인원').fill('40');
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/ai/common-space/recommend')),
+    criteria.getByRole('button', { name: chatQuestion }).click(),
+  ]);
+  expect(response.ok()).toBeTruthy();
+  const { recommendations } = (await response.json()).data.metadata;
+  expect(recommendations).toEqual([
+    { space_id: 6000, building_id: 2, space_name: '대형 건물 테스트 공간 6000',
+      start_at: date + 'T08:00', end_at: date + 'T10:00' },
+  ]);
+
+  const [schedule] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/space-reservations/spaces/6000')),
+    page.getByRole('button', { name: /대형 건물 테스트 공간 6000.*08:00~10:00 선택/ }).click(),
+  ]);
+  expect(schedule.ok()).toBeTruthy();
+  await expect(spaceDialog(page).getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
+  const booked = await submit(page);
+  expect(booked.ok()).toBeTruthy();
+  expect((await booked.json()).data).toMatchObject({ buildingId: 2, spaceId: 6000, srNoPeople: 40 });
+});
+
+test('books a later space in a contracted building beyond the first directory page', async ({ page }) => {
+  const token = await login(page, 'booking-deep');
+  const contracts = await page.request.get(origin + '/api/contracts/me', {
+    headers: { Authorization: 'Bearer ' + token },
+  });
+  expect(contracts.ok()).toBeTruthy();
+  const [contract] = (await contracts.json()).data;
+  const directory = await page.request.get(origin + '/api/buildings?page=1&size=50&sort=buildingId&direct=DESC');
+  expect(directory.ok()).toBeTruthy();
+  const { content } = (await directory.json()).data;
+  expect(content).toHaveLength(50);
+  expect(content.map(building => building.buildingId)).not.toContain(contract.buildingId);
+
+  await page.goto(origin + '/reservations/space/create');
+  await page.getByRole('button', { name: contract.buildingNm }).click();
+  const date = page.getByLabel('날짜', { exact: true });
+  await date.fill(shiftDate(contract.contractStart, 5));
+
+  const pager = page.getByRole('group', { name: '공용공간 목록 페이지' });
+  const next = pager.getByRole('button', { name: '다음 공간 목록' });
+  const previous = pager.getByRole('button', { name: '이전 공간 목록' });
+  const pickSpace = page.getByLabel('공용공간 선택');
+  const laterSpace = pickSpace.getByRole('option', { name: /대형 건물 테스트 공간 6000/ });
+  const firstSlot = page.getByRole('button', { name: '08:00~10:00', exact: true });
+  await expect(pager).toContainText('1 / 2 페이지');
+  await expect(previous).toBeDisabled();
+  await expect(laterSpace).toHaveCount(0);
+  await firstSlot.click();
+  await expect(confirm(page)).toBeEnabled();
+
+  const [secondPage] = await Promise.all([
+    page.waitForResponse(r => {
+      const url = new URL(r.url());
+      return url.pathname.endsWith('/space-reservations/spaces') && url.searchParams.get('page') === '2';
+    }),
+    next.click(),
+  ]);
+  expect(secondPage.ok()).toBeTruthy();
+  await expect(laterSpace).toHaveCount(1);
+  await expect(pager).toContainText('2 / 2 페이지');
+  await expect(next).toBeDisabled();
+  await expect(confirm(page)).toBeDisabled();
+
+  await previous.click();
+  await expect(next).toBeEnabled();
+  await expect(laterSpace).toHaveCount(0);
+  await next.click();
+  await pickSpace.selectOption('6000');
+  await firstSlot.click();
+  await expect(confirm(page)).toBeEnabled();
+
+  const bookingDate = shiftDate(contract.contractStart, 6);
+  await date.fill(bookingDate);
+  await expect(pager).toContainText('1 / 2 페이지');
+  await expect(previous).toBeDisabled();
+  await expect(confirm(page)).toBeDisabled();
+  await next.click();
+  await pickSpace.selectOption('6000');
+  await firstSlot.click();
+
+  const booked = await submit(page);
+  expect(booked.ok()).toBeTruthy();
+  const result = (await booked.json()).data;
+  expect(result).toMatchObject({ buildingId: contract.buildingId, spaceId: 6000, srSt: 'requested' });
+  expect(result.srStartAt.slice(0, 16)).toBe(bookingDate + 'T08:00');
+});
+
+test('searches the entire building by space name without submitting an existing selection', async ({ page }) => {
+  const token = await login(page, 'booking-deep');
+  const contracts = await page.request.get(origin + '/api/contracts/me', {
+    headers: { Authorization: 'Bearer ' + token },
+  });
+  expect(contracts.ok()).toBeTruthy();
+  const [contract] = (await contracts.json()).data;
+  const bookingDate = shiftDate(contract.contractStart, 8);
+
+  await page.goto(origin + '/reservations/space/create');
+  await page.getByRole('button', { name: contract.buildingNm }).click();
+  await page.getByLabel('날짜', { exact: true }).fill(bookingDate);
+  const pager = page.getByRole('group', { name: '공용공간 목록 페이지' });
+  const pickSpace = page.getByLabel('공용공간 선택');
+  const laterSpace = pickSpace.getByRole('option', { name: /대형 건물 테스트 공간 6000/ });
+  const firstSlot = page.getByRole('button', { name: '08:00~10:00', exact: true });
+  const search = page.getByRole('searchbox', { name: '공용공간 이름 검색' });
+  const searchButton = page.getByRole('button', { name: '검색', exact: true });
+
+  await expect(pager).toContainText('1 / 2 페이지');
+  await expect(laterSpace).toHaveCount(0);
+  await firstSlot.click();
+  await expect(confirm(page)).toBeEnabled();
+
+  const submitted = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/space-reservations')) {
+      submitted.push(request);
+    }
+  });
+  await search.fill('  테스트 공간 6000  ');
+  const [matches] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith('/space-reservations/spaces') &&
+        url.searchParams.get('spaceName') === '테스트 공간 6000' &&
+        url.searchParams.get('page') === '1' &&
+        url.searchParams.get('date') === bookingDate;
+    }),
+    search.press('Enter'),
+  ]);
+  expect(matches.ok()).toBeTruthy();
+  expect((await matches.json()).data).toMatchObject({
+    totalElements: 1,
+    content: [{ spaceId: 6000, buildingId: contract.buildingId }],
+  });
+  await expect(pickSpace).toHaveValue('6000');
+  await expect(page.getByText('공용공간 1개', { exact: true })).toBeVisible();
+  await expect(confirm(page)).toBeDisabled();
+  expect(submitted).toHaveLength(0);
+
+  await search.fill('%_');
+  await searchButton.click();
+  await expect(page.getByText('검색 결과가 없습니다.', { exact: true })).toBeVisible();
+  await expect(laterSpace).toHaveCount(0);
+  await page.getByRole('button', { name: '검색 초기화' }).click();
+  await expect(search).toHaveValue('');
+  await expect(pager).toContainText('1 / 2 페이지');
+  await expect(laterSpace).toHaveCount(0);
+
+  await search.fill('테스트 공간 6000');
+  await searchButton.click();
+  await expect(pickSpace).toHaveValue('6000');
+  await firstSlot.click();
+
+  const booked = await submit(page);
+  expect(booked.ok()).toBeTruthy();
+  const result = (await booked.json()).data;
+  expect(result).toMatchObject({ buildingId: contract.buildingId, spaceId: 6000, srSt: 'requested' });
+  expect(result.srStartAt.slice(0, 16)).toBe(bookingDate + 'T08:00');
+});
+
+test('masks landlord identifiers in property responses and in the contract form', async ({ page, request }) => {
+  const token = await login(page, 'booking-a');
+  const contracts = await page.request.get(origin + '/api/contracts/me', {
+    headers: { Authorization: 'Bearer ' + token },
+  });
+  expect(contracts.ok()).toBeTruthy();
+  const [{ roomId, buildingId }] = (await contracts.json()).data;
+  const paths = ['/api/rooms/' + roomId, '/api/buildings/' + buildingId];
+  for (const path of paths) {
+    const response = await request.get(origin + path);
+    expect(response.ok()).toBeTruthy();
+    expect((await response.json()).data.buildingLessorRrn).toBe('000000-*******');
+  }
+
+  await page.goto(origin + '/contracts/apply?roomId=' + roomId);
+  await expect(page.getByRole('textbox', { name: '임대인 주민등록번호' })).toHaveValue('000000-*******');
+
+  const adminLogin = await request.post(origin + '/api/auth/login', {
+    data: { userEmail: 'booking-admin@example.invalid', userPwd: 'BookingTest2026!' },
+  });
+  expect(adminLogin.ok()).toBeTruthy();
+  const headers = { Authorization: 'Bearer ' + (await adminLogin.json()).data.accessToken };
+  for (const path of paths) {
+    const adminPath = path.replace('/api/', '/api/admin/');
+    const denied = await request.get(origin + adminPath, {
+      headers: { Authorization: 'Bearer ' + token },
+    });
+    expect(denied.status()).toBe(403);
+    const response = await request.get(origin + adminPath, { headers });
+    expect(response.ok()).toBeTruthy();
+    expect((await response.json()).data.buildingLessorRrn).toBe('000000-1234567');
+  }
+});
+
+test('offers the manual booking sheet when chat recommendations are offline @ai-offline', async ({ page }) => {
+  await login(page, 'booking-chat');
+  await page.getByRole('button', { name: 'AI 챗봇 열기' }).click();
+  const date = seoulDayAfter(4);
+  const criteria = bookingCriteria(page);
+  await criteria.getByLabel('이용일').fill(date);
+  await criteria.getByLabel('이용 인원').fill('4');
+  await criteria.getByRole('button', { name: chatQuestion }).click();
+  await expect(page.getByText(/공용공간 추천을 불러오지 못했습니다/)).toBeVisible();
+  await page.getByRole('button', { name: '예약 시간표 열기' }).click();
+  const dialog = spaceDialog(page);
+  await expect(dialog.getByLabel('날짜')).toHaveValue(date);
+  await expect(dialog.getByRole('spinbutton', { name: /이용 인원/ })).toHaveValue('4');
+});
+
+test('keeps the date and manual selection through an AI outage @ai-offline', async ({ page }) => {
+  const { date } = await openBookingForm(page);
+  await page.getByRole('button', { name: '10:00~12:00', exact: true }).click();
+  const [failure] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/ai/common-space/recommend')),
+    page.getByRole('button', { name: 'AI 시간 추천' }).click(),
+  ]);
+  expect(failure.status()).toBe(500);
+  const fallback = page.getByText('AI 추천을 불러오지 못했습니다. 시간표에서 직접 선택해 예약할 수 있습니다.');
+  await expect(fallback).toBeVisible();
+  await expect(page.getByLabel('날짜', { exact: true })).toHaveValue(date);
+  await expect(confirm(page)).toBeEnabled();
+
+  // An unresponsive request times out and leaves the already selected slot usable.
+  let finishPendingRequest;
+  const pendingRequest = new Promise(resolve => { finishPendingRequest = resolve; });
+  await page.route('**/api/ai/common-space/recommend', async route => {
+    await pendingRequest;
+    await route.abort().catch(() => {});
+  });
+  try {
+    await page.getByRole('button', { name: 'AI 시간 추천' }).click();
+    await expect(page.getByRole('button', { name: '추천 확인 중…' })).toBeVisible();
+    await expect(confirm(page)).toBeEnabled();
+    await expect(fallback).toBeVisible({ timeout: 8000 });
+    expect((await submit(page)).status()).toBe(200);
+  } finally {
+    finishPendingRequest();
+  }
+
+  await page.goto(origin + '/reservations/space/list');
+  page.on('dialog', dialog => dialog.accept());
+  const [cancelled] = await Promise.all([
+    page.waitForResponse(r => r.url().includes('/space-reservations/cancel/') && r.request().method() === 'PUT'),
+    page.getByRole('button', { name: '예약 취소' }).click(),
+  ]);
+  expect(cancelled.status()).toBe(200);
+  await expect(page.getByText('취소됨', { exact: true })).toBeVisible();
+});

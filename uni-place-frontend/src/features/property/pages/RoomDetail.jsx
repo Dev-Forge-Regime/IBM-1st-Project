@@ -16,6 +16,7 @@ import Modal from '../../../shared/components/Modal/Modal';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import TourReservationList from '../../reservation/pages/TourReservationList';
 import { contractApi } from '../../contract/api/contractApi';
+import { formatRoomCosts } from '../utils/roomCosts';
 
 function StarRating({ value = 0, size = 'md' }) {
   return (
@@ -299,6 +300,7 @@ export default function RoomDetail() {
     loft: '로프트(복층)',
   };
   const rentTypeLabel = { monthly_rent: '월세', stay: '단기' };
+  const costs = room ? formatRoomCosts(room) : null;
   const statusLabel = {
     available: '입주 가능',
     reserved: '예약 중',
@@ -411,11 +413,10 @@ export default function RoomDetail() {
                 {rentTypeLabel[room.rentType] || room.rentType}
               </div>
               <div className={styles.priceMain}>
-                월 <strong>{Number(room.rentPrice).toLocaleString()}</strong>원
+                월 <strong>{costs.rent}</strong>
               </div>
               <div className={styles.priceSub}>
-                보증금 {Number(room.deposit).toLocaleString()}원 · 관리비{' '}
-                {Number(room.manageFee).toLocaleString()}원
+                보증금 {costs.deposit} · 관리비 {costs.managementFee}
               </div>
             </div>
 
@@ -823,8 +824,7 @@ export default function RoomDetail() {
               <strong>{room.roomNo}호</strong>를 계약하시겠습니까?
               <br />
               <span style={{ fontSize: '12px', color: '#9a8c70' }}>
-                보증금 {Number(room.deposit || 0).toLocaleString()}원 · 월세{' '}
-                {Number(room.rentPrice || 0).toLocaleString()}원
+                보증금 {costs.deposit} · 월세 {costs.rent} · 관리비 {costs.managementFee}
               </span>
             </p>
             <div

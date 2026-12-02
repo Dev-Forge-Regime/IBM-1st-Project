@@ -28,9 +28,10 @@ public final class AiDataContract {
     /** Replaced by the signed-in user's id, as an escaped SQL string literal. */
     static final String USER_ID = "{userId}";
 
-    /** Credentials, biometrics and login tokens: no AI query reads them. */
+    /** Credentials, biometrics, login tokens and internal request receipts. */
     static final Set<String> SECRET_TABLES = Set.of(
-        "face_descriptor", "face_match_token", "refresh_tokens", "password_reset_tokens", "social_accounts"
+        "face_descriptor", "face_match_token", "refresh_tokens", "password_reset_tokens", "social_accounts",
+        "space_reservation_requests"
     );
 
     /** Public listings without personal columns, read as stored by public and signed-in queries. */

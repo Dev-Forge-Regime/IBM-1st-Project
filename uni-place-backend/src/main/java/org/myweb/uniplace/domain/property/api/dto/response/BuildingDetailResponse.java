@@ -35,6 +35,14 @@ public class BuildingDetailResponse {
     private List<FileResponse> files;
 
     public static BuildingDetailResponse fromEntity(Building b, List<FileResponse> files) {
+        return fromEntity(b, files, LessorRrnMask.mask(b.getBuildingLessorRrn()));
+    }
+
+    public static BuildingDetailResponse fromEntityForAdmin(Building b, List<FileResponse> files) {
+        return fromEntity(b, files, b.getBuildingLessorRrn());
+    }
+
+    private static BuildingDetailResponse fromEntity(Building b, List<FileResponse> files, String lessorRrn) {
         return BuildingDetailResponse.builder()
                 .buildingId(b.getBuildingId())
                 .buildingNm(b.getBuildingNm())
@@ -48,7 +56,7 @@ public class BuildingDetailResponse {
                 .buildingLessorNm(b.getBuildingLessorNm())
                 .buildingLessorTel(b.getBuildingLessorTel())
                 .buildingLessorAddr(b.getBuildingLessorAddr())
-                .buildingLessorRrn(b.getBuildingLessorRrn())
+                .buildingLessorRrn(lessorRrn)
                 .files(files)
                 .build();
     }

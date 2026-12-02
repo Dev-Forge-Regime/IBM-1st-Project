@@ -11,6 +11,7 @@ import TourReservationList from '../../reservation/pages/TourReservationList';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import { toApiImageUrl } from '../../../shared/utils/imageUrl';
 import { getBranchLabel, formatBuildingDisplay } from '../../../shared/utils/branchLabel';
+import { formatRoomCosts } from '../utils/roomCosts';
 
 // ─── 방 쿼리 ──────────────────────────────────────────────────
 const INIT_QUERY = {
@@ -191,6 +192,7 @@ function StarRating({ value = 0, count = 0 }) {
 
 // ─── 방 카드 ─────────────────────────────────────────────────
 function RoomCard({ room, onClick }) {
+  const costs = formatRoomCosts(room);
   const rentLabel = { monthly_rent: '월세', stay: '단기' };
   const stLabel = {
     available: '입주가능',
@@ -243,13 +245,11 @@ function RoomCard({ room, onClick }) {
         </h3>
         <div className={styles.priceRow}>
           <span className={styles.priceDeposit}>
-            보증금 {room.deposit ? Number(room.deposit).toLocaleString() : '-'}
-            원
+            보증금 {costs.deposit}
           </span>
           <span className={styles.priceSep}>/</span>
           <span className={styles.priceRent}>
-            월 {room.rentPrice ? Number(room.rentPrice).toLocaleString() : '-'}
-            원
+            월 {costs.rent}
           </span>
         </div>
         <div className={styles.cardMeta}>

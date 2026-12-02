@@ -19,7 +19,7 @@ function StatusBadge({ status }) {
   return <span className={`${styles.statusBadge} ${s.cls}`}>{s.label}</span>;
 }
 
-function SpaceCard({ item, onCancel }) {
+function SpaceCard({ item, onCancel, cancelling }) {
   const id = item.reservationId ?? item.id;
   const startAt = item.srStartAt ?? item.startAt ?? '-';
   const endAt = item.srEndAt ?? item.endAt ?? '-';
@@ -54,8 +54,9 @@ function SpaceCard({ item, onCancel }) {
             className={styles.cancelBtn}
             type="button"
             onClick={() => onCancel(id)}
+            disabled={cancelling}
           >
-            예약 취소
+            {cancelling ? '취소 중…' : '예약 취소'}
           </button>
         )}
       </div>
@@ -75,19 +76,23 @@ export default function SpaceReservationList({
   const { myQuery, setMyQuery, myPage, myLoading, myError, reloadMy, cancel } =
     useSpaceReservations();
   const [statusFilter, setStatusFilter] = useState('all');
+  const [cancellingIds, setCancellingIds] = useState([]);
   const allItems = myPage?.content ?? [];
   const items = statusFilter === 'all'
     ? allItems
     : allItems.filter((it) => (it.srSt ?? it.status) === statusFilter);
 
   const onCancel = async (reservationId) => {
-    if (!window.confirm('예약을 취소하시겠습니까?')) return;
+    if (cancellingIds.includes(reservationId) || !window.confirm('예약을 취소하시겠습니까?')) return;
+    setCancellingIds(ids => [...ids, reservationId]);
     try {
-      await cancel(reservationId);
-      alert('취소 완료');
-      reloadMy();
+      const booking = await cancel(reservationId);
+      alert(booking.srSt === 'ended' ? '이미 완료된 예약입니다.' : '취소 완료');
     } catch (e) {
       alert(toKoreanMessage(e, '취소 처리 중 오류가 발생했습니다.'));
+    } finally {
+      await reloadMy();
+      setCancellingIds(ids => ids.filter(id => id !== reservationId));
     }
   };
 
@@ -164,6 +169,7 @@ export default function SpaceReservationList({
               key={it.reservationId ?? it.id}
               item={it}
               onCancel={onCancel}
+              cancelling={cancellingIds.includes(it.reservationId ?? it.id)}
             />
           ))}
         </div>

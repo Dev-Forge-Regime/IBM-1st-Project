@@ -1,0 +1,175 @@
+package org.myweb.uniplace.domain.ai.application.gateway;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.myweb.uniplace.domain.ai.api.dto.response.AiChatResponse;
+import org.myweb.uniplace.domain.ai.api.dto.response.PaymentSummaryResponse;
+import org.myweb.uniplace.domain.ai.api.dto.response.RoomSearchResponse;
+import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
+import org.myweb.uniplace.domain.ai.application.usecase.CommonSpaceRecommendUseCase;
+import org.myweb.uniplace.domain.ai.application.usecase.PaymentSummaryUseCase;
+import org.myweb.uniplace.domain.ai.application.usecase.RoomAvailabilityUseCase;
+import org.myweb.uniplace.domain.ai.domain.AiIntent;
+import org.myweb.uniplace.domain.contract.domain.entity.Contract;
+import org.myweb.uniplace.domain.contract.repository.ContractRepository;
+import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentResponse;
+import org.myweb.uniplace.domain.payment.domain.entity.Payment;
+import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
+import org.myweb.uniplace.domain.payment.repository.ServiceGoodsRepository;
+import org.myweb.uniplace.domain.property.api.dto.response.RoomSummaryResponse;
+import org.myweb.uniplace.domain.property.application.BuildingService;
+import org.myweb.uniplace.domain.property.application.RoomService;
+import org.myweb.uniplace.domain.property.domain.entity.Building;
+import org.myweb.uniplace.domain.property.domain.entity.CommonSpace;
+import org.myweb.uniplace.domain.property.domain.entity.Room;
+import org.myweb.uniplace.domain.property.repository.SpaceRepository;
+import org.myweb.uniplace.domain.reservation.application.SpaceSlotAvailability;
+import org.myweb.uniplace.domain.reservation.repository.SpaceReservationRepository;
+import org.myweb.uniplace.global.config.AiClientConfig;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.web.client.RestClient;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.myweb.uniplace.domain.ai.domain.AiIntent.*;
+
+@EnabledIfEnvironmentVariable(named = "UNIPLACE_AI_CONTRACT_URL", matches = ".+")
+class AiWireContractTest {
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+    private static final String USER = "wire-contract-tenant";
+    private final ObjectMapper json = new ObjectMapper();
+    private final AiGatewayProperties properties = new AiGatewayProperties();
+    private final RestClient client;
+    private final AiGateway gateway;
+
+    AiWireContractTest() {
+        properties.setBaseUrl(System.getenv("UNIPLACE_AI_CONTRACT_URL"));
+        client = new AiClientConfig().aiRestClient(properties);
+        gateway = new AiGatewayImpl(client, properties);
+    }
+
+    @Test
+    void deployedOpenApiIncludesThePathsUsedBySpring() {
+        var paths = client.get().uri("/openapi.json").retrieve().body(JsonNode.class).path("paths");
+        assertThat(paths.path(properties.getCommonSpaceRecommendPath()).has("post")).isTrue();
+        assertThat(paths.path(properties.getRoomAvailabilitySearchPath()).has("post")).isTrue();
+        assertThat(paths.path(properties.getPaymentSummaryDocumentPath()).has("post")).isTrue();
+    }
+
+    @Test
+    void springSpaceSlotsAndEmptyCheckoutDateRoundTrip() {
+        LocalDate lastContractDate = LocalDate.now(SEOUL).plusDays(7);
+        var contracts = mock(ContractRepository.class);
+        var spaces = mock(SpaceRepository.class);
+        var building = mock(Building.class);
+        var room = mock(Room.class);
+        var contract = mock(Contract.class);
+        var space = CommonSpace.builder().spaceId(71).spaceNm("예약 테스트 회의실").building(building)
+                .spaceCapacity(4).build();
+        when(building.getBuildingId()).thenReturn(3);
+        when(room.getBuilding()).thenReturn(building);
+        when(contract.getRoom()).thenReturn(room);
+        when(spaces.findBySpaceIdAndBuilding_BuildingId(71, 3)).thenReturn(Optional.of(space));
+        when(contracts.findSpaceBookingContract(USER, 3, lastContractDate)).thenReturn(Optional.of(contract));
+        var availability = new SpaceSlotAvailability(mock(SpaceReservationRepository.class), Clock.system(SEOUL));
+        var useCase = new CommonSpaceRecommendUseCase(gateway, spaces, contracts, availability);
+
+        var response = AiChatResponse.from(useCase.execute(request(COMMON_SPACE_RECOMMEND,
+                Map.of("buildingId", 3, "spaceId", 71, "date", lastContractDate.toString()))));
+        var list = json.valueToTree(response.getMetadata()).path("recommendations");
+        assertThat(list.size()).isEqualTo(1);
+        assertThat(list.get(0).path("space_id").intValue()).isEqualTo(71);
+        assertThat(LocalDateTime.parse(list.get(0).path("start_at").asText()).toLocalDate()).isEqualTo(lastContractDate);
+
+        var empty = AiChatResponse.from(useCase.execute(request(COMMON_SPACE_RECOMMEND,
+                Map.of("buildingId", 3, "spaceId", 71, "date", lastContractDate.plusDays(1).toString()))));
+        assertThat(empty.getMetadata()).containsEntry("recommendations", List.of());
+    }
+
+    @Test
+    void legacySpaceOffsetsFollowSeoulMidnightOnTheFastApiSide() {
+        LocalDate day = LocalDate.now(SEOUL).plusDays(7);
+        Instant midnight = day.atStartOfDay(SEOUL).toInstant();
+        var before = Map.of("spaceId", 72, "buildingId", 3, "startAt", midnight.minusSeconds(60).toString(),
+                "endAt", midnight.plusSeconds(3600).toString());
+        var after = Map.of("spaceId", 73, "buildingId", 3, "startAt", midnight.toString(),
+                "endAt", midnight.plusSeconds(7200).toString());
+        var response = gateway.execute(request(COMMON_SPACE_RECOMMEND,
+                Map.of("buildingId", 3, "date", day.toString(), "items", List.of(before, after))));
+
+        var list = json.valueToTree(response.getMetadata()).path("recommendations");
+        assertThat(list.size()).isEqualTo(1);
+        assertThat(list.get(0).path("space_id").intValue()).isEqualTo(73);
+        assertThat(Instant.parse(list.get(0).path("start_at").asText())).isEqualTo(midnight);
+    }
+
+    @Test
+    void springRoomCostsKeepZeroAndNullThroughFastApi() throws Exception {
+        var room = RoomSummaryResponse.builder().roomId(73).roomNo(302).buildingNm("테스트 건물")
+                .rentPrice(BigDecimal.ZERO).manageFee(BigDecimal.ZERO).deposit(null).build();
+        var rooms = mock(RoomService.class);
+        when(rooms.searchPage(any(), any())).thenReturn(new PageImpl<>(List.of(room)));
+        var buildings = mock(BuildingService.class);
+        when(buildings.searchPageWithFilters(any(), any(), any(), any())).thenReturn(Page.empty());
+        var response = RoomSearchResponse.from(new RoomAvailabilityUseCase(gateway, rooms, buildings)
+                .execute(request(ROOM_AVAILABILITY_SEARCH, Map.of("rentPrice", 0))));
+
+        var recommendation = json.valueToTree(response.getRecommendations()).get(0);
+        assertThat(recommendation.path("room_id").intValue()).isEqualTo(73);
+        var serializedCosts = json.readTree(json.writeValueAsBytes(room.getRentalCosts()));
+        assertThat(recommendation.path("rental_costs")).isEqualTo(serializedCosts);
+        assertThat(response.getMessage()).contains("월세 0원", "관리비 0원", "보증금 미정");
+        assertThat(json.valueToTree(response.getRentalCostsSource()).path("source").asText()).isEqualTo("rooms");
+    }
+
+    @Test
+    void legacyFlatRoomCostsStillProduceStructuredAmounts() {
+        var legacy = Map.of("roomId", 74, "roomNo", 112, "buildingNm", "테스트 건물", "rentPrice", 0, "manageFee", 0);
+        var response = RoomSearchResponse.from(gateway.execute(request(ROOM_AVAILABILITY_SEARCH,
+                Map.of("rentPrice", 0, "items", List.of(legacy)))));
+        JsonNode costs = json.valueToTree(response.getRecommendations()).get(0).path("rental_costs");
+        assertThat(costs.path("rent").intValue()).isZero();
+        assertThat(costs.path("managementFee").intValue()).isZero();
+        assertThat(costs.path("refundableDeposit").isNull()).isTrue();
+    }
+
+    @Test
+    void springPaymentAmountsAndLegacyTotalPriceRoundTrip() {
+        var payment = Payment.builder().paymentId(34).userId(USER).serviceGoodsId(1).currency("KRW")
+                .targetType("monthly_charge").totalPrice(new BigDecimal("2147483648")).capturedPrice(BigDecimal.ZERO)
+                .build();
+        var payments = mock(PaymentRepository.class);
+        when(payments.findByPaymentIdAndUserId(34, USER)).thenReturn(Optional.of(payment));
+        var useCase = new PaymentSummaryUseCase(gateway, payments, mock(ServiceGoodsRepository.class));
+        var response = PaymentSummaryResponse.from(useCase.execute(request(PAYMENT_SUMMARY_DOCUMENT,
+                Map.of("paymentId", 34, "totalPrice", 1))));
+        JsonNode amounts = json.valueToTree(response.getPaymentAmounts());
+        assertThat(amounts).isEqualTo(json.valueToTree(MyPaymentResponse.from(payment).getPaymentAmounts()));
+        assertThat(response.getSummary()).contains("요청 금액: 2,147,483,648원", "실결제금액: 0원");
+        assertThat(json.valueToTree(response.getPaymentSource()).path("source").asText()).isEqualTo("payment");
+
+        var legacy = PaymentSummaryResponse.from(gateway.execute(request(PAYMENT_SUMMARY_DOCUMENT, Map.of("totalPrice", 0))));
+        var legacyAmounts = json.valueToTree(legacy.getPaymentAmounts());
+        assertThat(legacyAmounts.path("requested").asText()).isEqualTo("0");
+        assertThat(legacyAmounts.path("captured").isNull()).isTrue();
+        assertThat(legacy.getSummary()).contains("요청 금액: 0원", "실결제금액: -");
+    }
+
+    private AiGatewayRequest request(AiIntent intent, Map<String, Object> slots) {
+        return AiGatewayRequest.builder().intent(intent).userId(USER).slots(slots).build();
+    }
+}

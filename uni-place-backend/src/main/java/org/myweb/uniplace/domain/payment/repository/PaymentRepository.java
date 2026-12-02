@@ -10,6 +10,8 @@ public interface PaymentRepository extends JpaRepository<Payment, Integer> {
 
     List<Payment> findAllByUserIdOrderByPaymentIdDesc(String userId);
 
+    Optional<Payment> findByPaymentIdAndUserId(Integer paymentId, String userId);
+
     List<Payment> findAllByPaymentStOrderByPaymentIdDesc(String paymentSt);
 
     Optional<Payment> findByProviderAndProviderPaymentId(String provider, String providerPaymentId);

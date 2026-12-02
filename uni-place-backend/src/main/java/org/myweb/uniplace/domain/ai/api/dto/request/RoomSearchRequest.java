@@ -1,5 +1,7 @@
 package org.myweb.uniplace.domain.ai.api.dto.request;
 
+import java.math.BigDecimal;
+
 import lombok.Getter;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 
@@ -11,7 +13,7 @@ public class RoomSearchRequest {
     private String checkOutDate;
     private String buildingAddr;
     private String roomType;
-    private Integer rentPrice;
+    private BigDecimal rentPrice;
     private Integer roomCapacity;
     private String petAllowedYn;
     private String option;

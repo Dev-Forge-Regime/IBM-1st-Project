@@ -3,6 +3,7 @@ package org.myweb.uniplace.domain.file.api.dto.response;
 import java.time.LocalDateTime;
 
 import org.myweb.uniplace.domain.file.domain.entity.UploadFile;
+import org.myweb.uniplace.domain.file.domain.enums.FileRefType;
 import org.myweb.uniplace.global.storage.StorageService;
 
 import lombok.*;
@@ -10,7 +11,7 @@ import lombok.*;
 @Getter
 @NoArgsConstructor
 @AllArgsConstructor
-@Builder
+@Builder(toBuilder = true)
 public class FileResponse {
 
     private Integer fileId;
@@ -35,6 +36,9 @@ public class FileResponse {
      * - S3:   https://bucket.s3.region.amazonaws.com/ROOM/10/.../file.jpg
      */
     public static FileResponse fromEntity(UploadFile e, StorageService storage) {
+        if (FileRefType.AI_DOCUMENT.dbValue().equals(e.getFileParentType())) {
+            return fromEntity(e);
+        }
         Integer id = e.getFileId();
         String relativeDir  = e.getFilePath();
         String renameFilename = e.getRenameFilename();
@@ -84,5 +88,9 @@ public class FileResponse {
                 .adminViewUrl("/files/admin/" + id + "/view")
                 .adminDownloadUrl("/files/admin/" + id + "/download")
                 .build();
+    }
+
+    public FileResponse withoutStorageLocation() {
+        return toBuilder().filePath(null).renameFilename(null).build();
     }
 }
