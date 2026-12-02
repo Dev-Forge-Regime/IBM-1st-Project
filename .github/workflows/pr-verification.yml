@@ -59,7 +59,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          repository: Dev-Forge-Group/uniplace-ai
+          repository: Dev-Forge-Regime/uniplace-ai
           ref: ${{ inputs.ai_ref || 'main' }}
           token: ${{ secrets.UNIPLACE_AI_READ_TOKEN || github.token }}
           path: contract-ai
