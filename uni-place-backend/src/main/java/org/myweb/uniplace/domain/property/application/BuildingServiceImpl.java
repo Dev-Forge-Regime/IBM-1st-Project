@@ -60,7 +60,7 @@ public class BuildingServiceImpl implements BuildingService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.BUILDING_NOT_FOUND));
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.BUILDING.dbValue(), buildingId);
-        return BuildingDetailResponse.fromEntity(building, files);
+        return BuildingDetailResponse.fromEntityForAdmin(building, files);
     }
 
     @Override
@@ -142,7 +142,7 @@ public class BuildingServiceImpl implements BuildingService {
 
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.BUILDING.dbValue(), saved.getBuildingId());
-        return BuildingDetailResponse.fromEntity(saved, files);
+        return BuildingDetailResponse.fromEntityForAdmin(saved, files);
     }
 
     @Override
@@ -153,7 +153,7 @@ public class BuildingServiceImpl implements BuildingService {
         if (request == null) {
             List<FileResponse> files =
                     fileService.getActiveFiles(FileRefType.BUILDING.dbValue(), buildingId);
-            return BuildingDetailResponse.fromEntity(building, files);
+            return BuildingDetailResponse.fromEntityForAdmin(building, files);
         }
 
         String newNm = request.getBuildingNm();
@@ -202,7 +202,7 @@ public class BuildingServiceImpl implements BuildingService {
         Building saved = buildingRepository.save(building);
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.BUILDING.dbValue(), buildingId);
-        return BuildingDetailResponse.fromEntity(saved, files);
+        return BuildingDetailResponse.fromEntityForAdmin(saved, files);
     }
 
     @Override

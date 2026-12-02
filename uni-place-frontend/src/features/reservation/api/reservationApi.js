@@ -1,3 +1,4 @@
+import { api } from '../../../app/http/axiosInstance';
 import { fetchWithAuthRetry } from '../../../app/http/apiBase';
 
 function getAccessToken() {
@@ -66,18 +67,35 @@ export const reservationApi = {
   reservableSpaces: ({
     buildingId,
     date,
+    spaceName,
     page = 1,
     size = 10,
     sort = 'spaceId',
     direct = 'DESC',
   }) => {
-    const q = buildQuery({ buildingId, date, page, size, sort, direct });
+    const q = buildQuery({ buildingId, date, spaceName, page, size, sort, direct });
     // 주의: tenant(입주자) / 로그인한 사용자만 예약 가능하도록 서버에서 권한 검사 포함
     return request(`/space-reservations/spaces${q}`, { auth: true });
   },
 
-  createSpaceReservation: (body) =>
-    request(`/space-reservations`, { method: 'POST', body, auth: true }),
+  reservableSpace: ({ buildingId, date, spaceId }) =>
+    request(`/space-reservations/spaces/${spaceId}${buildQuery({ buildingId, date })}`, { auth: true }),
+
+  async recommendSpaceSlot({ buildingId, spaceId, date, srNoPeople } = {}, signal) {
+    const response = await api.post('/ai/common-space/recommend', { buildingId, spaceId, date, srNoPeople }, {
+      signal,
+      timeout: 5000,
+    });
+    return response.data?.data;
+  },
+
+  async createSpaceReservation(body) {
+    const booking = await request('/space-reservations', { method: 'POST', body, auth: true });
+    if (!Number.isInteger(booking?.reservationId)) {
+      throw new Error('예약 응답을 확인할 수 없습니다.');
+    }
+    return booking;
+  },
 
   mySpaceReservations: ({
     page = 1,

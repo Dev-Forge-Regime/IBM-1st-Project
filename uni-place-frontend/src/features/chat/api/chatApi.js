@@ -217,6 +217,7 @@ return {
 export async function createOrderForm(payload, userId) {
   var res = await api.post('/ai/payment/order-form', {
     userId: userId != null ? String(userId) : null,
+    requestId: payload?.requestId,
     buildingId: payload && payload.buildingId != null ? payload.buildingId : null,
     month: payload && payload.month ? payload.month : null,
     approved: true,

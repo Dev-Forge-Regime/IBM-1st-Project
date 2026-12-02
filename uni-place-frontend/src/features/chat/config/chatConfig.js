@@ -66,6 +66,8 @@ export const RETENTION_LABEL = {
 
 // ── 역할별 빠른 질문 버튼 ─────────────────────────────────────
 // 자주 하는 질문이 바뀌면 여기만 수정하세요
+export const SPACE_BOOKING_QUESTION = '우리 건물 공용공간 예약 추천해줘';
+
 export const QUICK_QUESTIONS = {
   guest: [
     '입주 가능한 방이 있나요?',
@@ -86,7 +88,6 @@ export const QUICK_QUESTIONS = {
   tenant: [
     '내 계약 정보 확인하고 싶어요',
     '이번 달 납부 금액이 얼마예요?',
-    '우리 건물 공용공간 예약 추천해줘',
     '입주 규칙이 궁금해요',
     '민원 접수하고 싶어요',
     '룸서비스 주문하고 싶어요',

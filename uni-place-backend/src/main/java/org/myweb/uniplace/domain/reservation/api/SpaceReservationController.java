@@ -31,8 +31,10 @@ public class SpaceReservationController {
     // 예) /space-reservations/spaces?buildingId=1&date=2026-02-22&page=1&size=10
     @GetMapping("/spaces")
     public ApiResponse<PageResponse<SpaceReservableResponse>> reservableSpaces(
+            @AuthenticationPrincipal AuthUser me,
             @RequestParam(name = "buildingId") Integer buildingId,
             @RequestParam(name = "date") LocalDate date,
+            @RequestParam(name = "spaceName", required = false) String spaceName,
             @RequestParam(name = "page", defaultValue = "1") int page,
             @RequestParam(name = "size", defaultValue = "10") int size,
             @RequestParam(name = "sort", defaultValue = "spaceId") String sort,
@@ -47,8 +49,18 @@ public class SpaceReservationController {
         Pageable pageable = PageRequest.of(page - 1, size, direction, sort);
 
         return ApiResponse.ok(PageResponse.of(
-                spaceReservationService.reservableSpaces(buildingId, date, pageable)
+                spaceReservationService.reservableSpaces(me, buildingId, date, spaceName, pageable)
         ));
+    }
+
+    @GetMapping("/spaces/{spaceId}")
+    public ApiResponse<SpaceReservableResponse> reservableSpace(
+            @AuthenticationPrincipal AuthUser me,
+            @PathVariable("spaceId") Integer spaceId,
+            @RequestParam("buildingId") Integer buildingId,
+            @RequestParam("date") LocalDate date
+    ) {
+        return ApiResponse.ok(spaceReservationService.reservableSpace(me, buildingId, spaceId, date));
     }
 
     // ✅ tenant만 예약 생성

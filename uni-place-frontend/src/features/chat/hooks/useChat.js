@@ -10,7 +10,32 @@ import {
   createOrderForm,
   SYSTEM_PROMPT,
 } from '../api/chatApi';
-import { HISTORY_WINDOW } from '../config/chatConfig';
+import { HISTORY_WINDOW, SPACE_BOOKING_QUESTION } from '../config/chatConfig';
+import { reservationApi } from '../../reservation/api/reservationApi';
+import { newRequestId } from '../../../shared/utils/requestId';
+import { downloadDocument } from '../api/downloadDocument';
+
+function spaceBookingActions(recommendations, criteria) {
+  const bookingActions = [];
+  for (const option of Array.isArray(recommendations) ? recommendations : []) {
+    const { space_id: spaceId, building_id: buildingId, space_name: spaceName,
+      start_at: startAt, end_at: endAt } = option ?? {};
+    const localTime = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+    if (!Number.isInteger(spaceId) || spaceId <= 0 || !Number.isInteger(buildingId) || buildingId <= 0 ||
+        typeof startAt !== 'string' || typeof endAt !== 'string' ||
+        !localTime.test(startAt) || !localTime.test(endAt) ||
+        startAt.slice(0, 10) !== endAt.slice(0, 10) || startAt.slice(11, 16) >= endAt.slice(11, 16) ||
+        (criteria?.date && startAt.slice(0, 10) !== criteria.date)) continue;
+    bookingActions.push({
+      type: 'space_reserve', spaceId, buildingId, startAt, endAt, people: criteria?.srNoPeople,
+      label: `${spaceName || '공용공간'} · ${startAt.slice(0, 16).replace('T', ' ')}~${endAt.slice(11, 16)} 선택`,
+    });
+  }
+  bookingActions.push({
+    type: 'space_reserve', label: '예약 시간표 열기', date: criteria?.date, people: criteria?.srNoPeople,
+  });
+  return bookingActions;
+}
 
 export function speakText(text, rate, onEnd) {
   if (!text || !text.trim()) return;
@@ -54,6 +79,7 @@ export function useChat(params) {
   var recognitionRef = useRef(null);
   var activeMode = useRef(null);
   var isSendingRef = useRef(false); // 중복 전송 방지
+  const orderRequests = useRef(new WeakMap());
   var messagesRef = useRef([]); // 항상 최신 messages를 ref로 유지 (클로저 버그 방지)
 
   function normalizeBackendResult(result) {
@@ -286,14 +312,20 @@ export function useChat(params) {
     }
   }
 
-  function sendMessageInternal(text, currentMode) {
+  function sendMessageInternal(text, currentMode, bookingCriteria) {
     if (!text || !text.trim()) return;
     // 중복 전송 방지
     if (isSendingRef.current) return;
     isSendingRef.current = true;
 
     setError(null);
-    var userMsg = { role: 'user', content: text.trim(), ts: Date.now() };
+    const prompt = text.trim();
+    const requestingSpaceRecommendation =
+      useBackend && userRole === 'tenant' && prompt === SPACE_BOOKING_QUESTION;
+    const content = requestingSpaceRecommendation && bookingCriteria
+      ? `${prompt} · ${bookingCriteria.date} · ${bookingCriteria.srNoPeople}명`
+      : prompt;
+    var userMsg = { role: 'user', content, ts: Date.now() };
 
     // messages를 함수형 업데이트로 처리해서 최신값 보장
     setMessages(function (prev) {
@@ -302,7 +334,11 @@ export function useChat(params) {
     setLoading(true);
 
     var promise;
-    if (useBackend) {
+    if (requestingSpaceRecommendation) {
+      promise = reservationApi.recommendSpaceSlot(bookingCriteria).catch(() => ({
+        answer: '공용공간 추천을 불러오지 못했습니다. 예약 시간표에서 직접 선택할 수 있습니다.',
+      }));
+    } else if (useBackend) {
       promise = sendToBackend(
         text.trim(),
         userId,
@@ -332,7 +368,9 @@ export function useChat(params) {
     promise
       .then(function (result) {
         var normalized = normalizeBackendResult(result);
-        var actions = buildActions(normalized.metadata);
+        var actions = requestingSpaceRecommendation
+          ? spaceBookingActions(normalized.metadata.recommendations, bookingCriteria)
+          : buildActions(normalized.metadata);
         var buttons =
           typeof result === 'object' && result !== null
             ? result.buttons || []
@@ -386,12 +424,12 @@ export function useChat(params) {
   }
 
   var sendMessage = useCallback(
-    function (text) {
+    function (text, bookingCriteria) {
       var trimmed = (text != null ? text : input).trim();
       if (!trimmed) return;
       setInput('');
       isSendingRef.current = false; // 텍스트 전송은 항상 허용
-      sendMessageInternal(trimmed, null);
+      sendMessageInternal(trimmed, null, bookingCriteria);
     },
     [input, geminiApiKey, useBackend, userId, userRole]
   );
@@ -435,11 +473,8 @@ export function useChat(params) {
     function (msg, action) {
       if (!action || !msg || msg.role !== 'assistant') return;
       if (action.type === 'download_order_form' && action.fileName) {
-        window.open(
-          '/api/ai/payment/order-form/download/' +
-            encodeURIComponent(action.fileName),
-          '_blank'
-        );
+        downloadDocument('/api/ai/payment/order-form/download/' + encodeURIComponent(action.fileName))
+          .catch(() => setError('발주서를 다운로드할 수 없습니다.'));
         return;
       }
 
@@ -449,18 +484,27 @@ export function useChat(params) {
           ? metadata.suggestions
           : [];
         if (!approvedItems.length) return;
+        let order = orderRequests.current.get(msg);
+        if (!order) {
+          order = { requestId: newRequestId(), pending: false };
+          orderRequests.current.set(msg, order);
+        }
+        if (order.pending || order.completed) return;
+        order.pending = true;
 
         setLoading(true);
         createOrderForm(
           {
             buildingId: metadata.building_id || null,
             month: metadata.month || null,
+            requestId: order.requestId,
             approvedItems: approvedItems,
           },
           userId
         )
           .then(function (result) {
             var normalized = normalizeBackendResult(result);
+            order.completed = Boolean(normalized.metadata?.file_name);
             var buttons =
               typeof result === 'object' && result !== null
                 ? result.buttons || []
@@ -478,12 +522,14 @@ export function useChat(params) {
                 },
               ]);
             });
-            setLoading(false);
           })
           .catch(function (e) {
             setError(
               e && e.message ? e.message : '발주서 생성 중 오류가 발생했습니다.'
             );
+          })
+          .finally(function () {
+            order.pending = false;
             setLoading(false);
           });
       }

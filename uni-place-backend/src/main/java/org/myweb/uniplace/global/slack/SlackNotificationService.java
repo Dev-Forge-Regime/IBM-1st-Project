@@ -27,7 +27,6 @@ public class SlackNotificationService {
         String webhookUrl = slackProperties.getWebhookUrl();
 
         log.info("[SLACK] send() 호출됨");
-        log.info("[SLACK] webhookUrl={}", webhookUrl);
 
         if (webhookUrl == null || webhookUrl.isBlank()) {
             log.warn("[SLACK] webhook URL이 설정되지 않아 메시지를 전송하지 않습니다.");
@@ -36,7 +35,6 @@ public class SlackNotificationService {
 
         try {
             String body = objectMapper.writeValueAsString(Map.of("text", message));
-            log.info("[SLACK] 전송 body={}", body);
 
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(webhookUrl))

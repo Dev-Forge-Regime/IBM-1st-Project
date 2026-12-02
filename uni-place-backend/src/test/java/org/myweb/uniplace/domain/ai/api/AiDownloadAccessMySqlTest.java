@@ -1,0 +1,201 @@
+package org.myweb.uniplace.domain.ai.api;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import jakarta.persistence.EntityManager;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.myweb.uniplace.global.security.JwtProvider;
+import org.myweb.uniplace.global.storage.StorageService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Transactional;
+import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(properties = {
+        "ai.internal.token=synthetic-document-token", "storage.type=local",
+        "spring.mail.username=acceptance@example.invalid", "spring.mail.password=synthetic-mail-password",
+        "payment.reconcile.enabled=false",
+        "spring.config.import=optional:file:/tmp/uniplace-document-test-unset.properties"
+})
+@AutoConfigureMockMvc
+@Testcontainers(disabledWithoutDocker = true)
+@Transactional
+class AiDownloadAccessMySqlTest {
+    private static final String OWNER = "document-test-owner";
+    private static final String OTHER = "document-test-other";
+    private static final String ADMIN = "document-test-admin";
+    private static final String TOKEN = "synthetic-document-token";
+    private static final String MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    private static final byte[] WORKBOOK = "synthetic workbook contents".getBytes(StandardCharsets.UTF_8);
+    private static final String LEGACY_ORDER = "purchase_order_legacy.xlsx";
+    private static final String ORDER_ROUTE = "/ai/payment/order-form/download/" + LEGACY_ORDER;
+
+    @Container
+    private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4");
+    private static final HttpServer AI = createAiStub();
+
+    @Autowired private MockMvc mvc;
+    @Autowired private ObjectMapper json;
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private JwtProvider jwt;
+    @Autowired private StorageService storage;
+    @Autowired private EntityManager entityManager;
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", MYSQL::getJdbcUrl);
+        registry.add("spring.datasource.username", MYSQL::getUsername);
+        registry.add("spring.datasource.password", MYSQL::getPassword);
+        registry.add("ai.fastapi.base-url", () -> "http://127.0.0.1:" + AI.getAddress().getPort());
+    }
+
+    @AfterAll
+    static void stopAiStub() {
+        AI.stop(0);
+    }
+
+    @BeforeEach
+    void createAccounts() {
+        addAccount(OWNER, "tenant", "01099990001");
+        addAccount(OTHER, "tenant", "01099990002");
+        addAccount(ADMIN, "admin", "01099990003");
+    }
+
+    @Test
+    void paymentSummaryKeepsTheExistingLinkForOnlyItsOwner() throws Exception {
+        String filename = "payment_summary_test.xlsx";
+        String uploadPath = "/v1/ai/files/upload";
+        var file = new MockMultipartFile("files", filename, MIME, WORKBOOK);
+        mvc.perform(multipart("/files").file(file).param("fileParentType", "AI_DOCUMENT").param("fileParentId", "0"))
+                .andExpect(status().isForbidden());
+        mvc.perform(multipart(uploadPath).file(file).param("fileParentType", "AI_DOCUMENT").param("fileParentId", "0"))
+                .andExpect(status().isUnauthorized());
+        var uploaded = mvc.perform(multipart(uploadPath).file(file)
+                        .header("X-Internal-Token", TOKEN).param("fileParentType", "AI_DOCUMENT")
+                        .param("fileParentId", "0").param("documentOwnerId", OWNER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.files[0].filePath").doesNotExist())
+                .andReturn();
+        var meta = json.readTree(uploaded.getResponse().getContentAsString()).at("/data/files/0");
+        String downloadUrl = meta.get("downloadUrl").asText();
+        String fileId = meta.get("fileId").asText();
+        assertThat(downloadUrl).isEqualTo("/files/" + fileId + "/download");
+        assertThat(jdbc.queryForObject("SELECT owner_user_id FROM private_ai_document_files WHERE file_id = ?",
+                String.class, fileId)).isEqualTo(OWNER);
+
+        mvc.perform(get(downloadUrl)).andExpect(status().isUnauthorized());
+        for (String principal : new String[]{bearer(OTHER, "tenant"), bearer(ADMIN, "admin"), bearer("guest", "guest")}) {
+            mvc.perform(get(downloadUrl).header("Authorization", principal)).andExpect(status().isForbidden());
+        }
+        mvc.perform(get("/files/admin/" + fileId + "/view").header("Authorization", bearer(ADMIN, "admin")))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/files/" + fileId).header("Authorization", bearer(OWNER, "tenant")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.filePath").doesNotExist());
+        mvc.perform(get(downloadUrl).header("Authorization", bearer(OWNER, "tenant")))
+                .andExpect(status().isOk()).andExpect(content().bytes(WORKBOOK))
+                .andExpect(header().string("Cache-Control", "no-store"));
+    }
+
+    @Test
+    void previousOrderLinksRequireTheCurrentAdministratorRole() throws Exception {
+        String adminToken = bearer(ADMIN, "admin");
+        String oldOrderPath = "AI_DOCUMENT/order-acceptance";
+        String storedName = "synthetic-legacy-order.xlsx";
+        storage.store(new MockMultipartFile("files", LEGACY_ORDER, MIME, WORKBOOK), oldOrderPath, storedName);
+        try {
+            int orderId = legacyFile(LEGACY_ORDER, oldOrderPath, storedName);
+            int unownedSummary = legacyFile("payment_summary_unowned.xlsx", oldOrderPath, "unowned-summary.xlsx");
+            String storedDownload = "/files/" + orderId + "/download";
+            var uploadedOrder = mvc.perform(multipart("/v1/ai/files/upload")
+                            .file(new MockMultipartFile("files", LEGACY_ORDER, MIME, WORKBOOK))
+                            .header("X-Internal-Token", TOKEN).param("fileParentType", "AI_DOCUMENT")
+                            .param("fileParentId", "0"))
+                    .andExpect(status().isOk()).andReturn();
+            String privateOrderDownload = json.readTree(uploadedOrder.getResponse().getContentAsString())
+                    .at("/data/files/0/downloadUrl").asText();
+            mvc.perform(get(privateOrderDownload).header("Authorization", bearer(OTHER, "tenant")))
+                    .andExpect(status().isForbidden());
+            mvc.perform(get(privateOrderDownload).header("Authorization", adminToken))
+                    .andExpect(status().isOk()).andExpect(content().bytes(WORKBOOK));
+            mvc.perform(get(storedDownload).header("Authorization", adminToken))
+                    .andExpect(status().isOk()).andExpect(content().bytes(WORKBOOK));
+            mvc.perform(get("/files/" + unownedSummary + "/download").header("Authorization", adminToken))
+                    .andExpect(status().isNotFound());
+            mvc.perform(get("/static-files/" + oldOrderPath + "/" + storedName).header("Authorization", adminToken))
+                    .andExpect(status().isForbidden());
+            mvc.perform(get(ORDER_ROUTE)).andExpect(status().isUnauthorized());
+            mvc.perform(get(ORDER_ROUTE).header("Authorization", bearer(OTHER, "tenant")))
+                    .andExpect(status().isForbidden());
+            mvc.perform(get(ORDER_ROUTE).header("Authorization", bearer("guest", "guest")))
+                    .andExpect(status().isForbidden());
+            mvc.perform(get(ORDER_ROUTE).header("Authorization", adminToken))
+                    .andExpect(status().isOk()).andExpect(content().bytes(WORKBOOK));
+
+            jdbc.update("UPDATE users SET user_role = 'tenant' WHERE user_id = ?", ADMIN);
+            entityManager.clear();
+            mvc.perform(get(ORDER_ROUTE).header("Authorization", adminToken)).andExpect(status().isForbidden());
+            mvc.perform(get(storedDownload).header("Authorization", adminToken)).andExpect(status().isForbidden());
+            mvc.perform(get(privateOrderDownload).header("Authorization", adminToken)).andExpect(status().isForbidden());
+        } finally {
+            storage.delete(oldOrderPath, storedName);
+        }
+    }
+
+    private void addAccount(String id, String role, String telephone) {
+        jdbc.update("""
+                INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role)
+                VALUES (?, ?, ?, 'fixture-password', '1990-01-01', ?, ?)
+                """, id, id, id + "@example.invalid", telephone, role);
+    }
+
+    private int legacyFile(String filename, String path, String storedName) {
+        jdbc.update("""
+                INSERT INTO files (file_parent_type, file_parent_id, file_path, origin_filename,
+                    rename_filename, file_size, file_type, delete_yn)
+                VALUES ('AI_DOCUMENT', 0, ?, ?, ?, ?, '.xlsx', 'N')
+                """, path, filename, storedName, WORKBOOK.length);
+        return jdbc.queryForObject("SELECT file_id FROM files WHERE rename_filename = ?", Integer.class, storedName);
+    }
+
+    private String bearer(String user, String role) {
+        return "Bearer " + jwt.createAccessToken(user, role);
+    }
+
+    private static HttpServer createAiStub() {
+        try {
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/api/v1/ai/payments/order-forms/downloads/" + LEGACY_ORDER, exchange -> {
+                try (exchange) {
+                    if (!TOKEN.equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"))) {
+                        exchange.sendResponseHeaders(401, -1);
+                        return;
+                    }
+                    exchange.sendResponseHeaders(200, WORKBOOK.length);
+                    exchange.getResponseBody().write(WORKBOOK);
+                }
+            });
+            server.start();
+            return server;
+        } catch (IOException exception) {
+            throw new IllegalStateException("Cannot start the loopback AI fixture", exception);
+        }
+    }
+}

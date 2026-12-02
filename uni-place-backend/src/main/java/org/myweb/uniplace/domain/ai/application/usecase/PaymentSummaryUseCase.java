@@ -1,5 +1,6 @@
 package org.myweb.uniplace.domain.ai.application.usecase;
 
+import java.time.Instant;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
@@ -10,6 +11,7 @@ import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
+import org.myweb.uniplace.domain.payment.api.dto.response.PaymentAmounts;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.domain.entity.ServiceGoods;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
@@ -46,7 +48,10 @@ public class PaymentSummaryUseCase extends AbstractForwardUseCase {
             slots.putAll(request.getSlots());
         }
 
-        String userId = firstNonBlank(request.getUserId(), stringSlot(slots, "userId", "user_id"));
+        String userId = request.getUserId();
+        if (userId == null || userId.isBlank()) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
         Integer paymentId = intSlot(slots, "paymentId", "payment_id");
         YearMonth billingMonth = parseYearMonth(firstNonBlank(stringSlot(slots, "month"), stringSlot(slots, "billingMonth")));
 
@@ -56,7 +61,7 @@ public class PaymentSummaryUseCase extends AbstractForwardUseCase {
         }
 
         fillPaymentSlots(slots, payment);
-        if (userId != null && !userId.isBlank() && !hasSlot(slots, "items")) {
+        if (!hasSlot(slots, "items")) {
             slots.put("items", toHistoryItems(userId));
         }
 
@@ -77,17 +82,7 @@ public class PaymentSummaryUseCase extends AbstractForwardUseCase {
 
     private Payment resolveTargetPayment(String userId, Integer paymentId, YearMonth month) {
         if (paymentId != null) {
-            Payment payment = paymentRepository.findById(paymentId).orElse(null);
-            if (payment == null) {
-                return null;
-            }
-            if (userId == null || userId.isBlank() || userId.equals(payment.getUserId())) {
-                return payment;
-            }
-            return null;
-        }
-        if (userId == null || userId.isBlank()) {
-            return null;
+            return paymentRepository.findByPaymentIdAndUserId(paymentId, userId).orElse(null);
         }
 
         List<Payment> payments = paymentRepository.findAllByUserIdOrderByPaymentIdDesc(userId);
@@ -101,16 +96,20 @@ public class PaymentSummaryUseCase extends AbstractForwardUseCase {
         return payments.stream()
             .filter(payment -> payment.getPaidAt() != null && YearMonth.from(payment.getPaidAt()).equals(month))
             .findFirst()
-            .orElse(payments.get(0));
+            .orElse(null);
     }
 
     private void fillPaymentSlots(Map<String, Object> slots, Payment payment) {
-        putIfMissing(slots, "paymentId", payment.getPaymentId(), "payment_id");
-        putIfMissing(slots, "totalPrice", payment.getTotalPrice() != null ? payment.getTotalPrice().intValue() : null, "total_price");
-        putIfMissing(slots, "paidAt", payment.getPaidAt() != null ? DATE_TIME_FMT.format(payment.getPaidAt()) : null, "paid_at");
-        putIfMissing(slots, "paymentSt", payment.getPaymentSt(), "payment_st");
-        putIfMissing(slots, "targetType", payment.getTargetType(), "target_type");
-        putIfMissing(slots, "month", payment.getPaidAt() != null ? YEAR_MONTH_FMT.format(payment.getPaidAt()) : null, "billing_month");
+        List.of("paymentId", "totalPrice", "paidAt", "paymentSt", "targetType", "billing_month", "billingMonth")
+                .forEach(slots::remove);
+        slots.put("payment_id", payment.getPaymentId());
+        slots.put("total_price", payment.getTotalPrice());
+        slots.put("paid_at", payment.getPaidAt() != null ? DATE_TIME_FMT.format(payment.getPaidAt()) : null);
+        slots.put("payment_st", payment.getPaymentSt());
+        slots.put("target_type", payment.getTargetType());
+        slots.put("month", payment.getPaidAt() != null ? YEAR_MONTH_FMT.format(payment.getPaidAt()) : null);
+        slots.put("payment_amounts", PaymentAmounts.from(payment));
+        slots.put("payment_source", Map.of("source", "payment", "as_of", Instant.now().toString()));
 
         ServiceGoods serviceGoods = serviceGoodsRepository.findById(payment.getServiceGoodsId()).orElse(null);
         if (serviceGoods != null) {
@@ -125,7 +124,7 @@ public class PaymentSummaryUseCase extends AbstractForwardUseCase {
                 Map<String, Object> item = new HashMap<>();
                 item.put("payment_id", payment.getPaymentId());
                 item.put("payment_st", payment.getPaymentSt());
-                item.put("total_price", payment.getTotalPrice() != null ? payment.getTotalPrice().intValue() : null);
+                item.put("total_price", payment.getTotalPrice());
                 item.put("paid_at", payment.getPaidAt() != null ? DATE_TIME_FMT.format(payment.getPaidAt()) : null);
                 item.put("target_type", payment.getTargetType());
                 item.put("target_id", payment.getTargetId());

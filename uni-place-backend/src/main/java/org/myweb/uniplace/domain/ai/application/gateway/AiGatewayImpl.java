@@ -6,6 +6,8 @@ import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.ai.exception.AiServiceException;
+import org.myweb.uniplace.global.exception.BusinessException;
+import org.myweb.uniplace.global.exception.ErrorCode;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
@@ -39,6 +41,10 @@ public class AiGatewayImpl implements AiGateway {
                 .body(request)
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, (req, res) -> {
+                    if (request.getIntent() == AiIntent.PAYMENT_ORDER_FORM_CREATE
+                            && res.getStatusCode().value() == 409) {
+                        throw new BusinessException(ErrorCode.AI_ORDER_REQUEST_CONFLICT);
+                    }
                     String body = "";
                     try {
                         body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -51,7 +57,7 @@ public class AiGatewayImpl implements AiGateway {
 
             if (response == null) throw new AiServiceException("AI gateway call failed [empty response body]");
             return response;
-        } catch (AiServiceException e) {
+        } catch (AiServiceException | BusinessException e) {
             throw e;
         } catch (Exception e) {
             throw new AiServiceException("AI gateway call failed", e);

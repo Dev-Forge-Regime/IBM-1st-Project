@@ -9,6 +9,7 @@ import TourReservationList from '../../reservation/pages/TourReservationList';
 import Modal from '../../../shared/components/Modal/Modal';
 import styles from './ChatBot.module.css';
 import { useChat, speakText } from '../hooks/useChat';
+import { downloadDocument, isDocumentDownload } from '../api/downloadDocument';
 import chatbotIcon from './horse_only.png';
 import chatbotFabIcon from './chatbot_icon_final.png';
 import uniplaceLogoImg from './uniplace_header_logo.png';
@@ -19,8 +20,12 @@ import {
   WELCOME_TEXT,
   FOOTER_NOTE,
   QUICK_QUESTIONS,
+  SPACE_BOOKING_QUESTION,
   RETENTION_LABEL,
 } from '../config/chatConfig';
+
+const seoulDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' });
+const MAX_BOOKING_PEOPLE = 2147483647;
 
 function formatTime(ts) {
   return new Date(ts).toLocaleTimeString('ko-KR', {
@@ -97,6 +102,7 @@ function extractLatestTourPrefill(allMessages) {
 
 function ActionButtons({ buttons, onAction, allMessages }) {
   var navigate = useNavigate();
+  const [downloadError, setDownloadError] = React.useState('');
   if (!buttons || buttons.length === 0) return null;
 
   return (
@@ -109,6 +115,11 @@ function ActionButtons({ buttons, onAction, allMessages }) {
             onClick={function () {
               if (!btn.url) return;
               var normalizedUrl = btn.url.trim().replace(/\/$/, '');
+              if (isDocumentDownload(normalizedUrl)) {
+                setDownloadError('');
+                downloadDocument(normalizedUrl).catch(() => setDownloadError('파일을 다운로드할 수 없습니다.'));
+                return;
+              }
               var pathOnly = normalizedUrl.split('?')[0];
               var urlParams = new URLSearchParams(
                 normalizedUrl.split('?')[1] || ''
@@ -206,6 +217,7 @@ function ActionButtons({ buttons, onAction, allMessages }) {
           </button>
         );
       })}
+      {downloadError && <span role="alert">{downloadError}</span>}
     </div>
   );
 }
@@ -346,7 +358,9 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
   var setSpaceListModalOpen = spaceListModalState[1];
 
   // ── 공용공간 자동선택 파라미터 ───────────────────────────────
-  var spaceInitState = React.useState(null); // { spaceId, buildingId, startAt, endAt }
+  var spaceInitState = React.useState(null);
+  const [bookingDate, setBookingDate] = React.useState(() => seoulDate.format(new Date(Date.now() + 86400000)));
+  const [bookingPeople, setBookingPeople] = React.useState('1');
   var spaceInit = spaceInitState[0];
   var setSpaceInit = spaceInitState[1];
 
@@ -450,6 +464,8 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
     // 공용공간 예약 → 마이페이지 공용시설 탭 (모달)
     if (action.type === 'space_reserve') {
       setSpaceInit({
+        date: action.date,
+        people: action.people,
         spaceId: action.spaceId || null,
         buildingId: action.buildingId || null,
         startAt: action.startAt || null,
@@ -669,29 +685,56 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
           </div>
 
           {/* 빠른 질문 */}
-          {messages.length === 0 &&
-            !mode &&
-            (() => {
-              const roleQuestions =
-                QUICK_QUESTIONS[userRole] || QUICK_QUESTIONS.guest;
-              return (
-                <div className={styles.quickChips}>
-                  {roleQuestions.map(function (q) {
-                    return (
-                      <button
-                        key={q}
-                        className={styles.chip}
-                        onClick={function () {
-                          sendMessage(q);
-                        }}
-                      >
-                        {q}
-                      </button>
-                    );
-                  })}
-                </div>
-              );
-            })()}
+          {!mode && messages.length === 0 && (
+            <div className={styles.quickChips}>
+              {(QUICK_QUESTIONS[userRole] || QUICK_QUESTIONS.guest).map(question => (
+                <button
+                  key={question}
+                  type="button"
+                  className={styles.chip}
+                  disabled={loading}
+                  onClick={() => sendMessage(question)}
+                >
+                  {question}
+                </button>
+              ))}
+            </div>
+          )}
+          {!mode && useBackend && userRole === 'tenant' && (
+            <form
+              className={styles.bookingCriteria}
+              aria-label="공용공간 추천 조건"
+              onSubmit={event => {
+                event.preventDefault();
+                sendMessage(SPACE_BOOKING_QUESTION, { date: bookingDate, srNoPeople: Number(bookingPeople) });
+              }}
+            >
+              <label>
+                이용일
+                <input
+                  type="date"
+                  required
+                  value={bookingDate}
+                  min={seoulDate.format(new Date())}
+                  onChange={event => setBookingDate(event.target.value)}
+                />
+              </label>
+              <label>
+                이용 인원
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={MAX_BOOKING_PEOPLE}
+                  value={bookingPeople}
+                  onChange={event => setBookingPeople(event.target.value)}
+                />
+              </label>
+              <button type="submit" className={styles.chip} disabled={loading}>
+                {SPACE_BOOKING_QUESTION}
+              </button>
+            </form>
+          )}
 
           {/* 입력 영역 */}
           <div className={styles.footer}>
@@ -808,6 +851,8 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
       >
         <SpaceReservationCreate
           inlineMode
+          initDate={spaceInit?.date}
+          initPeople={spaceInit?.people}
           initSpaceId={spaceInit?.spaceId || null}
           initBuildingId={spaceInit?.buildingId || null}
           initStartAt={spaceInit?.startAt || null}

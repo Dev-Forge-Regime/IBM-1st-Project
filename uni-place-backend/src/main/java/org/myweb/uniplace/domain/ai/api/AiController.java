@@ -45,6 +45,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.ResponseEntity;
@@ -227,7 +228,7 @@ public class AiController {
     }
 
     @PostMapping("/common-space/recommend")
-    public ApiResponse<AiChatResponse> commonSpaceRecommend(@RequestBody CommonSpaceRecommendRequest request) {
+    public ApiResponse<AiChatResponse> commonSpaceRecommend(@Valid @RequestBody CommonSpaceRecommendRequest request) {
         AiGatewayResponse response = aiOrchestratorService.handle(toGateway(request.getIntent(), request));
         return ApiResponse.ok(AiChatResponse.from(response));
     }
@@ -257,14 +258,15 @@ public class AiController {
     }
 
     @PostMapping("/payment/order-form")
-    public ApiResponse<AiChatResponse> paymentOrderForm(@RequestBody PaymentOrderFormCreateRequest request) {
+    public ApiResponse<AiChatResponse> paymentOrderForm(@Valid @RequestBody PaymentOrderFormCreateRequest request) {
         AiGatewayResponse response = aiOrchestratorService.handle(toGateway(request.getIntent(), request));
         return ApiResponse.ok(AiChatResponse.from(response));
     }
 
     @GetMapping("/payment/order-form/download/{fileName}")
-    public ResponseEntity<ByteArrayResource> downloadPaymentOrderForm(@PathVariable("fileName") String fileName) {
-        return aiOrderFormDownloadProxy.download(fileName);
+    public ResponseEntity<ByteArrayResource> downloadPaymentOrderForm(
+            @PathVariable("fileName") String fileName, @AuthenticationPrincipal AuthUser me) {
+        return aiOrderFormDownloadProxy.download(fileName, me);
     }
 
     /**
@@ -479,7 +481,9 @@ public class AiController {
         if ("guest".equalsIgnoreCase(role) && !GUEST_ALLOWED_INTENTS.contains(intent)) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
-        if (!"admin".equalsIgnoreCase(role) && AiIntent.ADMIN_CHATBOT.equals(intent)) {
+        if (!"admin".equalsIgnoreCase(role) && (intent == AiIntent.ADMIN_CHATBOT
+                || intent == AiIntent.PAYMENT_ORDER_FORM_CREATE
+                || intent == AiIntent.PAYMENT_ORDER_SUGGESTION)) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
     }

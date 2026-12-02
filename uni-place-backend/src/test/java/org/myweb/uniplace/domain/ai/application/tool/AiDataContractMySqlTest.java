@@ -1,6 +1,7 @@
 package org.myweb.uniplace.domain.ai.application.tool;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -97,6 +98,8 @@ class AiDataContractMySqlTest {
             .doesNotContain("tour_nm", "tour_tel", "tour_pwd");
         assertThat(columns(Audience.ADMIN, "SELECT * FROM users")).contains("user_email").doesNotContain("user_pwd");
         assertThat(columns(Audience.ADMIN, "SELECT * FROM contract")).doesNotContain("lessor_rrn");
+        assertThatThrownBy(() -> AiDataContract.readFor("space_reservation_requests", Audience.ADMIN, user))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

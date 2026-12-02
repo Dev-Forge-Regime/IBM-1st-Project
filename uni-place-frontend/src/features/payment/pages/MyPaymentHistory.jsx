@@ -1,5 +1,6 @@
 // features/payment/pages/MyPaymentHistory.jsx
 import React, { useCallback, useEffect, useState } from 'react';
+import { formatMoney } from '../../../shared/utils/formatMoney';
 import { paymentApi } from '../api/paymentApi';
 import styles from './MyPaymentHistory.module.css';
 
@@ -40,10 +41,20 @@ const now = new Date();
 const YEAR_OPTIONS = Array.from({ length: 3 }, (_, i) => now.getFullYear() - i);
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, i) => i + 1);
 
+function getPaymentAmount(payment, kind) {
+  if (payment.paymentAmounts) return payment.paymentAmounts[kind];
+  return kind === 'requested' ? payment.totalPrice : payment.capturedPrice;
+}
+
+function getPaymentCurrency(payment) {
+  return payment.paymentAmounts ? payment.paymentAmounts.currency ?? null : 'KRW';
+}
+
 // ── 상세 모달 ─────────────────────────────────────────────────
 function PaymentDetailModal({ payment, onClose, inlineMode }) {
   if (!payment) return null;
 
+  const currency = getPaymentCurrency(payment);
   const rows = [
     { label: '결제 ID', value: payment.paymentId },
     {
@@ -55,12 +66,12 @@ function PaymentDetailModal({ payment, onClose, inlineMode }) {
       value: PAYMENT_ST_LABEL[payment.paymentSt] ?? payment.paymentSt,
     },
     {
-      label: '결제 금액',
-      value: `${Number(payment.totalPrice ?? 0).toLocaleString()}원`,
+      label: '결제 요청 금액',
+      value: formatMoney(getPaymentAmount(payment, 'requested'), currency),
     },
     {
       label: '실결제금액',
-      value: `${Number(payment.capturedPrice ?? 0).toLocaleString()}원`,
+      value: formatMoney(getPaymentAmount(payment, 'captured'), currency),
     },
     { label: '결제 수단', value: payment.provider ?? '-' },
     { label: '주문번호', value: payment.merchantUid ?? '-' },
@@ -123,7 +134,7 @@ function PaymentDetailModal({ payment, onClose, inlineMode }) {
                       ×{item.quantity}
                     </span>
                     <span className={styles.orderItemPrice}>
-                      {Number(item.price ?? 0).toLocaleString()}원
+                      {formatMoney(item.price, currency)}
                     </span>
                   </li>
                 ))}
@@ -162,6 +173,15 @@ export default function MyPaymentHistory({ inlineMode = false }) {
   const [detail, setDetail] = useState(null);
   const [openPaymentId, setOpenPaymentId] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
+
+  const capturedTotals = new Map();
+  for (const payment of items) {
+    const currency = getPaymentCurrency(payment);
+    const captured = getPaymentAmount(payment, 'captured');
+    if (currency && captured != null && captured !== '' && Number.isFinite(Number(captured))) {
+      capturedTotals.set(currency, (capturedTotals.get(currency) ?? 0) + Number(captured));
+    }
+  }
 
   const fetch = useCallback(async () => {
     setLoading(true);
@@ -315,16 +335,10 @@ export default function MyPaymentHistory({ inlineMode = false }) {
           {year}년 {month}월
         </span>
         <span className={styles.summaryCount}>총 {total}건</span>
-        {items.length > 0 && (
+        {capturedTotals.size > 0 && (
           <span className={styles.summaryAmount}>
-            합계&nbsp;
-            {Number(
-              items.reduce(
-                (s, p) => s + Number(p.capturedPrice ?? p.totalPrice ?? 0),
-                0
-              )
-            ).toLocaleString()}
-            원
+            이 페이지 실결제 합계&nbsp;
+            {Array.from(capturedTotals, ([currency, amount]) => formatMoney(amount, currency)).join(' · ')}
           </span>
         )}
       </div>
@@ -372,10 +386,7 @@ export default function MyPaymentHistory({ inlineMode = false }) {
                 </div>
                 <div className={styles.itemRight}>
                   <span className={styles.itemAmount}>
-                    {Number(
-                      p.capturedPrice ?? p.totalPrice ?? 0
-                    ).toLocaleString()}
-                    원
+                    {formatMoney(getPaymentAmount(p, 'captured'), getPaymentCurrency(p))}
                   </span>
                   <span
                     className={styles.itemStatus}

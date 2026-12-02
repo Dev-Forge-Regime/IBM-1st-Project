@@ -405,6 +405,7 @@ export default function App() {
         <AdminChatBot user={user} />
       ) : (
         <ChatBot
+          key={user?.userId ?? user?.id ?? 'guest'}
           user={user}
           geminiApiKey={GEMINI_API_KEY}
           useBackend={USE_BACKEND_AI}

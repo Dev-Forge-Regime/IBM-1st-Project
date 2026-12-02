@@ -3,6 +3,8 @@ package org.myweb.uniplace.domain.ai.application.usecase;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -12,15 +14,16 @@ import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
-import org.myweb.uniplace.domain.contract.domain.entity.Contract;
-import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
 import org.myweb.uniplace.domain.property.api.dto.response.SpaceResponse;
-import org.myweb.uniplace.domain.property.application.SpaceService;
-import org.myweb.uniplace.domain.reservation.domain.enums.SpaceReservationStatus;
-import org.myweb.uniplace.domain.reservation.repository.SpaceReservationRepository;
+import org.myweb.uniplace.domain.property.domain.entity.CommonSpace;
+import org.myweb.uniplace.domain.property.repository.SpaceRepository;
+import org.myweb.uniplace.domain.reservation.api.dto.response.SpaceReservableResponse.TimeSlotResponse;
+import org.myweb.uniplace.domain.reservation.application.SpaceSlotAvailability;
+import org.myweb.uniplace.global.exception.BusinessException;
+import org.myweb.uniplace.global.exception.ErrorCode;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
+import org.springframework.data.domain.Slice;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,30 +31,29 @@ import org.springframework.transaction.annotation.Transactional;
  * 공용시설 예약 추천 UseCase
  *
  * [핵심 로직]
- * 1. 로그인 사용자의 현재 active 계약에서 건물 ID를 자동 추출
+ * 1. 로그인 사용자의 이용일에 유효한 active 계약에서 건물 ID를 자동 추출
  * 2. 해당 건물의 공용공간만 필터링 (다른 건물 공간 추천 불가)
  * 3. 각 공용공간의 비는 시간대를 탐색하여 추천
- * 4. 과거 예약 패턴(Collaborative Filtering)을 slots에 포함하여 AI에 전달
  */
 @Component
 public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
 
-    private static final List<SpaceReservationStatus> INACTIVE_STATUSES =
-        List.of(SpaceReservationStatus.cancelled, SpaceReservationStatus.ended);
+    private static final int CANDIDATE_LIMIT = 20;
 
-    private final SpaceService spaceService;
-    private final SpaceReservationRepository spaceReservationRepository;
+    private final SpaceSlotAvailability availability;
+
+    private final SpaceRepository spaceRepository;
     private final ContractRepository contractRepository;
 
     public CommonSpaceRecommendUseCase(
         AiGateway aiGateway,
-        SpaceService spaceService,
-        SpaceReservationRepository spaceReservationRepository,
-        ContractRepository contractRepository
+        SpaceRepository spaceRepository,
+        ContractRepository contractRepository,
+        SpaceSlotAvailability availability
     ) {
         super(aiGateway);
-        this.spaceService = spaceService;
-        this.spaceReservationRepository = spaceReservationRepository;
+        this.availability = availability;
+        this.spaceRepository = spaceRepository;
         this.contractRepository = contractRepository;
     }
 
@@ -65,54 +67,28 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
 
         String userId = request.getUserId();
 
-        // ── 1. 사용자의 active 계약에서 건물 ID 자동 추출 ──────────────
-        Integer resolvedBuildingId = intSlot(slots, "buildingId", "building_id");
-
+        LocalDateTime start = parseDateTime(stringSlot(slots, "srStartAt", "sr_start_at"));
+        LocalDateTime end = parseDateTime(stringSlot(slots, "srEndAt", "sr_end_at"));
+        LocalDateTime baseStart = start != null ? start : recommendationDate(slots).atStartOfDay();
+        Integer buildingId = intSlot(slots, "buildingId", "building_id");
+        List<Map<String, Object>> items = List.of();
         if (userId != null && !userId.isBlank()) {
-            List<Contract> activeContracts = contractRepository
-                .findActiveContractsWithRoomAndBuilding(
-                    userId,
-                    ContractStatus.active,
-                    LocalDate.now()
-                );
-
-            if (!activeContracts.isEmpty()) {
-                Contract activeContract = activeContracts.get(0);
-                if (activeContract.getRoom() != null
-                    && activeContract.getRoom().getBuilding() != null) {
-
-                    Integer contractBuildingId = activeContract.getRoom().getBuilding().getBuildingId();
-                    String contractBuildingNm  = activeContract.getRoom().getBuilding().getBuildingNm();
-
-                    // buildingId가 slots에 없으면 계약 건물 ID로 자동 설정
-                    if (resolvedBuildingId == null) {
-                        resolvedBuildingId = contractBuildingId;
-                    }
-
-                    // 요청한 buildingId가 계약 건물과 다른 경우 → 계약 건물로 강제 교정
-                    if (!contractBuildingId.equals(resolvedBuildingId)) {
-                        resolvedBuildingId = contractBuildingId;
-                        slots.put("building_mismatch_corrected", true);
-                    }
-
-                    slots.put("contract_building_id", contractBuildingId);
-                    slots.put("contract_building_nm", contractBuildingNm);
-                    slots.put("contract_end", activeContract.getContractEnd() != null
-                        ? activeContract.getContractEnd().toString() : null);
-                }
+            var contract = contractRepository.findSpaceBookingContract(userId, buildingId, baseStart.toLocalDate()).orElse(null);
+            if (contract != null && !contract.getRoom().getBuilding().isDeleted()) {
+                var building = contract.getRoom().getBuilding();
+                buildingId = building.getBuildingId();
+                items = fetchSpaceItems(slots, buildingId, baseStart, reservationDuration(start, end));
             } else {
                 slots.put("no_active_contract", true);
             }
-
-            // ── 2. 사용자 예약 이력 (Collaborative Filtering) ───────────
-            slots.put("user_reservation_history", fetchUserReservationHistory(userId));
         } else {
             slots.put("auth_required", true);
         }
 
         // ── 3. 공용공간 목록 조회 + 비는 시간대 탐색 ─────────────────────
-        slots.put("building_id", resolvedBuildingId);
-        slots.put("items", fetchSpaceItems(slots, resolvedBuildingId));
+        slots.put("building_id", buildingId);
+        slots.put("date", baseStart.toLocalDate().toString());
+        slots.put("items", items);
 
         AiGatewayRequest enrichedRequest = AiGatewayRequest.builder()
             .intent(request.getIntent())
@@ -133,29 +109,37 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
     /**
      * 건물 내 공용공간 목록 + 비는 시간대 탐색
      */
-    private List<Map<String, Object>> fetchSpaceItems(Map<String, Object> slots, Integer buildingId) {
+    private List<Map<String, Object>> fetchSpaceItems(Map<String, Object> slots, Integer buildingId,
+            LocalDateTime baseStart, Duration duration) {
         Integer preferredSpaceId = intSlot(slots, "spaceId", "space_id");
-        LocalDateTime requestedStart = parseDateTime(stringSlot(slots, "srStartAt", "sr_start_at"));
-        LocalDateTime requestedEnd   = parseDateTime(stringSlot(slots, "srEndAt",   "sr_end_at"));
-        Duration duration = reservationDuration(requestedStart, requestedEnd);
 
-        org.myweb.uniplace.domain.property.api.dto.request.SpaceSearchRequest spaceSearchRequest =
-            org.myweb.uniplace.domain.property.api.dto.request.SpaceSearchRequest.builder()
-                .buildingId(buildingId)
-                .build();
+        Integer people = intSlot(slots, "srNoPeople", "sr_no_people");
+        if (preferredSpaceId != null) {
+            var spaces = spaceRepository.findBySpaceIdAndBuilding_BuildingId(preferredSpaceId, buildingId)
+                .filter(space -> people == null || space.getSpaceCapacity() == null || space.getSpaceCapacity() >= people)
+                .stream().toList();
+            return toItems(spaces, baseStart, duration, 0);
+        }
 
-        List<SpaceResponse> spaces = spaceService
-            .searchPage(spaceSearchRequest, PageRequest.of(0, 20))
-            .getContent();
+        List<Map<String, Object>> items = new ArrayList<>();
+        var page = PageRequest.of(0, CANDIDATE_LIMIT);
+        Slice<CommonSpace> candidates;
+        do {
+            candidates = spaceRepository.findBookingCandidates(buildingId, people, page);
+            items.addAll(toItems(candidates.getContent(), baseStart, duration, items.size()));
+            page = page.next();
+        } while (items.size() < CANDIDATE_LIMIT && candidates.hasNext());
+        return items.stream().limit(CANDIDATE_LIMIT).toList();
+    }
 
-        LocalDateTime baseStart = requestedStart != null
-            ? requestedStart
-            : LocalDate.now().plusDays(1).atTime(9, 0);
-
-        int[] rank = {100};
+    private List<Map<String, Object>> toItems(List<CommonSpace> spaces, LocalDateTime baseStart,
+            Duration duration, int collected) {
+        var availableBySpace = availability.forDay(spaces.stream().map(CommonSpace::getSpaceId).toList(),
+            baseStart.toLocalDate());
+        int[] rank = {100 - collected * 5};
         return spaces.stream()
-            .filter(s -> preferredSpaceId == null || preferredSpaceId.equals(s.getSpaceId()))
-            .map(s -> toItem(s, baseStart, duration, rank))
+            .map(SpaceResponse::fromEntity)
+            .map(space -> toItem(space, availableBySpace.get(space.getSpaceId()), baseStart, duration, rank))
             .filter(item -> item != null)
             .toList();
     }
@@ -165,14 +149,18 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
      */
     private Map<String, Object> toItem(
         SpaceResponse space,
+        List<TimeSlotResponse> slots,
         LocalDateTime baseStart,
         Duration duration,
         int[] rank
     ) {
         // 최대 5개의 가능 시간 슬롯 탐색
-        List<Map<String, Object>> availableSlots = findAvailableSlots(
-            space.getSpaceId(), baseStart, duration, 5
-        );
+        var availableSlots = slots.stream()
+            .filter(slot -> !slot.getStartAt().isBefore(baseStart))
+            .filter(slot -> Duration.between(slot.getStartAt(), slot.getEndAt()).compareTo(duration) >= 0)
+            .limit(5)
+            .map(slot -> Map.of("start_at", slot.getStartAt().toString(), "end_at", slot.getEndAt().toString()))
+            .toList();
         if (availableSlots.isEmpty()) return null;
 
         Map<String, Object> item = new HashMap<>();
@@ -194,57 +182,16 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
         return item;
     }
 
-    /**
-     * 비는 시간대 탐색: 기준 시간부터 1시간씩 이동하며 예약 충돌 없는 슬롯 탐색
-     */
-    private List<Map<String, Object>> findAvailableSlots(
-        Integer spaceId,
-        LocalDateTime baseStart,
-        Duration duration,
-        int maxSlots
-    ) {
-        if (spaceId == null) return List.of();
-
-        List<Map<String, Object>> result = new ArrayList<>();
-        LocalDateTime candidate = baseStart;
-        int maxSearch = 24;
-
-        for (int i = 0; i < maxSearch && result.size() < maxSlots; i++) {
-            LocalDateTime end = candidate.plus(duration);
-            boolean conflict = spaceReservationRepository.existsSpaceTimeConflict(
-                spaceId, INACTIVE_STATUSES, candidate, end
-            );
-            if (!conflict) {
-                Map<String, Object> slot = new HashMap<>();
-                slot.put("start_at", candidate.toString());
-                slot.put("end_at",   end.toString());
-                result.add(slot);
-            }
-            candidate = candidate.plusHours(1);
+    private LocalDate recommendationDate(Map<String, Object> slots) {
+        String requestedDate = stringSlot(slots, "date");
+        if (requestedDate == null) {
+            return LocalDate.now(ZoneId.of("Asia/Seoul")).plusDays(1);
         }
-        return result;
-    }
-
-    /**
-     * 사용자 예약 이력 조회 (Collaborative Filtering 입력 데이터)
-     */
-    private List<Map<String, Object>> fetchUserReservationHistory(String userId) {
-        return spaceReservationRepository
-            .findByUser_UserId(userId,
-                PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "reservationId")))
-            .getContent()
-            .stream()
-            .map(r -> {
-                Map<String, Object> item = new HashMap<>();
-                item.put("reservation_id", r.getReservationId());
-                item.put("status",   r.getSrSt()      != null ? r.getSrSt().name()           : null);
-                item.put("start_at", r.getSrStartAt() != null ? r.getSrStartAt().toString()   : null);
-                item.put("end_at",   r.getSrEndAt()   != null ? r.getSrEndAt().toString()     : null);
-                if (r.getSpace()    != null) item.put("space_nm",    r.getSpace().getSpaceNm());
-                if (r.getBuilding() != null) item.put("building_nm", r.getBuilding().getBuildingNm());
-                return item;
-            })
-            .toList();
+        try {
+            return LocalDate.parse(requestedDate);
+        } catch (DateTimeParseException e) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
     }
 
     private Duration reservationDuration(LocalDateTime start, LocalDateTime end) {
@@ -278,6 +225,6 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
 
     private LocalDateTime parseDateTime(String value) {
         if (value == null || value.isBlank()) return null;
-        try { return LocalDateTime.parse(value.replace("Z", "")); } catch (Exception e) { return null; }
+        try { return LocalDateTime.parse(value.replace(' ', 'T').replace("Z", "")); } catch (Exception e) { return null; }
     }
 }

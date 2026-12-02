@@ -21,6 +21,7 @@ public class MyPaymentResponse {
     private Integer targetId;
     private BigDecimal totalPrice;
     private BigDecimal capturedPrice;
+    private PaymentAmounts paymentAmounts;
     private String  paymentSt;
     private String  provider;
     private String  merchantUid;
@@ -76,6 +77,7 @@ public class MyPaymentResponse {
                 .targetId(p.getTargetId())
                 .totalPrice(p.getTotalPrice())
                 .capturedPrice(p.getCapturedPrice())
+                .paymentAmounts(PaymentAmounts.from(p))
                 .paymentSt(p.getPaymentSt())
                 .provider(p.getProvider())
                 .merchantUid(p.getMerchantUid())
