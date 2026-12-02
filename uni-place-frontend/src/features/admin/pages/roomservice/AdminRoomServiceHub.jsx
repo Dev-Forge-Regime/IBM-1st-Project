@@ -3,7 +3,8 @@ import { NavLink, Outlet } from 'react-router-dom';
 import styles from './AdminRoomServiceHub.module.css';
 import { propertyApi } from '../../../property/api/propertyApi';
 import { api } from '../../../../app/http/axiosInstance';
-import { expiredDocumentMessage } from '../../../chat/api/downloadDocument';
+import { downloadDocument } from '../../../chat/api/downloadDocument';
+import { orderFormRegenerationMessage, requestOrderForm } from '../../../chat/api/orderFormApi';
 import { newRequestId } from '../../../../shared/utils/requestId';
 import RoomServiceDashboard from './AdminRoomServiceDashboard';
 
@@ -12,7 +13,7 @@ export default function AdminServiceHub() {
   const [buildings, setBuildings] = useState([]);
   const [selectedBuildingId, setSelectedBuildingId] = useState('');
   const generating = useRef(false);
-  const pendingForm = useRef(null);
+  const pendingForms = useRef(new Map());
 
   useEffect(() => {
     propertyApi.getBuildings({ page: 1, size: 100 })
@@ -31,9 +32,11 @@ export default function AdminServiceHub() {
     }
     generating.current = true;
     setGenLoading(true);
+    const buildingId = Number(selectedBuildingId);
     try {
-      const buildingId = Number(selectedBuildingId);
-      if (pendingForm.current?.buildingId !== buildingId) {
+      let form = pendingForms.current.get(buildingId);
+      const recoverFirst = Boolean(form);
+      if (!form) {
         const suggestRes = await api.post('/ai/payment/order-suggestion', {
           intent: 'PAYMENT_ORDER_SUGGESTION',
           buildingId,
@@ -50,7 +53,7 @@ export default function AdminServiceHub() {
         }
 
         const building = buildings.find((item) => Number(item.buildingId) === buildingId);
-        pendingForm.current = {
+        form = {
           intent: 'PAYMENT_ORDER_FORM_CREATE',
           requestId: newRequestId(),
           buildingId,
@@ -61,33 +64,22 @@ export default function AdminServiceHub() {
           lessor_nm: building?.buildingLessorNm || '',
           lessor_tel: building?.buildingLessorTel || '',
         };
+        pendingForms.current.set(buildingId, form);
       }
-      const formRes = await api.post('/ai/payment/order-form', pendingForm.current);
-      const formData = formRes.data;
-      const formMeta = formData?.data?.metadata || formData?.metadata || {};
-      const fileName = formMeta.file_name;
+      const formData = await requestOrderForm(form, { recoverFirst });
+      const fileName = formData.metadata?.file_name;
 
       if (fileName) {
-        // Spring 프록시 → Python → 파일 다운로드
-        const dlRes = await api.get(`/ai/payment/order-form/download/${encodeURIComponent(fileName)}`, {
-          responseType: 'blob',
-        });
-        const url = window.URL.createObjectURL(new Blob([dlRes.data]));
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.URL.revokeObjectURL(url);
-        pendingForm.current = null;
+        await downloadDocument(`/ai/payment/order-form/download/${encodeURIComponent(fileName)}`);
+        pendingForms.current.delete(buildingId);
       } else {
-        alert(formData?.data?.answer || '발주서 생성에 실패했습니다.');
+        alert(formData.answer || '발주서 생성에 실패했습니다.');
       }
     } catch (e) {
-      if (e?.response?.status === 410) {
-        pendingForm.current = null;
-        alert(expiredDocumentMessage);
+      const regenerationMessage = orderFormRegenerationMessage(e);
+      if (regenerationMessage) {
+        pendingForms.current.delete(buildingId);
+        alert(regenerationMessage);
         return;
       }
       const errData = e?.response?.data;

@@ -1,0 +1,59 @@
+import { api } from '../../../app/http/axiosInstance';
+import { expiredDocumentMessage } from './downloadDocument';
+
+const formPath = '/ai/payment/order-form';
+
+function unwrap(response) {
+  return response?.data?.data ?? response?.data ?? {};
+}
+
+async function recoverOrderForm(requestId) {
+  if (!requestId) return null;
+
+  let result;
+  try {
+    result = unwrap(await api.get(`${formPath}/requests/${encodeURIComponent(requestId)}`));
+  } catch (error) {
+    const status = error?.response?.status;
+    // A mixed deployment can still use the original idempotent POST.
+    if (!status || status === 404 || status >= 500) return null;
+    throw error;
+  }
+
+  switch (result.status) {
+    case 'ready':
+      return result;
+    case 'processing':
+      throw new Error('발주서를 생성 중입니다. 잠시 후 다시 시도해 주세요.');
+    case 'expired':
+      throw new OrderFormNeedsRegeneration(expiredDocumentMessage);
+    case 'unavailable':
+      throw new OrderFormNeedsRegeneration('보관 중인 발주서 파일을 찾을 수 없습니다. 새로 생성해 주세요.');
+    default:
+      return null;
+  }
+}
+
+class OrderFormNeedsRegeneration extends Error {}
+
+export function orderFormRegenerationMessage(error) {
+  if (error instanceof OrderFormNeedsRegeneration) return error.message;
+  return error?.response?.status === 410 ? expiredDocumentMessage : null;
+}
+
+export async function requestOrderForm(payload, { recoverFirst = false } = {}) {
+  if (recoverFirst) {
+    const recovered = await recoverOrderForm(payload.requestId);
+    if (recovered) return recovered;
+  }
+
+  try {
+    return unwrap(await api.post(formPath, payload));
+  } catch (error) {
+    const status = error?.response?.status;
+    if (status && status < 500 && status !== 408) throw error;
+    const recovered = await recoverOrderForm(payload.requestId);
+    if (recovered) return recovered;
+    throw error;
+  }
+}
