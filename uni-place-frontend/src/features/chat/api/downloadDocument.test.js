@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../../../app/http/axiosInstance';
-import { downloadDocument, isDocumentDownload } from './downloadDocument';
+import { documentDownloadMessage, downloadDocument, isDocumentDownload } from './downloadDocument';
 
 vi.mock('../../../app/http/axiosInstance', () => ({ api: { get: vi.fn() } }));
 
@@ -35,4 +35,11 @@ it('fetches the existing document link through the authenticated API and downloa
 it('recognizes order links and excludes external hosts from the authenticated download', () => {
   expect(isDocumentDownload('/api/ai/payment/order-form/download/purchase_order_fixture.xlsx')).toBe(true);
   expect(isDocumentDownload('https://example.invalid/api/files/43/download')).toBe(false);
+});
+
+it('explains expiration when the download error has a blob response', () => {
+  expect(documentDownloadMessage({ response: { status: 410, data: new Blob() } }))
+    .toBe('문서 보관 기간이 끝났습니다. 새로 생성해 주세요.');
+  expect(documentDownloadMessage({ response: { status: 403 } }, '발주서를 다운로드할 수 없습니다.'))
+    .toBe('발주서를 다운로드할 수 없습니다.');
 });
