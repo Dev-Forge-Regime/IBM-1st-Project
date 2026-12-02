@@ -6,6 +6,7 @@ import jakarta.persistence.EntityManager;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,6 +50,8 @@ class AiDownloadAccessMySqlTest {
     private static final String LEGACY_ORDER = "purchase_order_legacy.xlsx";
     private static final String EXPIRED_ORDER = "purchase_order_expired.xlsx";
     private static final String ORDER_ROUTE = "/ai/payment/order-form/download/" + LEGACY_ORDER;
+    private static final String ORDER_STATUS = "/ai/payment/order-form/requests/";
+    private static final String REQUEST_ID = "a".repeat(32);
 
     @Container
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4");
@@ -167,6 +170,29 @@ class AiDownloadAccessMySqlTest {
     }
 
     @Test
+    void onlyTheCurrentAdministratorCanCheckTheirOrderRequest() throws Exception {
+        String link = ORDER_STATUS + REQUEST_ID;
+        String adminToken = bearer(ADMIN, "admin");
+        mvc.perform(get(link)).andExpect(status().isUnauthorized());
+        mvc.perform(get(link).header("Authorization", bearer(OWNER, "tenant")))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(link).header("Authorization", bearer("guest", "guest")))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(ORDER_STATUS + "invalid").header("Authorization", adminToken))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(link).header("Authorization", adminToken)
+                        .header("X-Order-Owner", "ignored-client-owner"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.status").value("ready"))
+                .andExpect(jsonPath("$.data.metadata.file_name").value(LEGACY_ORDER));
+
+        jdbc.update("UPDATE users SET user_role = 'tenant' WHERE user_id = ?", ADMIN);
+        entityManager.clear();
+        mvc.perform(get(link).header("Authorization", adminToken)).andExpect(status().isForbidden());
+    }
+
+    @Test
     void expirationKeepsOwnershipAndRemovesOnlyExpiredBytes() throws Exception {
         int expired = uploadSummary("payment_summary_expired.xlsx");
         int active = uploadSummary("payment_summary_active.xlsx");
@@ -240,6 +266,22 @@ class AiDownloadAccessMySqlTest {
                     }
                     exchange.sendResponseHeaders(200, WORKBOOK.length);
                     exchange.getResponseBody().write(WORKBOOK);
+                }
+            });
+            server.createContext("/api/v1/ai/payments/order-forms/requests/" + REQUEST_ID, exchange -> {
+                try (exchange) {
+                    String owner = Base64.getUrlEncoder().encodeToString(ADMIN.getBytes(StandardCharsets.UTF_8));
+                    if (!TOKEN.equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"))
+                            || !owner.equals(exchange.getRequestHeaders().getFirst("X-Order-Owner"))) {
+                        exchange.sendResponseHeaders(401, -1);
+                        return;
+                    }
+                    byte[] answer = """
+                            {"status":"ready","answer":"발주서 생성 완료","metadata":{"file_name":"%s"}}
+                            """.formatted(LEGACY_ORDER).getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, answer.length);
+                    exchange.getResponseBody().write(answer);
                 }
             });
             server.start();

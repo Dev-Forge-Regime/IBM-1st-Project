@@ -30,7 +30,8 @@ import org.myweb.uniplace.domain.ai.api.dto.response.ContractRecommendResponse;
 import org.myweb.uniplace.domain.ai.api.dto.response.PaymentSummaryResponse;
 import org.myweb.uniplace.domain.ai.api.dto.response.RoomSearchResponse;
 import org.myweb.uniplace.domain.ai.application.AiOrchestratorService;
-import org.myweb.uniplace.domain.ai.application.gateway.AiOrderFormDownloadProxy;
+import org.myweb.uniplace.domain.ai.application.gateway.AiOrderFormClient;
+import org.myweb.uniplace.domain.ai.application.gateway.AiOrderFormClient.OrderFormStatus;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
@@ -48,6 +49,7 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -74,7 +76,7 @@ public class AiController {
 
     private final AiOrchestratorService aiOrchestratorService;
     private final ObjectMapper objectMapper;
-    private final AiOrderFormDownloadProxy aiOrderFormDownloadProxy;
+    private final AiOrderFormClient aiOrderFormClient;
     @Qualifier("aiRestClient")
     private final RestClient aiRestClient;
 
@@ -263,10 +265,17 @@ public class AiController {
         return ApiResponse.ok(AiChatResponse.from(response));
     }
 
+    @GetMapping("/payment/order-form/requests/{requestId}")
+    public ResponseEntity<ApiResponse<OrderFormStatus>> paymentOrderFormStatus(
+            @PathVariable("requestId") String requestId, @AuthenticationPrincipal AuthUser me) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ApiResponse.ok(aiOrderFormClient.status(requestId, me)));
+    }
+
     @GetMapping("/payment/order-form/download/{fileName}")
     public ResponseEntity<ByteArrayResource> downloadPaymentOrderForm(
             @PathVariable("fileName") String fileName, @AuthenticationPrincipal AuthUser me) {
-        return aiOrderFormDownloadProxy.download(fileName, me);
+        return aiOrderFormClient.download(fileName, me);
     }
 
     /**

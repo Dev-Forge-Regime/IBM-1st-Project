@@ -3,6 +3,7 @@
 // Spring 백엔드 연동 (intent 분류는 AI 서버가 LLM으로 자동 처리)
 
 import { api } from '../../../app/http/axiosInstance';
+import { requestOrderForm } from './orderFormApi';
 import {
   GROQ_MODEL,
   GROQ_TEMPERATURE,
@@ -214,8 +215,8 @@ return {
 };
 }
 
-export async function createOrderForm(payload, userId) {
-  var res = await api.post('/ai/payment/order-form', {
+export async function createOrderForm(payload, userId, options) {
+  var data = await requestOrderForm({
     userId: userId != null ? String(userId) : null,
     requestId: payload?.requestId,
     buildingId: payload && payload.buildingId != null ? payload.buildingId : null,
@@ -228,9 +229,8 @@ export async function createOrderForm(payload, userId) {
     supplierName: payload && payload.supplierName ? payload.supplierName : null,
     supplierContact:
       payload && payload.supplierContact ? payload.supplierContact : null,
-  });
+  }, options);
 
-  var data = res && res.data && res.data.data ? res.data.data : {};
   var metadata = data.metadata || {};
   var buttons = Array.isArray(metadata.action_buttons)
     ? metadata.action_buttons
