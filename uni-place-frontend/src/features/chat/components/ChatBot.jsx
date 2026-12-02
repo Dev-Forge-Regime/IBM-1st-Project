@@ -9,7 +9,7 @@ import TourReservationList from '../../reservation/pages/TourReservationList';
 import Modal from '../../../shared/components/Modal/Modal';
 import styles from './ChatBot.module.css';
 import { useChat, speakText } from '../hooks/useChat';
-import { downloadDocument, isDocumentDownload } from '../api/downloadDocument';
+import { documentDownloadMessage, downloadDocument, isDocumentDownload } from '../api/downloadDocument';
 import chatbotIcon from './horse_only.png';
 import chatbotFabIcon from './chatbot_icon_final.png';
 import uniplaceLogoImg from './uniplace_header_logo.png';
@@ -117,7 +117,7 @@ function ActionButtons({ buttons, onAction, allMessages }) {
               var normalizedUrl = btn.url.trim().replace(/\/$/, '');
               if (isDocumentDownload(normalizedUrl)) {
                 setDownloadError('');
-                downloadDocument(normalizedUrl).catch(() => setDownloadError('파일을 다운로드할 수 없습니다.'));
+                downloadDocument(normalizedUrl).catch((error) => setDownloadError(documentDownloadMessage(error)));
                 return;
               }
               var pathOnly = normalizedUrl.split('?')[0];

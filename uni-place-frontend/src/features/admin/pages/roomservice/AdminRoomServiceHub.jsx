@@ -3,6 +3,7 @@ import { NavLink, Outlet } from 'react-router-dom';
 import styles from './AdminRoomServiceHub.module.css';
 import { propertyApi } from '../../../property/api/propertyApi';
 import { api } from '../../../../app/http/axiosInstance';
+import { expiredDocumentMessage } from '../../../chat/api/downloadDocument';
 import { newRequestId } from '../../../../shared/utils/requestId';
 import RoomServiceDashboard from './AdminRoomServiceDashboard';
 
@@ -84,6 +85,11 @@ export default function AdminServiceHub() {
         alert(formData?.data?.answer || '발주서 생성에 실패했습니다.');
       }
     } catch (e) {
+      if (e?.response?.status === 410) {
+        pendingForm.current = null;
+        alert(expiredDocumentMessage);
+        return;
+      }
       const errData = e?.response?.data;
       console.error('[발주서] 에러:', e?.response?.status, JSON.stringify(errData, null, 2));
       alert(errData?.message || e?.message || '발주서 생성 중 오류가 발생했습니다.');
