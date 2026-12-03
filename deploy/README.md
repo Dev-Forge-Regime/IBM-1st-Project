@@ -53,3 +53,18 @@ kubectl -n uniplace apply -k deploy/k8s/ai
 kubectl -n uniplace rollout restart deployment/ai
 kubectl -n uniplace rollout status deployment/ai
 ```
+
+## MySQL restore check
+
+Run this check with JDK 21 and Docker from `uni-place-backend`.
+
+```bash
+bash gradlew test --tests '*BookingBackupRestoreMySqlTest'
+```
+
+The test exports a synthetic V17 database with `mysqldump`, imports it into a fresh MySQL 8.4
+container, and runs the current Flyway migrations. It checks the original reservation time and
+retry key, the unique active slot rule, and the owner and bytes of an uploaded payment document.
+The AI persistent volume holds locally generated order forms and their replay records. Run the
+test from the AI repository to verify that storage separately.
+[Order form restore check](https://github.com/Dev-Forge-Regime/uniplace-ai/blob/main/docs/AI_API_CONTRACT.md#order-form-restore-check)
