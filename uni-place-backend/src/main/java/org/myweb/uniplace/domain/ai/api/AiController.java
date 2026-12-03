@@ -3,6 +3,7 @@ package org.myweb.uniplace.domain.ai.api;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Map;
@@ -55,7 +56,9 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 @RestController
 @RequiredArgsConstructor
@@ -79,6 +82,8 @@ public class AiController {
     private final AiOrderFormClient aiOrderFormClient;
     @Qualifier("aiRestClient")
     private final RestClient aiRestClient;
+    @Value("${ai.internal.token:}")
+    private String internalToken;
 
     @PostMapping("/chat")
     public ApiResponse<AiChatResponse> chat(@Valid @RequestBody AiChatRequest request) {
@@ -145,21 +150,18 @@ public class AiController {
 
     @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/admin/stock-alerts")
-    public ApiResponse<Map<String, Object>> adminStockAlerts(@RequestParam(name = "adminId", required = false) String adminId) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        String resolvedAdminId = (adminId != null && !adminId.isBlank())
-            ? adminId
-            : (auth != null ? auth.getName() : "");
-
+    public ApiResponse<Map<String, Object>> adminStockAlerts() {
+        Map<String, Object> empty = Collections.singletonMap("alert", null);
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> response = aiRestClient.get()
-                .uri("/api/v1/ai/admin/stock-alerts?adminId={adminId}", resolvedAdminId)
+                .uri("/api/v1/ai/admin/stock-alerts")
+                .header("X-Internal-Token", internalToken.strip())
                 .retrieve()
                 .body(Map.class);
-            return ApiResponse.ok(response != null ? response : Map.of("alert", null));
-        } catch (Exception e) {
-            return ApiResponse.ok(Map.of("alert", null));
+            return ApiResponse.ok(response != null ? response : empty);
+        } catch (RestClientException e) {
+            return ApiResponse.ok(empty);
         }
     }
 

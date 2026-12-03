@@ -57,6 +57,7 @@ public class AiToolExecutor {
                 case "popular_community_posts"     -> rows(publicReads.popularCommunityPosts(
                                                         intOr(args, "days", 7), intOr(args, "limit", 3)));
                 case "list_rooms_for_embedding"    -> rows(publicReads.roomsForEmbedding());
+                case "list_low_stock_alerts"       -> rows(publicReads.lowStockAlerts());
                 case "classify_complain_priority"  -> AiToolResponse.fail("관리자 API를 통해 처리됩니다.");
                 default -> {
                     log.warn("[AiToolExecutor] Unsupported tool");
