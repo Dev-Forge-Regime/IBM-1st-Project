@@ -4,12 +4,13 @@ import React from 'react';
  * slots: [{ label, startAt, endAt }]
  * selectedKey: string (startAt)
  */
-export default function TimeSlotButtons({ slots = [], selectedKey, onSelect }) {
+export default function TimeSlotButtons({ slots = [], selectedKey, onSelect, labelledBy }) {
   if (!slots.length)
     return <div style={{ opacity: 0.7 }}>예약 가능 슬롯 없음</div>;
 
   return (
-    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+    <div role={labelledBy ? 'group' : undefined} aria-labelledby={labelledBy}
+      style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
       {slots.map((s) => {
         const key = String(s.startAt);
         const active = selectedKey === key;
@@ -17,6 +18,7 @@ export default function TimeSlotButtons({ slots = [], selectedKey, onSelect }) {
           <button
             key={key}
             type="button"
+            aria-pressed={active}
             onClick={() => onSelect?.(s)}
             style={{
               padding: '10px 12px',
