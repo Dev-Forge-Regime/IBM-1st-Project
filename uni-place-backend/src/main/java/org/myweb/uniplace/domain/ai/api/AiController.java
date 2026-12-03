@@ -190,7 +190,7 @@ public class AiController {
     }
 
     @PostMapping("/contract/recommend")
-    public ApiResponse<ContractRecommendResponse> recommendContract(@RequestBody ContractRecommendRequest request) {
+    public ApiResponse<ContractRecommendResponse> recommendContract(@Valid @RequestBody ContractRecommendRequest request) {
         AiGatewayResponse response = aiOrchestratorService.handle(toGateway(request.getIntent(), request));
         return ApiResponse.ok(ContractRecommendResponse.from(response));
     }
