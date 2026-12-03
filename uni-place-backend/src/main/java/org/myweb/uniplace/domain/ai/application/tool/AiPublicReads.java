@@ -8,9 +8,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
- * Fixed public reads the AI service needs besides its generated SQL: community posts for RAG and the room list for
- * the room embedding index. They used to open their own MySQL connection from Python; they now run here with bound
- * parameters and through {@link AiDataContract}'s public view, like every other AI read.
+ * Fixed reads of public data for the AI service. Queries run with bound parameters through
+ * {@link AiDataContract}'s public view.
  */
 @Component
 @RequiredArgsConstructor
@@ -42,6 +41,18 @@ public class AiPublicReads {
             + " r.manage_fee, r.deposit, r.rent_min, r.sun_direction, r.room_options, r.room_desc, r.room_st,"
             + " b.building_nm, b.building_addr FROM rooms r JOIN building b ON r.building_id = b.building_id"
             + " WHERE r.delete_yn = 'N' AND b.delete_yn = 'N' ORDER BY r.room_id");
+    }
+
+    public List<Map<String, Object>> lowStockAlerts() {
+        return read("""
+            SELECT b.building_nm, p.prod_nm, s.stock
+            FROM product_building_stock s
+            JOIN building b ON s.building_id = b.building_id
+            JOIN product p ON s.prod_id = p.prod_id
+            WHERE b.delete_yn = 'N' AND s.stock < ?
+            ORDER BY b.building_nm, s.stock, b.building_id, p.prod_id
+            LIMIT 50
+            """, 5);
     }
 
     private List<Map<String, Object>> read(String sql, Object... parameters) {

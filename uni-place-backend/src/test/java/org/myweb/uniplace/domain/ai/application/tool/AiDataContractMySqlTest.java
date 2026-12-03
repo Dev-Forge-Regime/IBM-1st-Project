@@ -3,6 +3,7 @@ package org.myweb.uniplace.domain.ai.application.tool;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -17,9 +18,11 @@ import java.util.Set;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.myweb.uniplace.domain.ai.api.AiToolController;
 import org.myweb.uniplace.domain.ai.application.tool.AiDataContract.Audience;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -40,6 +43,42 @@ class AiDataContractMySqlTest {
 
     private static final String OTHER_USER = "contract-test-other";
     private static String user;
+
+    @Test
+    void readsLowStockThroughTheInternalTokenWithTheFixedProjection() throws SQLException {
+        try (Connection connection = connection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("""
+                INSERT INTO building (building_id, building_nm, building_addr, delete_yn) VALUES
+                    (930001, 'AAA stock fixture', 'synthetic', 'N'), (930002, 'AAA deleted fixture', 'synthetic', 'Y')
+                """);
+            for (int id = 930001; id <= 930003; id++) {
+                statement.executeUpdate("""
+                    INSERT INTO product (prod_id, prod_nm, prod_price, prod_stock, code, prod_desc)
+                    SELECT %d, 'fixture product %d', 1000, 20, code, 'synthetic' FROM common_code LIMIT 1
+                    """.formatted(id, id));
+            }
+            statement.executeUpdate("""
+                INSERT INTO product_building_stock (prod_id, building_id, stock) VALUES
+                    (930001, 930001, 0), (930002, 930001, 4), (930003, 930001, 5), (930001, 930002, 0)
+                """);
+        }
+        var executor = new AiToolExecutor(null, publicReads(), null, null);
+        var endpoint = new AiToolController(executor);
+        var request = new ObjectMapper().convertValue(Map.of("tool", "list_low_stock_alerts"), AiToolRequest.class);
+        assertThat(endpoint.execute(null, request).getStatusCode().value()).isEqualTo(503);
+        ReflectionTestUtils.setField(endpoint, "internalToken", "synthetic-alert-token");
+        assertThat(endpoint.execute(null, request).getStatusCode().value()).isEqualTo(401);
+        assertThat(endpoint.execute("incorrect", request).getStatusCode().value()).isEqualTo(401);
+
+        var response = endpoint.execute("synthetic-alert-token", request);
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getBody().isSuccess()).isTrue();
+        assertThat(response.getBody().getData()).filteredOn(row -> ((String) row.get("building_nm")).startsWith("AAA "))
+            .containsExactly(
+                Map.of("building_nm", "AAA stock fixture", "prod_nm", "fixture product 930001", "stock", 0),
+                Map.of("building_nm", "AAA stock fixture", "prod_nm", "fixture product 930002", "stock", 4)
+            );
+    }
 
     @BeforeAll
     static void migrateAndSeed() throws SQLException {

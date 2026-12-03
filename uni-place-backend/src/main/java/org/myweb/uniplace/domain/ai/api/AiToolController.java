@@ -1,5 +1,7 @@
 package org.myweb.uniplace.domain.ai.api;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import lombok.RequiredArgsConstructor;
 import org.myweb.uniplace.domain.ai.application.tool.AiToolExecutor;
 import org.myweb.uniplace.domain.ai.application.tool.AiToolRequest;
@@ -9,7 +11,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.server.ResponseStatusException;
 
 /**
  * AI Tool 실행 컨트롤러 — 내부 서버 간 통신 전용.
@@ -34,10 +35,11 @@ public class AiToolController {
         @RequestBody AiToolRequest request
     ) {
         if (!StringUtils.hasText(internalToken)) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "AI internal token is not configured");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         }
-        if (!internalToken.equals(callerToken)) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Unauthorized internal caller");
+        if (callerToken == null || !MessageDigest.isEqual(
+                internalToken.getBytes(StandardCharsets.UTF_8), callerToken.getBytes(StandardCharsets.UTF_8))) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
         AiToolResponse response = toolExecutor.execute(request);

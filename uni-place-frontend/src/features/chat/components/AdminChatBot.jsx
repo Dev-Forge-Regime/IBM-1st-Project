@@ -13,6 +13,7 @@ import { documentDownloadMessage, downloadDocument, isDocumentDownload } from '.
 const ADMIN_HISTORY_KEY = 'uniplace_admin_chat_history';
 const HISTORY_WINDOW = 8;
 const RETENTION_DAYS = 365;
+const seoulDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' });
 
 // ── localStorage 유틸 ─────────────────────────────────────────────────────────
 function loadAdminHistory(adminId) {
@@ -735,10 +736,10 @@ export default function AdminChatBot({ user }) {
   const STOCK_ALERT_KEY = `uniplace_stock_alert_seen_${adminId}`;
   async function fetchStockAlert() {
     try {
-      const res = await api.get(`/ai/admin/stock-alerts?adminId=${adminId}`);
-      const message = res?.data?.alert;
+      const res = await api.get('/ai/admin/stock-alerts');
+      const message = res?.data?.data?.alert;
       if (!message) return;
-      const today = new Date().toISOString().slice(0, 10);
+      const today = seoulDate.format(new Date());
       if (localStorage.getItem(STOCK_ALERT_KEY) === today) return;
       setMessages((p) => [
         ...p,
