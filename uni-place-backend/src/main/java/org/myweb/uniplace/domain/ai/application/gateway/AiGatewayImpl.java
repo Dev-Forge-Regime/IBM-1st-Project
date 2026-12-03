@@ -1,13 +1,12 @@
 package org.myweb.uniplace.domain.ai.application.gateway;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.EnumSet;
 import java.util.Set;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.ai.exception.AiServiceException;
+import org.myweb.uniplace.domain.ai.exception.AiServiceException.Reason;
 import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -57,7 +56,7 @@ public class AiGatewayImpl implements AiGateway {
         boolean reservationRecommendation = intent == AiIntent.COMMON_SPACE_RECOMMEND;
         if (!StringUtils.hasText(properties.getBaseUrl())) {
             if (reservationRecommendation) throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
-            throw new AiServiceException("AI_FASTAPI_BASE_URL is not configured");
+            throw new AiServiceException(Reason.NOT_CONFIGURED);
         }
 
         String path = resolvePath(request);
@@ -80,25 +79,19 @@ public class AiGatewayImpl implements AiGateway {
                         if (status == 409) throw new BusinessException(ErrorCode.AI_ORDER_REQUEST_CONFLICT);
                         if (status == 410) throw new BusinessException(ErrorCode.AI_DOCUMENT_EXPIRED);
                     }
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {}
-                    throw new AiServiceException(
-                        "AI gateway call failed [status=" + status
-                        + ", path=" + path + ", body=" + body + "]");
+                    throw new AiServiceException(status);
                 })
                 .body(AiGatewayResponse.class);
 
-            if (response == null) throw new AiServiceException("AI gateway call failed [empty response body]");
+            if (response == null) throw new AiServiceException(Reason.EMPTY_RESPONSE);
             return response;
         } catch (ResourceAccessException e) {
             if (reservationRecommendation) throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
-            throw new AiServiceException("AI gateway call failed", e);
+            throw new AiServiceException(Reason.TRANSPORT);
         } catch (AiServiceException | BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new AiServiceException("AI gateway call failed", e);
+            throw new AiServiceException(Reason.INVALID_RESPONSE);
         }
     }
 

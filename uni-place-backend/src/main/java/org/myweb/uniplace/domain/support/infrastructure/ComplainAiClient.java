@@ -44,16 +44,16 @@ public class ComplainAiClient {
                 try {
                     importance = ComplainImportance.valueOf(importanceStr.toLowerCase());
                 } catch (IllegalArgumentException e) {
-                    log.warn("[AI][CLASSIFY] 알 수 없는 importance 값: {}", importanceStr);
+                    log.warn("[AI][CLASSIFY] Unknown importance");
                     importance = ComplainImportance.medium;
                 }
 
-                log.info("[AI][CLASSIFY] 분류 완료 → importance={}, reason={}", importance, reason);
+                log.info("[AI][CLASSIFY] Completed importance={}", importance);
                 return new AiClassifyResult(importance, reason);
             }
 
         } catch (Exception e) {
-            log.warn("[AI][CLASSIFY] AI 분류 실패 (민원 등록은 정상 처리됨): {}", e.getMessage());
+            log.warn("[AI][CLASSIFY] Classification failed type={}", e.getClass().getSimpleName());
         }
 
         return null;

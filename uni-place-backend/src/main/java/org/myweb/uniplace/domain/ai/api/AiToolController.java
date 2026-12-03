@@ -1,7 +1,6 @@
 package org.myweb.uniplace.domain.ai.api;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.myweb.uniplace.domain.ai.application.tool.AiToolExecutor;
 import org.myweb.uniplace.domain.ai.application.tool.AiToolRequest;
 import org.myweb.uniplace.domain.ai.application.tool.AiToolResponse;
@@ -20,7 +19,6 @@ import org.springframework.web.server.ResponseStatusException;
  * [보안] 이 엔드포인트는 외부에 노출되면 안 됩니다.
  * SecurityConfig에서 내부 IP 또는 X-Internal-Token으로 보호하세요.
  */
-@Slf4j
 @RestController
 @RequestMapping("/v1/ai/tools")
 @RequiredArgsConstructor
@@ -41,8 +39,6 @@ public class AiToolController {
         if (!internalToken.equals(callerToken)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Unauthorized internal caller");
         }
-
-        log.info("[AiToolController] tool={} userId={}", request.getTool(), request.getUserId());
 
         AiToolResponse response = toolExecutor.execute(request);
 

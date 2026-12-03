@@ -12,6 +12,8 @@ import org.myweb.uniplace.domain.file.application.FileService;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.response.ApiResponse;
+import org.myweb.uniplace.global.web.RequestIdFilter;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
@@ -56,8 +58,8 @@ public class AiFileController {
             .build();
 
         FileUploadResponse response = fileService.uploadFromAi(request, documentOwnerId);
-        log.info("[AiFileController] uploaded parentType={} parentId={} count={}",
-            fileParentType, fileParentId, response.getFiles() == null ? 0 : response.getFiles().size());
+        log.info("[AiFileController] uploaded request_id={} count={}",
+            MDC.get(RequestIdFilter.MDC_KEY), response.getFiles() == null ? 0 : response.getFiles().size());
         return ResponseEntity.ok(ApiResponse.ok(response));
     }
 }
