@@ -20,6 +20,25 @@ import org.springframework.stereotype.Repository;
 @Repository
 public interface RoomRepository extends JpaRepository<Room, Integer> {
 
+    @Query("""
+        select r
+          from Room r join fetch r.building b
+         where r.deleteYn = 'N' and b.deleteYn = 'N'
+           and r.roomSt = org.myweb.uniplace.domain.property.domain.enums.RoomStatus.available
+           and r.rentPrice >= 0
+           and (:buildingId is null or b.buildingId = :buildingId)
+           and (:currentRoomId is null or r.roomId <> :currentRoomId)
+           and (:referenceRent is null or r.rentPrice between :minRent and :maxRent)
+         order by case when :referenceRent is null then 0 else abs(r.rentPrice - :referenceRent) end,
+                  r.roomId
+        """)
+    List<Room> findRenewalCandidates(@Param("buildingId") Integer buildingId,
+                                     @Param("currentRoomId") Integer currentRoomId,
+                                     @Param("referenceRent") BigDecimal referenceRent,
+                                     @Param("minRent") BigDecimal minRent,
+                                     @Param("maxRent") BigDecimal maxRent,
+                                     Pageable limit);
+
     // ──────────────────────────────────────────────────────────────────────
     //  기존: 검색 필터 페이징 조회
     // ──────────────────────────────────────────────────────────────────────
