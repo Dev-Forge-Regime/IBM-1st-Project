@@ -3,8 +3,10 @@ package org.myweb.uniplace.global.exception;
 import org.myweb.uniplace.domain.ai.exception.AiServiceException;
 import org.myweb.uniplace.domain.payment.application.gateway.exception.PaymentGatewayException;
 import org.myweb.uniplace.global.response.ApiResponse;
+import org.myweb.uniplace.global.web.RequestIdFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -66,10 +68,11 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(AiServiceException.class)
     public ResponseEntity<ApiResponse<Void>> handleAiServiceException(AiServiceException e) {
-        log.error("[AI_GATEWAY] {}", safeMessage(e.getMessage()), e);
+        log.error("[AI_GATEWAY] request_id={} reason={} upstream_status={}",
+            MDC.get(RequestIdFilter.MDC_KEY), e.getReason(), e.getUpstreamStatus());
         return ResponseEntity
             .status(ErrorCode.INTERNAL_ERROR.getStatus())
-            .body(ApiResponse.error(ErrorCode.INTERNAL_ERROR, safeMessage(e.getMessage())));
+            .body(ApiResponse.error(ErrorCode.INTERNAL_ERROR));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

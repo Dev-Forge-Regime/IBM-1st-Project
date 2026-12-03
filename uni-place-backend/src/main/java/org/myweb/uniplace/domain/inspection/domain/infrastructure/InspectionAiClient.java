@@ -84,7 +84,7 @@ public class InspectionAiClient {
             );
 
         } catch (Exception e) {
-            log.error("[INSPECTION_AI] AI 서버 호출 실패: {}", e.getMessage(), e);
+            log.error("[INSPECTION_AI] AI server call failed type={}", e.getClass().getSimpleName());
             return InspectionAiResult.empty();
         }
     }

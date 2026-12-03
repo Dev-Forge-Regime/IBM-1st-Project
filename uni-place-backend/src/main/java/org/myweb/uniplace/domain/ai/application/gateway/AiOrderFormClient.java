@@ -3,6 +3,7 @@ package org.myweb.uniplace.domain.ai.application.gateway;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.myweb.uniplace.domain.file.application.AiDocumentAccess;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -17,6 +18,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 @Component
 public class AiOrderFormClient {
@@ -42,7 +44,7 @@ public class AiOrderFormClient {
 
     public ResponseEntity<ByteArrayResource> download(String fileName, AuthUser me) {
         requireAccess(me);
-        byte[] body = aiRestClient.get()
+        byte[] body = readDocument(() -> aiRestClient.get()
             .uri(properties.getPaymentOrderFormDownloadPath() + "/{fileName}", fileName)
             .header("X-Internal-Token", internalToken)
             .retrieve()
@@ -52,7 +54,7 @@ public class AiOrderFormClient {
             .onStatus(status -> status.value() == 410, (request, response) -> {
                 throw new BusinessException(ErrorCode.AI_DOCUMENT_EXPIRED);
             })
-            .body(byte[].class);
+            .body(byte[].class));
 
         byte[] payload = body != null ? body : new byte[0];
         ByteArrayResource resource = new ByteArrayResource(payload);
@@ -71,7 +73,7 @@ public class AiOrderFormClient {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
         String owner = Base64.getUrlEncoder().encodeToString(me.getUserId().getBytes(StandardCharsets.UTF_8));
-        OrderFormStatus status = aiRestClient.get()
+        OrderFormStatus status = readDocument(() -> aiRestClient.get()
             .uri(properties.getPaymentOrderFormStatusPath() + "/{requestId}", requestId)
             .header("X-Internal-Token", internalToken)
             .header("X-Order-Owner", owner)
@@ -79,11 +81,19 @@ public class AiOrderFormClient {
             .onStatus(code -> code.value() == 404, (request, response) -> {
                 throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
             })
-            .body(OrderFormStatus.class);
+            .body(OrderFormStatus.class));
         if (status == null) {
             throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
         }
         return status;
+    }
+
+    private <T> T readDocument(Supplier<T> request) {
+        try {
+            return request.get();
+        } catch (RestClientException e) {
+            throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
+        }
     }
 
     private void requireAccess(AuthUser me) {
