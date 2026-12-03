@@ -81,6 +81,8 @@ export default function SpaceReservationCreate({
   const [spaceKeyword, setSpaceKeyword] = useState('');
   const spaceSearchId = React.useId();
   const spaceSelectId = React.useId();
+  const buildingHeadingId = React.useId();
+  const timeLabelId = React.useId();
   const [availabilityVersion, setAvailabilityVersion] = useState(0);
   const [spacesLoading, setSpacesLoading] = useState(false);
   const [spacesError, setSpacesError] = useState('');
@@ -358,7 +360,7 @@ export default function SpaceReservationCreate({
     >
       <section className={styles.section}>
         <div className={styles.sectionHead}>
-          <h2 className={styles.sectionTitle}>1. 건물 선택</h2>
+          <h2 id={buildingHeadingId} className={styles.sectionTitle}>건물 선택</h2>
           <button
             className={styles.refreshBtn}
             type="button"
@@ -368,7 +370,7 @@ export default function SpaceReservationCreate({
             {bLoading ? '조회중…' : '새로고침'}
           </button>
         </div>
-        {bError && <p className={styles.errMsg}>{bError}</p>}
+        {bError && <p role="alert" className={styles.errMsg}>{bError}</p>}
         {!bLoading && buildings.length === 0 && !bError && (
           <p className={styles.errMsg}>
             ⚠ 현재 계약 중인 건물이 없습니다. 공용공간 예약은 활성 계약이 있는
@@ -377,6 +379,7 @@ export default function SpaceReservationCreate({
         )}
         <BuildingSlotButtons
           buildings={buildings}
+          labelledBy={buildingHeadingId}
           selectedId={selectedBuilding?.buildingId}
           onSelect={selectBuilding}
         />
@@ -388,7 +391,7 @@ export default function SpaceReservationCreate({
       </section>
 
       <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>2. 공용공간 · 날짜 · 시간 선택</h2>
+        <h2 className={styles.sectionTitle}>공용공간 · 날짜 · 시간 선택</h2>
         <div className={styles.rowGroup}>
           <div className={styles.formGroup}>
             <label className={styles.label}>
@@ -462,8 +465,8 @@ export default function SpaceReservationCreate({
             </p>
           )}
         </div>
-        {spacesLoading && <p className={styles.mutedMsg}>공용공간 조회 중…</p>}
-        {spacesError && <p className={styles.errMsg}>{spacesError}</p>}
+        {spacesLoading && <p role="status" className={styles.mutedMsg}>공용공간 조회 중…</p>}
+        {spacesError && <p role="alert" className={styles.errMsg}>{spacesError}</p>}
         <div className={styles.formGroup}>
           <label className={styles.label} htmlFor={spaceSelectId}>공용공간 선택</label>
           {!spaceKeyword && currentSpace &&
@@ -507,7 +510,7 @@ export default function SpaceReservationCreate({
           )}
         </div>
         <div className={styles.formGroup}>
-          <label className={styles.label}>예약 가능 시간</label>
+          <span id={timeLabelId} className={styles.label}>예약 가능 시간</span>
           {suggestedSlot && selectedSlot === suggestedSlot && (
             <p className={styles.autoSelectedBadge}>
               🤖 AI 추천 시간 자동 선택: {initStartAt.slice(11, 16)} ~ {initEndAt.slice(11, 16)}
@@ -540,6 +543,7 @@ export default function SpaceReservationCreate({
           )}
           <TimeSlotButtons
             slots={availableSlots}
+            labelledBy={timeLabelId}
             selectedKey={selectedSlot ? String(selectedSlot.startAt) : ''}
             onSelect={setSelectedSlot}
           />
@@ -568,7 +572,7 @@ export default function SpaceReservationCreate({
       )}
 
       {submitError && (
-        <div className={styles.submitError}>⚠️ {submitError}</div>
+        <div role="alert" className={styles.submitError}>{submitError}</div>
       )}
       <div className={styles.btnRow}>
         <button
@@ -628,6 +632,7 @@ export default function SpaceReservationCreate({
       <div className={styles.topBar}>
         <button
           className={styles.backBtn}
+          aria-label="뒤로 가기"
           type="button"
           onClick={() => nav(-1)}
         >

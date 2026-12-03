@@ -178,6 +178,8 @@
 
 .input,
 .select {
+  box-sizing: border-box;
+  max-width: 100%;
   background: #faf7f3;
   border: 1.5px solid #e8dfd0;
   border-radius: 10px;
@@ -196,6 +198,11 @@
   border-color: #ba8037;
   background: #fff;
   box-shadow: 0 0 0 3px rgba(186, 128, 55, 0.1);
+}
+.topBar button:focus-visible,
+:is(.form, .formInline) :is(button, input, select):focus-visible {
+  outline: 2px solid #725021;
+  outline-offset: 2px;
 }
 .input:disabled,
 .select:disabled {
@@ -340,12 +347,32 @@
   box-shadow: none;
 }
 
+/* ── 인라인 모드 (마이페이지 탭 내부) ── */
+.formInline {
+  padding: 24px 24px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
 @media (max-width: 600px) {
-  .form {
+  .topBar,
+  .form,
+  .formInline,
+  .section {
     padding: 16px;
   }
   .rowGroup {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .spaceSearch {
+    flex-wrap: wrap;
+  }
+  .spaceSearch .input {
+    flex-basis: 100%;
+  }
+  .section button {
+    min-height: 44px;
   }
   .btnRow {
     flex-direction: column-reverse;
@@ -355,14 +382,6 @@
     width: 100%;
     text-align: center;
   }
-}
-
-/* ── 인라인 모드 (마이페이지 탭 내부) ── */
-.formInline {
-  padding: 24px 24px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
 }
 /* ── 제출 에러 메세지 ── */
 .submitError {
