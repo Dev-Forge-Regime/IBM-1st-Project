@@ -86,6 +86,7 @@ public enum ErrorCode {
     FILE_NOT_FOUND(HttpStatus.NOT_FOUND, "FILE_404", "파일을 찾을 수 없습니다."),
     AI_DOCUMENT_EXPIRED(HttpStatus.GONE, "FILE_AI_410", "문서 보관 기간이 끝났습니다. 새로 생성해 주세요."),
     AI_DOCUMENT_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "FILE_AI_503", "AI 문서 서비스를 사용할 수 없습니다."),
+    AI_RECOMMENDATION_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "AI_RECOMMEND_503", "AI 시간 추천을 사용할 수 없습니다. 시간표에서 직접 선택해 주세요."),
     BOARD_NOT_FOUND(HttpStatus.NOT_FOUND, "BOARD_404", "게시글을 찾을 수 없습니다."),
     REPLY_NOT_FOUND(HttpStatus.NOT_FOUND, "REPLY_404", "댓글을 찾을 수 없습니다."),
 
