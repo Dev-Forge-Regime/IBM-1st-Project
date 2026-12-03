@@ -50,4 +50,15 @@ public class AiClientConfig {
             })
             .build();
     }
+
+    @Bean
+    @Qualifier("aiRecommendationRestClient")
+    public RestClient aiRecommendationRestClient(
+        @Qualifier("aiRestClient") RestClient aiRestClient, AiGatewayProperties properties
+    ) {
+        var requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(properties.getRecommendationConnectTimeoutMillis());
+        requestFactory.setReadTimeout(properties.getRecommendationReadTimeoutMillis());
+        return aiRestClient.mutate().requestFactory(requestFactory).build();
+    }
 }
