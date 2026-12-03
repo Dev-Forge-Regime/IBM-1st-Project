@@ -11,6 +11,7 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.myweb.uniplace.domain.ai.api.dto.response.AiChatResponse;
@@ -19,6 +20,7 @@ import org.myweb.uniplace.domain.ai.api.dto.response.RoomSearchResponse;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.application.usecase.CommonSpaceRecommendUseCase;
+import org.myweb.uniplace.domain.ai.application.usecase.MyTourUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.PaymentSummaryUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.RoomAvailabilityUseCase;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
@@ -36,7 +38,10 @@ import org.myweb.uniplace.domain.property.domain.entity.CommonSpace;
 import org.myweb.uniplace.domain.property.domain.entity.Room;
 import org.myweb.uniplace.domain.property.repository.SpaceRepository;
 import org.myweb.uniplace.domain.reservation.application.SpaceSlotAvailability;
+import org.myweb.uniplace.domain.reservation.domain.entity.TourReservationEntity;
+import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
 import org.myweb.uniplace.domain.reservation.repository.SpaceReservationRepository;
+import org.myweb.uniplace.domain.reservation.repository.TourReservationRepository;
 import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
@@ -45,6 +50,7 @@ import org.myweb.uniplace.global.security.AuthUser;
 import org.myweb.uniplace.global.web.RequestIdFilter;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -122,9 +128,70 @@ class AiWireContractTest {
     @Test
     void deployedOpenApiIncludesThePathsUsedBySpring() {
         var paths = client.get().uri("/openapi.json").retrieve().body(JsonNode.class).path("paths");
-        assertThat(paths.path(properties.getCommonSpaceRecommendPath()).has("post")).isTrue();
-        assertThat(paths.path(properties.getRoomAvailabilitySearchPath()).has("post")).isTrue();
-        assertThat(paths.path(properties.getPaymentSummaryDocumentPath()).has("post")).isTrue();
+        for (String path : List.of(
+                properties.getExecutePath(), properties.getGeneralQaPath(), properties.getAiAgentChatbotPath(),
+                properties.getVoiceChatbotPath(), properties.getAdminChatbotPath(), properties.getAiAgentRagSearchPath(),
+                properties.getCommunityContentSearchPath(), properties.getCommunityContentModerationPath(),
+                properties.getContractRenewalRecommendPath(), properties.getContractAnomalyDetectionPath(),
+                properties.getRoomAvailabilitySearchPath(), properties.getCommonSpaceRecommendPath(),
+                properties.getPaymentSummaryDocumentPath(), properties.getPaymentStatusSummaryPath(),
+                properties.getPaymentOrderSuggestionPath(), properties.getPaymentOrderFormCreatePath(),
+                properties.getRoomserviceStockMonitorPath(), properties.getComplainPriorityClassifyPath(),
+                properties.getReviewInfoPath(), properties.getTourInfoPath(), properties.getCompanyInfoPath(),
+                properties.getBuildingListPath(), properties.getMyContractPath(), properties.getMyReservationPath(),
+                properties.getMyTourPath(), properties.getMyComplainPath())) {
+            assertThat(paths.path(path).has("post")).as(path).isTrue();
+        }
+        assertThat(paths.path(properties.getPaymentOrderFormStatusPath() + "/{request_id}").has("get")).isTrue();
+        assertThat(paths.path(properties.getPaymentOrderFormDownloadPath() + "/{file_name}").has("get")).isTrue();
+    }
+
+    @Test
+    void structuredLookupsReturnSpringDataWithTheModelDisabled() {
+        assertThat(gateway.execute(request(BUILDING_LIST, Map.of("items", List.of(
+            Map.of("building_nm", "합성 건물 A"), Map.of("building_nm", "합성 건물 B")
+        )))).getAnswer()).contains("합성 건물 A", "합성 건물 B");
+        assertThat(gateway.execute(request(REVIEW_INFO, Map.of("items", List.of(Map.of("title", "합성 후기")))))
+            .getAnswer()).contains("합성 후기");
+        assertThat(gateway.execute(request(TOUR_INFO, Map.of("items", List.of(
+            Map.of("date", "2040-01-03", "start_time", "2040-01-03T10:00", "available", true)
+        )))).getAnswer()).contains("2040-01-03 10:00 예약 가능");
+        assertThat(gateway.execute(request(COMPANY_INFO, Map.of("company_info", Map.of("company_nm", "합성 회사"))))
+            .getAnswer()).contains("합성 회사");
+        assertThat(gateway.execute(request(MY_CONTRACT, Map.of("items", List.of(Map.of("contract_id", 91)))))
+            .getAnswer()).contains("계약 #91");
+        assertThat(gateway.execute(request(MY_RESERVATION, Map.of("items", List.of(Map.of("space_nm", "합성 회의실")))))
+            .getAnswer()).contains("합성 회의실");
+        assertThat(gateway.execute(request(MY_COMPLAIN, Map.of("items", List.of(Map.of("title", "합성 민원")))))
+            .getAnswer()).contains("합성 민원");
+    }
+
+    @Test
+    void tourCredentialsStayInSpringWhenTheLookupCrossesTheWire() {
+        var tours = mock(TourReservationRepository.class);
+        var tour = mock(TourReservationEntity.class);
+        when(tour.getTourSt()).thenReturn(TourStatus.requested);
+        when(tour.getTourStartAt()).thenReturn(LocalDateTime.of(2040, 1, 3, 10, 0));
+        when(tours.findByTourTelAndTourPwd("01000000901", "synthetic-tour-code",
+            PageRequest.of(0, 10))).thenReturn(new PageImpl<>(List.of(tour)));
+        var outbound = new AtomicReference<AiGatewayRequest>();
+        var useCase = new MyTourUseCase(enriched -> {
+            outbound.set(enriched);
+            return gateway.execute(enriched);
+        }, tours);
+
+        var response = useCase.execute(request(MY_TOUR, Map.of("slots", Map.of(
+            "tourTel", "01000000901", "tour_pwd", "synthetic-tour-code"
+        ))));
+        assertThat(response.getAnswer()).contains("2040-01-03T10:00");
+        assertThat(response.getMetadata()).containsEntry("count", 1);
+        assertThat(outbound.get().getSlots()).containsOnlyKeys("items");
+        assertThat(json.valueToTree(outbound.get()).toString())
+            .doesNotContain("01000000901", "synthetic-tour-code");
+
+        var missing = useCase.execute(request(MY_TOUR, Map.of("slots", Map.of("tourTel", "01000000901"))));
+        assertThat(missing.getAnswer()).contains("전화번호와 비밀번호가 필요합니다");
+        assertThat(outbound.get().getSlots()).containsOnlyKeys("guide");
     }
 
     @Test

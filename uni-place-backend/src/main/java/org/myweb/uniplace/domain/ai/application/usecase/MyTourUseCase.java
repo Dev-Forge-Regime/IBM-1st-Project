@@ -28,30 +28,23 @@ public class MyTourUseCase extends AbstractForwardUseCase {
     @Override
     @Transactional(readOnly = true)
     public AiGatewayResponse execute(AiGatewayRequest request) {
-        Map<String, Object> slots = new HashMap<>();
-        if (request.getSlots() != null) slots.putAll(request.getSlots());
+        Map<String, Object> slots = request.getSlots() == null ? Map.of() : request.getSlots();
+        Map<?, ?> nested = slots.get("slots") instanceof Map<?, ?> values ? values : Map.of();
+        String tourTel = credential(slots, nested, "tourTel", "tour_tel");
+        String tourPwd = credential(slots, nested, "tourPwd", "tour_pwd");
 
-        // 투어는 tourTel+tourPwd 기반이라 userId로 직접 조회 불가
-        // 로그인 유저라면 등록된 전화번호를 slots에 전달받아야 함
-        String userId = request.getUserId();
-        String tourTel = slots.get("tourTel") instanceof String s ? s :
-                         slots.get("tour_tel") instanceof String s2 ? s2 : null;
-        String tourPwd = slots.get("tourPwd") instanceof String s ? s :
-                         slots.get("tour_pwd") instanceof String s2 ? s2 : null;
+        var reply = AiGatewayRequest.builder().intent(request.getIntent()).userId(request.getUserId());
 
         if (tourTel == null || tourPwd == null) {
-            slots.put("auth_required", userId == null);
-            slots.put("guide", "투어 예약 조회는 예약 시 등록한 전화번호와 비밀번호가 필요합니다.");
-            return super.execute(AiGatewayRequest.builder()
-                .intent(request.getIntent()).userId(userId)
-                .userSegment(request.getUserSegment()).prompt(request.getPrompt())
-                .slots(slots).build());
+            return super.execute(reply.slots(Map.of(
+                "guide", "투어 예약 조회는 예약 시 등록한 전화번호와 비밀번호가 필요합니다."
+            )).build());
         }
 
         List<TourReservationEntity> tours = tourRepository
             .findByTourTelAndTourPwd(tourTel, tourPwd, PageRequest.of(0, 10)).getContent();
 
-        slots.put("items", tours.stream().map(t -> {
+        var items = tours.stream().map(t -> {
             Map<String, Object> item = new HashMap<>();
             item.put("tour_id", t.getTourId());
             item.put("tour_nm", t.getTourNm());
@@ -61,12 +54,17 @@ public class MyTourUseCase extends AbstractForwardUseCase {
             if (t.getBuilding() != null) item.put("building_nm", t.getBuilding().getBuildingNm());
             if (t.getRoom() != null) item.put("room_no", t.getRoom().getRoomNo());
             return item;
-        }).toList());
+        }).toList();
 
-        return super.execute(AiGatewayRequest.builder()
-            .intent(request.getIntent()).userId(userId)
-            .userSegment(request.getUserSegment()).prompt(request.getPrompt())
-            .slots(slots).build());
+        return super.execute(reply.slots(Map.of("items", items)).build());
+    }
+
+    private String credential(Map<?, ?> slots, Map<?, ?> nested, String camel, String snake) {
+        for (Map<?, ?> group : List.of(slots, nested)) {
+            if (group.get(camel) instanceof String value && !value.isBlank()) return value;
+            if (group.get(snake) instanceof String value && !value.isBlank()) return value;
+        }
+        return null;
     }
 
     @Override
