@@ -1,0 +1,24 @@
+.sources {
+  margin-top: 0.55rem;
+  padding-inline-start: 0.7rem;
+  border-inline-start: 2px solid #cbd5e1;
+  color: #475569;
+  font-size: 0.75rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.label {
+  margin: 0;
+  font-weight: 600;
+}
+
+.sources ul {
+  margin: 0.2rem 0 0;
+  padding-inline-start: 1.05rem;
+}
+
+.version {
+  margin-inline-start: 0.2rem;
+  color: #64748b;
+}
