@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../../../app/http/axiosInstance';
 import ErrorActionNotice from '../../../shared/components/ErrorActionNotice/ErrorActionNotice';
 import styles from './AdminChatBot.module.css';
+import PolicySources from './PolicySources';
 import adminChatbotIcon from './chatbot_icon_admin.png';
 import { QUICK_QUESTIONS } from '../config/chatConfig';
 import { documentDownloadMessage, downloadDocument, isDocumentDownload } from '../api/downloadDocument';
@@ -663,6 +664,7 @@ function AdminMessageBubble({ msg }) {
             )}
           </div>
         )}
+        <PolicySources sources={msg.metadata?.policy_sources} />
         {report && <PriceReportCard report={report} />}
         {msg.buttons?.length > 0 && (
           <AdminActionButtons buttons={msg.buttons} />

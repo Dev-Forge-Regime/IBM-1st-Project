@@ -17,6 +17,7 @@ import org.myweb.uniplace.domain.ai.api.dto.response.AiChatResponse;
 import org.myweb.uniplace.domain.ai.api.dto.response.PaymentSummaryResponse;
 import org.myweb.uniplace.domain.ai.api.dto.response.RoomSearchResponse;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
+import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.application.usecase.CommonSpaceRecommendUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.PaymentSummaryUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.RoomAvailabilityUseCase;
@@ -85,26 +86,33 @@ class AiWireContractTest {
         when(administrator.getUserRole()).thenReturn(UserRole.admin);
         when(users.findById("wire-admin")).thenReturn(Optional.of(administrator));
 
-        assertThat(searchPolicy("wire-guest", "guest", "공개정책검증")).contains("공개된 이용 기준");
-        assertThat(searchPolicy("wire-guest", "guest", "운영정책검증")).doesNotContain("제한된 운영 기준");
-        assertThat(searchPolicy("wire-tenant", "tenant", "입주정책검증")).contains("입주자 전용 기준");
-        assertThat(searchPolicy("wire-tenant", "tenant", "운영정책검증")).doesNotContain("제한된 운영 기준");
-        assertThat(searchPolicy("wire-admin", "admin", "운영정책검증")).contains("제한된 운영 기준");
+        assertThat(searchPolicy("wire-guest", "guest", "공개정책검증").getAnswer()).contains("공개된 이용 기준");
+        var denied = searchPolicy("wire-guest", "guest", "운영정책검증");
+        assertThat(denied.getAnswer()).contains("확인할 수 있는 정책 문서를 찾지 못했습니다");
+        assertThat(denied.getMetadata()).containsEntry("policy_status", "no_evidence")
+            .containsEntry("policy_sources", List.of());
+        assertThat(searchPolicy("wire-tenant", "tenant", "입주정책검증").getAnswer()).contains("입주자 전용 기준");
+        assertThat(searchPolicy("wire-tenant", "tenant", "운영정책검증").getAnswer()).doesNotContain("제한된 운영 기준");
+        var allowed = AiChatResponse.from(searchPolicy("wire-admin", "admin", "운영정책검증"));
+        assertThat(allowed.getAnswer()).contains("제한된 운영 기준");
+        var source = json.valueToTree(allowed.getMetadata()).at("/policy_sources/0");
+        assertThat(source.path("path").asText()).isEqualTo("admin/운영.txt");
+        assertThat(source.path("version").asText()).matches("[0-9a-f]{12}");
 
         when(administrator.getUserRole()).thenReturn(UserRole.tenant);
-        assertThat(searchPolicy("wire-admin", "admin", "운영정책검증")).doesNotContain("제한된 운영 기준");
+        assertThat(searchPolicy("wire-admin", "admin", "운영정책검증").getAnswer()).doesNotContain("제한된 운영 기준");
         when(tenant.canLogin()).thenReturn(false);
-        assertThat(searchPolicy("wire-tenant", "tenant", "입주정책검증")).doesNotContain("입주자 전용 기준");
+        assertThat(searchPolicy("wire-tenant", "tenant", "입주정책검증").getAnswer()).doesNotContain("입주자 전용 기준");
     }
 
-    private String searchPolicy(String userId, String role, String prompt) {
+    private AiGatewayResponse searchPolicy(String userId, String role, String prompt) {
         var principal = new AuthUser(userId, role);
         var auth = UsernamePasswordAuthenticationToken.authenticated(principal, null, principal.getAuthorities());
         SecurityContextHolder.getContext().setAuthentication(auth);
         try {
             return gateway.execute(AiGatewayRequest.builder()
                 .intent(AI_AGENT_RAG_SEARCH).userId(userId).prompt(prompt)
-                .slots(Map.of("userRole", "admin")).build()).getAnswer();
+                .slots(Map.of("userRole", "admin")).build());
         } finally {
             SecurityContextHolder.clearContext();
         }

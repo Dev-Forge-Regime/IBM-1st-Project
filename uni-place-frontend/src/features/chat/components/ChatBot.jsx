@@ -8,6 +8,7 @@ import TourReservationCreate from '../../reservation/pages/TourReservationCreate
 import TourReservationList from '../../reservation/pages/TourReservationList';
 import Modal from '../../../shared/components/Modal/Modal';
 import styles from './ChatBot.module.css';
+import PolicySources from './PolicySources';
 import { useChat, speakText } from '../hooks/useChat';
 import { documentDownloadMessage, downloadDocument, isDocumentDownload } from '../api/downloadDocument';
 import chatbotIcon from './horse_only.png';
@@ -248,6 +249,7 @@ function MessageBubble({ msg, onSpeak, onAction, allMessages }) {
         <div className={isUser ? styles.bubbleUser : styles.bubbleAssistant}>
           {msg.content}
         </div>
+        {!isUser && <PolicySources sources={msg.metadata?.policy_sources} />}
         {!isUser &&
           (actions.length > 0 || (msg.buttons && msg.buttons.length > 0)) && (
             <div className={styles.actionRow}>
