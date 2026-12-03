@@ -1,11 +1,10 @@
 package org.myweb.uniplace.domain.ai.application.usecase;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
-
 import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
@@ -13,9 +12,8 @@ import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
-import org.myweb.uniplace.domain.property.api.dto.response.RoomSummaryResponse;
-import org.myweb.uniplace.domain.property.application.RoomService;
-import org.myweb.uniplace.domain.property.domain.enums.RoomStatus;
+import org.myweb.uniplace.domain.property.domain.entity.Room;
+import org.myweb.uniplace.domain.property.repository.RoomRepository;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,48 +21,64 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class ContractRenewalRecommendUseCase extends AbstractForwardUseCase {
 
-    private final RoomService roomService;
-    private final ContractRepository contractRepository;
+    private static final BigDecimal RENT_WINDOW = BigDecimal.valueOf(200_000);
+    private static final BigDecimal MAX_RENT = BigDecimal.valueOf(999_999_999_999L);
+    private static final int MAX_RECOMMENDATIONS = 3;
 
-    public ContractRenewalRecommendUseCase(
-        AiGateway aiGateway,
-        RoomService roomService,
-        ContractRepository contractRepository
-    ) {
+    private final RoomRepository rooms;
+    private final ContractRepository contracts;
+    private final Clock bookingClock;
+
+    public ContractRenewalRecommendUseCase(AiGateway aiGateway, RoomRepository rooms,
+                                           ContractRepository contracts, Clock bookingClock) {
         super(aiGateway);
-        this.roomService = roomService;
-        this.contractRepository = contractRepository;
+        this.rooms = rooms;
+        this.contracts = contracts;
+        this.bookingClock = bookingClock;
     }
 
     @Override
     @Transactional(readOnly = true)
     public AiGatewayResponse execute(AiGatewayRequest request) {
-        Map<String, Object> slots = new HashMap<>();
-        if (request.getSlots() != null) {
-            slots.putAll(request.getSlots());
+        var slots = request.getSlots() == null ? Map.<String, Object>of() : request.getSlots();
+        LocalDate today = LocalDate.now(bookingClock);
+        Integer requestedRoom = integerSlot(slots, "roomId", "room_id");
+        Contract active = resolveActiveContract(request.getUserId(), requestedRoom, today);
+        Room occupied = active == null ? null : active.getRoom();
+
+        Integer buildingId = integerSlot(slots, "buildingId", "building_id");
+        if (buildingId == null && occupied != null) {
+            buildingId = occupied.getBuilding().getBuildingId();
+        }
+        Integer currentRoom = occupied == null ? requestedRoom : occupied.getRoomId();
+        BigDecimal rent = rentSlot(slots);
+        if (rent == null && active != null) {
+            rent = active.getRentPrice();
+        }
+        Object contractEnd = slotValue(slots, "contractEnd", "contract_end");
+        if (contractEnd == null && active != null && active.getContractEnd() != null) {
+            contractEnd = active.getContractEnd().toString();
         }
 
-        String userId = request.getUserId();
-        if (userId == null || userId.isBlank()) {
-            userId = stringSlot(slots, "userId", "user_id");
-        }
+        BigDecimal minRent = rent == null ? null : rent.subtract(RENT_WINDOW).max(BigDecimal.ZERO);
+        BigDecimal maxRent = rent == null ? null : rent.add(RENT_WINDOW);
+        var candidates = rooms.findRenewalCandidates(buildingId, currentRoom, rent, minRent, maxRent,
+            PageRequest.of(0, MAX_RECOMMENDATIONS));
 
-        Contract activeContract = resolveActiveContract(userId);
-        fillMissingContractSlots(slots, activeContract);
-
-        Integer buildingId = intSlot(slots, "buildingId", "building_id");
-        Integer rentPrice = intSlot(slots, "rentPrice", "rent_price");
-        slots.put("items", fetchRenewalItems(buildingId, rentPrice));
-
-        AiGatewayRequest enrichedRequest = AiGatewayRequest.builder()
+        Map<String, Object> criteria = new HashMap<>();
+        criteria.put("buildingId", buildingId);
+        criteria.put("roomId", currentRoom);
+        criteria.put("rentPrice", rent);
+        criteria.put("contractEnd", contractEnd);
+        criteria.put("asOfDate", today.toString());
+        criteria.put("items", candidates.stream().map(this::toItem).toList());
+        return super.execute(AiGatewayRequest.builder()
             .intent(request.getIntent())
             .userId(request.getUserId())
             .userSegment(request.getUserSegment())
             .prompt(request.getPrompt())
-            .slots(slots)
-            .build();
-
-        return super.execute(enrichedRequest);
+            .slots(criteria)
+            .build());
     }
 
     @Override
@@ -72,109 +86,64 @@ public class ContractRenewalRecommendUseCase extends AbstractForwardUseCase {
         return AiIntent.CONTRACT_RENEWAL_RECOMMEND;
     }
 
-    private Contract resolveActiveContract(String userId) {
+    private Contract resolveActiveContract(String userId, Integer requestedRoom, LocalDate today) {
         if (userId == null || userId.isBlank()) {
             return null;
         }
-        List<Contract> activeContracts = contractRepository.findActiveContractsWithRoomAndBuilding(
-            userId,
-            ContractStatus.active,
-            LocalDate.now()
+        var active = contracts.findActiveContractsWithRoomAndBuilding(userId, ContractStatus.active, today);
+        if (requestedRoom != null) {
+            for (Contract contract : active) {
+                if (requestedRoom.equals(contract.getRoom().getRoomId())) {
+                    return contract;
+                }
+            }
+        }
+        return active.isEmpty() ? null : active.getFirst();
+    }
+
+    private Map<String, Object> toItem(Room room) {
+        return Map.of(
+            "room_id", room.getRoomId(),
+            "name", room.getBuilding().getBuildingNm() + " #" + room.getRoomNo(),
+            "building_id", room.getBuilding().getBuildingId(),
+            "rent_price", room.getRentPrice(),
+            "popularity", 0
         );
-        return activeContracts.isEmpty() ? null : activeContracts.get(0);
     }
 
-    private void fillMissingContractSlots(Map<String, Object> slots, Contract activeContract) {
-        if (activeContract == null) {
-            return;
-        }
-
-        if (slotValue(slots, "contractEnd", "contract_end") == null && activeContract.getContractEnd() != null) {
-            slots.put("contractEnd", activeContract.getContractEnd().toString());
-        }
-        if (slotValue(slots, "buildingId", "building_id") == null
-            && activeContract.getRoom() != null
-            && activeContract.getRoom().getBuilding() != null
-            && activeContract.getRoom().getBuilding().getBuildingId() != null) {
-            slots.put("buildingId", activeContract.getRoom().getBuilding().getBuildingId());
-        }
-        if (slotValue(slots, "rentPrice", "rent_price") == null && activeContract.getRentPrice() != null) {
-            slots.put("rentPrice", activeContract.getRentPrice().intValue());
-        }
-        if (slotValue(slots, "roomId", "room_id") == null && activeContract.getRoom() != null) {
-            slots.put("roomId", activeContract.getRoom().getRoomId());
-        }
-    }
-
-    private List<Map<String, Object>> fetchRenewalItems(Integer buildingId, Integer rentPrice) {
-        Integer range = 200000;
-        BigDecimal minRent = rentPrice == null ? null : BigDecimal.valueOf(Math.max(0, rentPrice - range));
-        BigDecimal maxRent = rentPrice == null ? null : BigDecimal.valueOf(rentPrice + range);
-
-        org.myweb.uniplace.domain.property.api.dto.request.RoomSearchRequest roomSearchRequest =
-            org.myweb.uniplace.domain.property.api.dto.request.RoomSearchRequest.builder()
-                .buildingId(buildingId)
-                .minRentPrice(minRent)
-                .maxRentPrice(maxRent)
-                .roomSt(RoomStatus.available)
-                .build();
-
-        return roomService.searchPage(roomSearchRequest, PageRequest.of(0, 30))
-            .getContent()
-            .stream()
-            .map(this::toItem)
-            .toList();
-    }
-
-    private Map<String, Object> toItem(RoomSummaryResponse room) {
-        Map<String, Object> item = new HashMap<>();
-        item.put("room_id", room.getRoomId());
-        item.put("name", buildRoomName(room));
-        item.put("building_id", room.getBuildingId());
-        item.put("rent_price", room.getRentPrice() != null ? room.getRentPrice().intValue() : null);
-        item.put("popularity", 0);
-        return item;
-    }
-
-    private String buildRoomName(RoomSummaryResponse room) {
-        String buildingName = room.getBuildingNm() == null ? "Unknown Building" : room.getBuildingNm();
-        Integer roomNo = room.getRoomNo();
-        if (roomNo == null) {
-            return buildingName;
-        }
-        return buildingName + " #" + roomNo;
-    }
-
-    private Integer intSlot(Map<String, Object> slots, String... keys) {
-        Object value = slotValue(slots, keys);
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
+    private Integer integerSlot(Map<String, Object> slots, String camel, String snake) {
+        Object value = slotValue(slots, camel, snake);
         try {
-            return Integer.parseInt(String.valueOf(value));
+            return value == null ? null : Integer.valueOf(value.toString());
         } catch (NumberFormatException e) {
             return null;
         }
     }
 
-    private String stringSlot(Map<String, Object> slots, String... keys) {
-        Object value = slotValue(slots, keys);
+    private BigDecimal rentSlot(Map<String, Object> slots) {
+        Object value = slotValue(slots, "rentPrice", "rent_price");
         if (value == null) {
             return null;
         }
-        String text = String.valueOf(value).trim();
-        return text.isEmpty() ? null : text;
+        try {
+            var amount = new BigDecimal(value.toString()).stripTrailingZeros();
+            return amount.signum() >= 0 && amount.scale() <= 0 && amount.compareTo(MAX_RENT) <= 0
+                ? amount.setScale(0) : null;
+        } catch (NumberFormatException | ArithmeticException e) {
+            return null;
+        }
     }
 
-    private Object slotValue(Map<String, Object> slots, String... keys) {
-        for (String key : keys) {
-            if (slots.containsKey(key)) {
-                return slots.get(key);
-            }
+    private Object slotValue(Map<String, Object> slots, String camel, String snake) {
+        Object value = firstValue(slots, camel, snake);
+        if (value == null && slots.get("slots") instanceof Map<?, ?> nested) {
+            value = firstValue(nested, camel, snake);
         }
-        return null;
+        return value;
+    }
+
+    private Object firstValue(Map<?, ?> slots, String camel, String snake) {
+        Object value = slots.get(camel);
+        return value != null ? value : slots.get(snake);
     }
 }

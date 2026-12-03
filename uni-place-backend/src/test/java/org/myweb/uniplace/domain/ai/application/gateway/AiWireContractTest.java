@@ -15,16 +15,19 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.myweb.uniplace.domain.ai.api.dto.response.AiChatResponse;
+import org.myweb.uniplace.domain.ai.api.dto.response.ContractRecommendResponse;
 import org.myweb.uniplace.domain.ai.api.dto.response.PaymentSummaryResponse;
 import org.myweb.uniplace.domain.ai.api.dto.response.RoomSearchResponse;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.application.usecase.CommonSpaceRecommendUseCase;
+import org.myweb.uniplace.domain.ai.application.usecase.ContractRenewalRecommendUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.MyTourUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.PaymentSummaryUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.RoomAvailabilityUseCase;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
+import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
 import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentResponse;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
@@ -36,6 +39,7 @@ import org.myweb.uniplace.domain.property.application.RoomService;
 import org.myweb.uniplace.domain.property.domain.entity.Building;
 import org.myweb.uniplace.domain.property.domain.entity.CommonSpace;
 import org.myweb.uniplace.domain.property.domain.entity.Room;
+import org.myweb.uniplace.domain.property.repository.RoomRepository;
 import org.myweb.uniplace.domain.property.repository.SpaceRepository;
 import org.myweb.uniplace.domain.reservation.application.SpaceSlotAvailability;
 import org.myweb.uniplace.domain.reservation.domain.entity.TourReservationEntity;
@@ -282,6 +286,31 @@ class AiWireContractTest {
         assertThat(costs.path("rent").intValue()).isZero();
         assertThat(costs.path("managementFee").intValue()).isZero();
         assertThat(costs.path("refundableDeposit").isNull()).isTrue();
+    }
+
+    @Test
+    void renewalUsesSeoulDateAndKeepsRentAboveTheIntegerRange() {
+        var clock = Clock.fixed(Instant.parse("2030-02-02T15:00:00Z"), SEOUL);
+        var endingToday = LocalDate.of(2030, 2, 3);
+        var rent = new BigDecimal("2147483648");
+        var building = Building.builder().buildingId(3).buildingNm("갱신 합성 건물").build();
+        var occupied = Room.builder().roomId(61).building(building).build();
+        var nearby = Room.builder().roomId(62).roomNo(202).building(building).rentPrice(rent.add(BigDecimal.ONE)).build();
+        var contract = Contract.builder().room(occupied).contractEnd(endingToday).rentPrice(rent).build();
+        var contracts = mock(ContractRepository.class);
+        var rooms = mock(RoomRepository.class);
+        when(contracts.findActiveContractsWithRoomAndBuilding(USER, ContractStatus.active, endingToday))
+            .thenReturn(List.of(contract));
+        when(rooms.findRenewalCandidates(3, 61, rent, rent.subtract(new BigDecimal("200000")),
+            rent.add(new BigDecimal("200000")), PageRequest.of(0, 3))).thenReturn(List.of(nearby));
+
+        var response = ContractRecommendResponse.from(new ContractRenewalRecommendUseCase(gateway, rooms, contracts, clock)
+            .execute(request(CONTRACT_RENEWAL_RECOMMEND, Map.of("userId", "synthetic-other"))));
+        assertThat(response.getMessage()).contains("오늘입니다. (D-0)", "월세 2,147,483,649원", "대비 +1원");
+        var choice = json.valueToTree(response.getRecommendations()).get(0);
+        assertThat(choice.path("room_id").intValue()).isEqualTo(62);
+        assertThat(choice.path("rent_price").longValue()).isEqualTo(2147483649L);
+        assertThat(choice.path("rent_difference").intValue()).isOne();
     }
 
     @Test
