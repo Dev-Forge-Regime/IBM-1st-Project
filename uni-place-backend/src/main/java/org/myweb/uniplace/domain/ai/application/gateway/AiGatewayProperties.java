@@ -1,12 +1,15 @@
 package org.myweb.uniplace.domain.ai.application.gateway;
 
+import jakarta.validation.constraints.Min;
 import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.validation.annotation.Validated;
 
 @Getter
 @Setter
 @ConfigurationProperties(prefix = "ai.fastapi")
+@Validated
 public class AiGatewayProperties {
 
     private String baseUrl = "";
@@ -45,4 +48,8 @@ public class AiGatewayProperties {
     private String contractVersion = "2026-03-08.3";
     private int connectTimeoutMillis = 5000;
     private int readTimeoutSeconds = 90;
+    @Min(1)
+    private int recommendationConnectTimeoutMillis = 1000;
+    @Min(1)
+    private int recommendationReadTimeoutMillis = 3000;
 }

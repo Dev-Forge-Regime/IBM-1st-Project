@@ -685,7 +685,8 @@ test('keeps the date and manual selection through an AI outage @ai-offline', asy
     page.waitForResponse(r => r.url().endsWith('/ai/common-space/recommend')),
     page.getByRole('button', { name: 'AI 시간 추천' }).click(),
   ]);
-  expect(failure.status()).toBe(500);
+  expect(failure.status()).toBe(503);
+  expect((await failure.json()).errorCode).toBe('AI_RECOMMEND_503');
   const fallback = page.getByText('AI 추천을 불러오지 못했습니다. 시간표에서 직접 선택해 예약할 수 있습니다.');
   await expect(fallback).toBeVisible();
   await expect(page.getByLabel('날짜', { exact: true })).toHaveValue(date);

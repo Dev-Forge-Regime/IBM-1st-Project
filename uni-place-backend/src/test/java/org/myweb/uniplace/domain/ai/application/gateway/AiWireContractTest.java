@@ -69,8 +69,9 @@ class AiWireContractTest {
 
     AiWireContractTest() {
         properties.setBaseUrl(System.getenv("UNIPLACE_AI_CONTRACT_URL"));
-        client = new AiClientConfig().aiRestClient(properties);
-        gateway = new AiGatewayImpl(client, properties, users,
+        var clients = new AiClientConfig();
+        client = clients.aiRestClient(properties);
+        gateway = new AiGatewayImpl(client, clients.aiRecommendationRestClient(client, properties), properties, users,
             System.getenv().getOrDefault("UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN", ""));
     }
 

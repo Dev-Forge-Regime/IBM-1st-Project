@@ -21,6 +21,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
 @Component
@@ -32,15 +33,19 @@ public class AiGatewayImpl implements AiGateway {
     );
 
     private final RestClient restClient;
+    private final RestClient recommendationClient;
     private final AiGatewayProperties properties;
     private final UserRepository users;
     private final String internalToken;
 
     public AiGatewayImpl(
-        @Qualifier("aiRestClient") RestClient restClient, AiGatewayProperties properties,
+        @Qualifier("aiRestClient") RestClient restClient,
+        @Qualifier("aiRecommendationRestClient") RestClient recommendationClient,
+        AiGatewayProperties properties,
         UserRepository users, @Value("${ai.internal.token:}") String internalToken
     ) {
         this.restClient = restClient;
+        this.recommendationClient = recommendationClient;
         this.properties = properties;
         this.users = users;
         this.internalToken = internalToken.strip();
@@ -48,13 +53,17 @@ public class AiGatewayImpl implements AiGateway {
 
     @Override
     public AiGatewayResponse execute(AiGatewayRequest request) {
+        AiIntent intent = request == null ? null : request.getIntent();
+        boolean reservationRecommendation = intent == AiIntent.COMMON_SPACE_RECOMMEND;
         if (!StringUtils.hasText(properties.getBaseUrl())) {
+            if (reservationRecommendation) throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
             throw new AiServiceException("AI_FASTAPI_BASE_URL is not configured");
         }
 
         String path = resolvePath(request);
         try {
-            AiGatewayResponse response = restClient.post()
+            RestClient client = reservationRecommendation ? recommendationClient : restClient;
+            AiGatewayResponse response = client.post()
                 .uri(path)
                 .contentType(MediaType.APPLICATION_JSON)
                 .header("X-AI-Contract-Version", properties.getContractVersion())
@@ -62,8 +71,12 @@ public class AiGatewayImpl implements AiGateway {
                 .body(request)
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    if (request.getIntent() == AiIntent.PAYMENT_ORDER_FORM_CREATE) {
-                        int status = res.getStatusCode().value();
+                    HttpStatusCode responseStatus = res.getStatusCode();
+                    int status = responseStatus.value();
+                    if (reservationRecommendation && (responseStatus.is5xxServerError() || status == 408 || status == 429)) {
+                        throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
+                    }
+                    if (intent == AiIntent.PAYMENT_ORDER_FORM_CREATE) {
                         if (status == 409) throw new BusinessException(ErrorCode.AI_ORDER_REQUEST_CONFLICT);
                         if (status == 410) throw new BusinessException(ErrorCode.AI_DOCUMENT_EXPIRED);
                     }
@@ -72,13 +85,16 @@ public class AiGatewayImpl implements AiGateway {
                         body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
                     } catch (IOException ignored) {}
                     throw new AiServiceException(
-                        "AI gateway call failed [status=" + res.getStatusCode().value()
+                        "AI gateway call failed [status=" + status
                         + ", path=" + path + ", body=" + body + "]");
                 })
                 .body(AiGatewayResponse.class);
 
             if (response == null) throw new AiServiceException("AI gateway call failed [empty response body]");
             return response;
+        } catch (ResourceAccessException e) {
+            if (reservationRecommendation) throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
+            throw new AiServiceException("AI gateway call failed", e);
         } catch (AiServiceException | BusinessException e) {
             throw e;
         } catch (Exception e) {
