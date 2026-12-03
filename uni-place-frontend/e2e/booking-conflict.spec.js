@@ -629,6 +629,61 @@ test('searches the entire building by space name without submitting an existing 
   expect(result.srStartAt.slice(0, 16)).toBe(bookingDate + 'T08:00');
 });
 
+test.describe('narrow mobile booking', () => {
+  test.use({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true, timezoneId: 'UTC' });
+
+  test('advances the default date at Seoul midnight and submits with the keyboard', async ({ page }) => {
+    await login(page, 'booking-chat-other');
+    const beforeMidnight = shiftDate(new Date().toISOString().slice(0, 10), 16);
+    const date = page.getByLabel('날짜', { exact: true });
+    await page.clock.setFixedTime(new Date(`${beforeMidnight}T14:59:59Z`));
+    await page.goto(origin + '/reservations/space/create');
+    await expect(date).toHaveValue(beforeMidnight);
+
+    await page.clock.setFixedTime(new Date(`${beforeMidnight}T15:00:00Z`));
+    await page.reload();
+    const bookingDate = shiftDate(beforeMidnight, 1);
+    await expect(date).toHaveValue(bookingDate);
+    await expect(date).toHaveAttribute('min', bookingDate);
+
+    const building = page.getByRole('group', { name: '건물 선택' }).getByRole('button');
+    await building.focus();
+    await expect(building).toBeFocused();
+    await expect(building).toHaveCSS('outline-style', 'solid');
+    const [availability] = await Promise.all([
+      page.waitForResponse(response => response.url().includes('/space-reservations/spaces?')),
+      page.keyboard.press('Enter'),
+    ]);
+    expect(new URL(availability.url()).searchParams.get('date')).toBe(bookingDate);
+    expect(availability.status()).toBe(200);
+    await expect(building).toHaveAttribute('aria-pressed', 'true');
+
+    const select = page.getByLabel('공용공간 선택');
+    await expect(select).toBeEnabled();
+    const spaceId = Number(await select.inputValue());
+    expect(spaceId).toBeGreaterThan(0);
+    const times = page.getByRole('group', { name: '예약 가능 시간' });
+    const slot = times.getByRole('button', { name: '08:00~10:00', exact: true });
+    await select.focus();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'AI 시간 추천' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(slot).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(slot).toHaveAttribute('aria-pressed', 'true');
+    expect(await page.locator('form').evaluate(form => form.scrollWidth <= form.clientWidth)).toBe(true);
+
+    const button = confirm(page);
+    await button.focus();
+    const [booked] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/space-reservations') && response.request().method() === 'POST'),
+      page.keyboard.press('Enter'),
+    ]);
+    expect(booked.status()).toBe(200);
+    expect((await booked.json()).data).toMatchObject({ spaceId, srStartAt: `${bookingDate}T08:00:00` });
+  });
+});
+
 test('masks landlord identifiers in property responses and in the contract form', async ({ page, request }) => {
   const token = await login(page, 'booking-a');
   const contracts = await page.request.get(origin + '/api/contracts/me', {
