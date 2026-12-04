@@ -299,7 +299,7 @@ test('shows capacity and prevents oversized bookings and AI recommendations', as
   expect((await booked.json()).data.srNoPeople).toBe(capacity);
 });
 
-test('retries the exact booking after losing the original success response', async ({ page }) => {
+test('recovers the exact booking after losing the success response and reloading', async ({ page }) => {
   const { date, token } = await openBookingForm(page);
   const path = origin + '/api/space-reservations';
   let first;
@@ -316,11 +316,33 @@ test('retries the exact booking after losing the original success response', asy
   expect(first.status).toBe(200);
   expect(first.request.idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
   expect(first.request.srStartAt).toContain(date + 'T18:00');
-  const retry = await submit(page);
-  expect(retry.request().postDataJSON()).toEqual(first.request);
+  const lookupPath = path + '/requests/' + first.request.idempotencyKey;
+  expect((await page.request.get(lookupPath)).status()).toBe(401);
+  const anotherTenant = await page.request.post(origin + '/api/auth/login', {
+    data: { userEmail: 'booking-a@example.invalid', userPwd: 'BookingTest2026!' },
+  });
+  expect(anotherTenant.status()).toBe(200);
+  const otherToken = (await anotherTenant.json()).data.accessToken;
+  const denied = await page.request.get(lookupPath, { headers: { Authorization: 'Bearer ' + otherToken } });
+  expect(denied.status()).toBe(404);
+  expect(denied.headers()['cache-control']).toContain('no-store');
+  expect((await denied.json()).errorCode).toBe('SPACE_RSV_404');
+
+  await page.reload();
+  const [recovered] = await Promise.all([
+    page.waitForResponse(response => response.url() === lookupPath && response.request().method() === 'GET'),
+    page.getByRole('button', { name: '예약 결과 확인' }).click(),
+  ]);
+  expect(recovered.status()).toBe(200);
+  expect(recovered.headers()['cache-control']).toContain('no-store');
+  expect((await recovered.json()).data.reservationId).toBe(first.body.data.reservationId);
+  await expect(page).toHaveURL(/\/me\?tab=space&sub=list$/);
+
+  const retry = await page.request.post(path, {
+    headers: { Authorization: 'Bearer ' + token }, data: first.request,
+  });
   expect(retry.status()).toBe(200);
   expect((await retry.json()).data.reservationId).toBe(first.body.data.reservationId);
-  await expect(page).toHaveURL(/\/me\?tab=space&sub=list$/);
 
   const changed = await page.request.post(path, {
     headers: { Authorization: 'Bearer ' + token },

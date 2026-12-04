@@ -371,7 +371,8 @@
   .spaceSearch .input {
     flex-basis: 100%;
   }
-  .section button {
+  .section button,
+  .summaryBox button {
     min-height: 44px;
   }
   .btnRow {

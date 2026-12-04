@@ -1,5 +1,5 @@
 // features/reservation/pages/SpaceReservationCreate.jsx
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { reservationApi } from '../api/reservationApi';
@@ -13,7 +13,7 @@ import TimeSlotButtons from '../components/TimeSlotButtons';
 import styles from './SpaceReservationCreate.module.css';
 import { toKoreanMessage } from '../../../app/http/errorMapper';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
-import { newRequestId } from '../../../shared/utils/requestId';
+import useSpaceReservationSubmission from '../hooks/useSpaceReservationSubmission';
 
 const SPACES_PER_PAGE = 50;
 
@@ -26,7 +26,13 @@ function slotMinute(value) {
  * inlineMode=false → 기존 독립 페이지로 렌더 (직접 URL 접근 시)
  * onSuccess        → inlineMode에서 예약 완료 후 콜백 (예: 조회탭으로 전환)
  */
-export default function SpaceReservationCreate({
+export default function SpaceReservationCreate(props) {
+  const auth = useAuth();
+  return <SpaceReservationForm key={auth.user?.userId ?? ''} {...props} auth={auth} />;
+}
+
+function SpaceReservationForm({
+  auth: { user, loading: authLoading },
   inlineMode = false,
   onSuccess,
   initDate,
@@ -38,7 +44,6 @@ export default function SpaceReservationCreate({
 }) {
   const nav = useNavigate();
   const [searchParams] = useSearchParams();
-  const { user, loading: authLoading } = useAuth();
 
   // URL 파라미터 (독립 페이지용) 또는 props (인라인용)
   const initSpaceId =
@@ -86,7 +91,6 @@ export default function SpaceReservationCreate({
   const [availabilityVersion, setAvailabilityVersion] = useState(0);
   const [spacesLoading, setSpacesLoading] = useState(false);
   const [spacesError, setSpacesError] = useState('');
-  const [submitError, setSubmitError] = useState('');
   const spaces = useMemo(() => spacesPage?.content ?? [], [spacesPage]);
 
   const [spaceId, setSpaceId] = useState(
@@ -103,7 +107,7 @@ export default function SpaceReservationCreate({
   // AI 추천 시간 자동 선택 (availableSlots 로드 후)
   const aiSlotAppliedRef = React.useRef(false);
 
-  const loadBuildings = async () => {
+  const loadBuildings = useCallback(async () => {
     setBLoading(true);
     setBError('');
     try {
@@ -129,11 +133,12 @@ export default function SpaceReservationCreate({
     } finally {
       setBLoading(false);
     }
-  };
-
-  useEffect(() => {
-    loadBuildings();
   }, []);
+
+  const signedIn = Boolean(user);
+  useEffect(() => {
+    if (signedIn) loadBuildings();
+  }, [loadBuildings, signedIn]);
 
   const buildingId = selectedBuilding?.buildingId;
   useEffect(() => {
@@ -268,61 +273,30 @@ export default function SpaceReservationCreate({
   };
 
 
-  const canSubmit = !spacesLoading && Boolean(
-    selectedBuilding && currentSpace && validPeople && availableSlots.includes(selectedSlot)
-  );
-
-  const [submitLoading, setSubmitLoading] = useState(false);
-  const submitRef = useRef(false);
-  const pendingCreate = useRef(null);
-
-  const doCreateReservation = async () => {
-    if (submitRef.current) return;
-    submitRef.current = true;
-    setSubmitLoading(true);
-    setSubmitError('');
-    try {
-      const body = {
-        buildingId: Number(selectedBuilding.buildingId),
-        spaceId: Number(spaceId),
-        srStartAt: selectedSlot.startAt,
-        srEndAt: selectedSlot.endAt,
-        srNoPeople: people,
-      };
-      const payload = JSON.stringify(body);
-      if (pendingCreate.current?.payload !== payload) {
-        pendingCreate.current = { payload, key: newRequestId() };
+  const submission = useSpaceReservationSubmission(user?.userId, () => {
+    if (inlineMode && onSuccess) onSuccess();
+    else nav('/me?tab=space&sub=list');
+  }, () => {
+    setSelectedSlot(null);
+    setAvailabilityVersion(version => version + 1);
+  });
+  const { pending, loading: submitLoading, error: submitError } = submission;
+  const booking = !spacesLoading && selectedBuilding && currentSpace && validPeople && availableSlots.includes(selectedSlot)
+    ? {
+        buildingId: Number(buildingId), spaceId: Number(spaceId), srStartAt: selectedSlot.startAt,
+        srEndAt: selectedSlot.endAt, srNoPeople: people,
       }
-      await reservationApi.createSpaceReservation({ ...body, idempotencyKey: pendingCreate.current.key });
-      pendingCreate.current = null;
-      if (inlineMode && onSuccess) {
-        onSuccess();
-      } else {
-        nav('/me?tab=space&sub=list');
-      }
-    } catch (e) {
-      setSubmitError(!e?.status || e.status >= 500
-        ? '예약 결과를 확인하지 못했습니다. 같은 내용으로 다시 신청할 수 있습니다.'
-        : toKoreanMessage(e));
-      if (['SPACE_RSV_409', 'SPACE_RSV_409_STARTED'].includes(e?.errorCode)) {
-        setSelectedSlot(null);
-        setAvailabilityVersion(version => version + 1);
-      }
-    } finally {
-      submitRef.current = false;
-      setSubmitLoading(false);
-    }
-  };
+    : null;
+  const canSubmit = booking && (!pending || JSON.stringify(booking) === JSON.stringify(pending.body));
 
   const onSubmit = async (e) => {
     e.preventDefault();
-    if (!canSubmit || submitRef.current) return;
-    await doCreateReservation();
+    if (canSubmit) await submission.submit(booking, currentSpace.spaceNm);
   };
 
   const changeSpacePage = (page) => {
     setSelectedSlot(null);
-    setSubmitError('');
+    submission.clearError();
     setSpaceListPage(page);
   };
 
@@ -358,6 +332,29 @@ export default function SpaceReservationCreate({
       className={inlineMode ? styles.formInline : styles.form}
       onSubmit={onSubmit}
     >
+      {pending && (
+        <section className={styles.summaryBox} aria-label="이전 예약 신청" aria-busy={submitLoading}>
+          <p className={styles.summaryTitle}>이전 예약 신청</p>
+          <p className={styles.selectedHint}>
+            {pending.spaceName || '공용공간'} · {slotMinute(pending.body.srStartAt).replace('T', ' ')}~
+            {slotMinute(pending.body.srEndAt).slice(11)} · {pending.body.srNoPeople}명
+          </p>
+          <div className={styles.spaceSearch}>
+            <button type="button" className={styles.refreshBtn} disabled={submitLoading} onClick={submission.check}>
+              예약 결과 확인
+            </button>
+            {submission.canRetry && (
+              <button type="button" className={styles.refreshBtn} disabled={submitLoading} onClick={() => submission.submit()}>
+                같은 요청으로 다시 신청
+              </button>
+            )}
+            <button type="button" className={styles.refreshBtn} disabled={submitLoading} onClick={submission.dismiss}>
+              이전 신청 숨기기
+            </button>
+          </div>
+          {submitError && <div role="alert" className={styles.submitError}>{submitError}</div>}
+        </section>
+      )}
       <section className={styles.section}>
         <div className={styles.sectionHead}>
           <h2 id={buildingHeadingId} className={styles.sectionTitle}>건물 선택</h2>
@@ -571,7 +568,7 @@ export default function SpaceReservationCreate({
         </div>
       )}
 
-      {submitError && (
+      {!pending && submitError && (
         <div role="alert" className={styles.submitError}>{submitError}</div>
       )}
       <div className={styles.btnRow}>

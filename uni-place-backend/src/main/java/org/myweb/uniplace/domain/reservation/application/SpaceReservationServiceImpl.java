@@ -4,6 +4,7 @@ package org.myweb.uniplace.domain.reservation.application;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.regex.Pattern;
 
 import org.myweb.uniplace.domain.property.api.dto.request.SpaceSearchRequest;
 import org.myweb.uniplace.domain.property.api.dto.response.SpaceResponse;
@@ -48,6 +49,8 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 @Transactional
 public class SpaceReservationServiceImpl implements SpaceReservationService {
+
+    private static final Pattern REQUEST_KEY = Pattern.compile("[0-9a-f]{32}");
 
     private final SpaceReservationRepository spaceReservationRepository;
     private final BuildingRepository buildingRepository;
@@ -265,6 +268,18 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
             throw new BusinessException(ErrorCode.SPACE_RESERVATION_REQUEST_KEY_CONFLICT);
         }
         return SpaceReservationResponse.fromEntity(original);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SpaceReservationResponse findByRequestKey(AuthUser me, String key) {
+        User owner = requireActiveAccount(me);
+        if (key == null || !REQUEST_KEY.matcher(key).matches()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
+        return spaceReservationRepository.findReservationByRequestKey(owner.getUserId(), key)
+                .map(SpaceReservationResponse::fromEntity)
+                .orElseThrow(() -> new BusinessException(ErrorCode.SPACE_RESERVATION_NOT_FOUND));
     }
 
     /* =========================

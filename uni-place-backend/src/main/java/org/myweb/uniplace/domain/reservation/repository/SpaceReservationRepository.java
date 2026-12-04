@@ -40,6 +40,13 @@ public interface SpaceReservationRepository extends JpaRepository<SpaceReservati
             """, nativeQuery = true)
     Integer findClaimedReservationId(@Param("userId") String userId, @Param("key") String key);
 
+    @Query(value = """
+            SELECT r.* FROM space_reservation_requests req
+            JOIN space_reservations r ON r.reservation_id = req.reservation_id AND r.user_id = req.user_id
+            WHERE req.user_id = :userId AND req.idempotency_key = :key
+            """, nativeQuery = true)
+    Optional<SpaceReservationEntity> findReservationByRequestKey(@Param("userId") String userId, @Param("key") String key);
+
     @Modifying
     @Query(value = """
             UPDATE space_reservation_requests SET reservation_id = :reservationId

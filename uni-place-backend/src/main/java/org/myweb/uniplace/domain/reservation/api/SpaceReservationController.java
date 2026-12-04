@@ -1,6 +1,7 @@
 // 경로: org/myweb/uniplace/domain/reservation/api/SpaceReservationController.java
 package org.myweb.uniplace.domain.reservation.api;
 
+import jakarta.servlet.http.HttpServletResponse;
 import java.time.LocalDate;
 
 import org.myweb.uniplace.domain.reservation.api.dto.request.CreateSpaceReservationRequest;
@@ -14,6 +15,8 @@ import org.myweb.uniplace.global.security.AuthUser;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
@@ -70,6 +73,16 @@ public class SpaceReservationController {
             @Validated @RequestBody CreateSpaceReservationRequest request
     ) {
         return ApiResponse.ok(spaceReservationService.create(me, request));
+    }
+
+    @GetMapping("/requests/{key}")
+    public ApiResponse<SpaceReservationResponse> reservationByRequestKey(
+            @AuthenticationPrincipal AuthUser me,
+            @PathVariable("key") String key,
+            HttpServletResponse response
+    ) {
+        response.setHeader(HttpHeaders.CACHE_CONTROL, CacheControl.noStore().getHeaderValue());
+        return ApiResponse.ok(spaceReservationService.findByRequestKey(me, key));
     }
 
     // ✅ 내 예약 조회

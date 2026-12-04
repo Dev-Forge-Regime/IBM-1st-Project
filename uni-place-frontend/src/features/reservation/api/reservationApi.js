@@ -7,7 +7,7 @@ function getAccessToken() {
 
 async function request(
   path,
-  { method = 'GET', body, headers = {}, auth = false } = {}
+  { method = 'GET', body, headers = {}, auth = false, signal } = {}
 ) {
   const res = await fetchWithAuthRetry(
     path,
@@ -22,6 +22,7 @@ async function request(
       },
       credentials: 'same-origin',
       body: body ? JSON.stringify(body) : undefined,
+      signal,
     },
     { auth }
   );
@@ -89,8 +90,16 @@ export const reservationApi = {
     return response.data?.data;
   },
 
-  async createSpaceReservation(body) {
-    const booking = await request('/space-reservations', { method: 'POST', body, auth: true });
+  async createSpaceReservation(body, signal) {
+    const booking = await request('/space-reservations', { method: 'POST', body, auth: true, signal });
+    if (!Number.isInteger(booking?.reservationId)) {
+      throw new Error('예약 응답을 확인할 수 없습니다.');
+    }
+    return booking;
+  },
+
+  async spaceReservationByRequestKey(key, signal) {
+    const booking = await request(`/space-reservations/requests/${encodeURIComponent(key)}`, { auth: true, signal });
     if (!Number.isInteger(booking?.reservationId)) {
       throw new Error('예약 응답을 확인할 수 없습니다.');
     }
