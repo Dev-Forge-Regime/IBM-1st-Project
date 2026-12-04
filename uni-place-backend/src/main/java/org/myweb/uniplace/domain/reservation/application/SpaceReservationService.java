@@ -23,6 +23,8 @@ public interface SpaceReservationService {
 
     SpaceReservationResponse create(AuthUser me, CreateSpaceReservationRequest request);
 
+    SpaceReservationResponse findByRequestKey(AuthUser me, String key);
+
     SpaceReservationResponse cancel(AuthUser me, Integer reservationId);
 
     Page<SpaceReservationResponse> myReservations(AuthUser me, Pageable pageable);

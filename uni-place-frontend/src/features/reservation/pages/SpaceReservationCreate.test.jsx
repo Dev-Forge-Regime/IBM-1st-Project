@@ -1,23 +1,29 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import SpaceReservationCreate from './SpaceReservationCreate';
 import { contractApi } from '../../contract/api/contractApi';
 import { reservationApi } from '../api/reservationApi';
 
-vi.mock('../../user/hooks/useAuth', () => ({ useAuth: () => ({ user: {}, loading: false }) }));
+const { auth } = vi.hoisted(() => ({ auth: { user: { userId: 'tenant-test' }, loading: false } }));
+vi.mock('../../user/hooks/useAuth', () => ({ useAuth: () => auth }));
 vi.mock('../../contract/api/contractApi', () => ({
   contractApi: { myContracts: vi.fn() },
 }));
 vi.mock('../../../app/layouts/components/Header', () => ({ default: () => null }));
 vi.mock('../../../app/layouts/components/Footer', () => ({ default: () => null }));
 vi.mock('../api/reservationApi', () => ({
-  reservationApi: { reservableSpaces: vi.fn(), createSpaceReservation: vi.fn() },
+  reservationApi: { reservableSpaces: vi.fn(), createSpaceReservation: vi.fn(), spaceReservationByRequestKey: vi.fn() },
 }));
 
+beforeEach(() => {
+  vi.resetAllMocks();
+  auth.user = { userId: 'tenant-test' };
+  sessionStorage.clear();
+});
+
 it.each(['SPACE_RSV_409', 'SPACE_RSV_409_STARTED'])('refreshes stale availability for %s and permits reselection', async errorCode => {
-  vi.clearAllMocks();
   contractApi.myContracts.mockResolvedValue([{ contractStatus: 'active', buildingId: 1, buildingNm: 'A' }]);
   const slot = (label, start, end) => ({
     label, startAt: '2027-01-05T' + start, endAt: '2027-01-05T' + end,
@@ -40,6 +46,73 @@ it.each(['SPACE_RSV_409', 'SPACE_RSV_409_STARTED'])('refreshes stale availabilit
   fireEvent.click(screen.getByRole('button', { name: /예약 확정/ }));
   await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce());
   expect(reservationApi.createSpaceReservation.mock.lastCall[0].srStartAt).toBe(second.startAt);
+});
+
+it('restores only the signed-in tenant’s pending booking and checks it without submitting again', async () => {
+  const slot = { label: '10~12', startAt: '2027-01-05T10:00', endAt: '2027-01-05T12:00' };
+  contractApi.myContracts.mockResolvedValue([{ contractStatus: 'active', buildingId: 1, buildingNm: 'A' }]);
+  reservationApi.reservableSpaces.mockResolvedValue({ content: [{ spaceId: 3, spaceNm: '회의실', availableSlots: [slot] }] });
+  reservationApi.createSpaceReservation.mockRejectedValueOnce(new Error('Network interrupted'));
+  const complete = vi.fn();
+  const view = (props = {}) => <MemoryRouter><SpaceReservationCreate inlineMode onSuccess={complete}
+    initBuildingId={1} initSpaceId={3} initDate="2027-01-05" {...props} /></MemoryRouter>;
+  const first = render(view());
+  fireEvent.click(await screen.findByRole('button', { name: slot.label }));
+  fireEvent.click(screen.getByRole('button', { name: /예약 확정/ }));
+  await screen.findByText(/예약 결과를 확인하지 못했습니다/);
+  const submitted = reservationApi.createSpaceReservation.mock.calls[0][0];
+  first.unmount();
+
+  auth.user = { userId: 'other-tenant' };
+  const other = render(view());
+  await screen.findByRole('button', { name: slot.label });
+  expect(screen.queryByRole('button', { name: '예약 결과 확인' })).not.toBeInTheDocument();
+  other.unmount();
+
+  auth.user = { userId: 'tenant-test' };
+  reservationApi.reservableSpaces.mockResolvedValue({ content: [{ spaceId: 3, spaceNm: '회의실', availableSlots: [] }] });
+  reservationApi.spaceReservationByRequestKey.mockResolvedValue({ reservationId: 77 });
+  render(view());
+  fireEvent.click(screen.getByRole('button', { name: '예약 결과 확인' }));
+  expect(reservationApi.spaceReservationByRequestKey).toHaveBeenCalledWith(submitted.idempotencyKey, expect.any(AbortSignal));
+  await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+  expect(reservationApi.createSpaceReservation).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem('space-reservation-pending:tenant-test')).toBeNull();
+});
+
+it('retries the pending request as submitted when the result is missing', async () => {
+  const body = { buildingId: 1, spaceId: 3, srStartAt: '2027-01-05T10:00', srEndAt: '2027-01-05T12:00', srNoPeople: 2 };
+  const key = 'b'.repeat(32);
+  sessionStorage.setItem('space-reservation-pending:tenant-test', JSON.stringify({ key, body, spaceName: '회의실' }));
+  contractApi.myContracts.mockResolvedValue([]);
+  reservationApi.spaceReservationByRequestKey.mockRejectedValueOnce({ status: 404, errorCode: 'SPACE_RSV_404' });
+  reservationApi.createSpaceReservation.mockResolvedValue({ reservationId: 77 });
+  const complete = vi.fn();
+  render(<MemoryRouter><SpaceReservationCreate inlineMode onSuccess={complete} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: '예약 결과 확인' }));
+  const repeat = await screen.findByRole('button', { name: '같은 요청으로 다시 신청' });
+  expect(reservationApi.createSpaceReservation).not.toHaveBeenCalled();
+  fireEvent.click(repeat);
+  await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+  expect(reservationApi.createSpaceReservation).toHaveBeenCalledWith({ ...body, idempotencyKey: key }, expect.any(AbortSignal));
+});
+
+it('preserves a newer saved request when an earlier mounted form finishes', async () => {
+  const storageKey = 'space-reservation-pending:tenant-test';
+  const body = { buildingId: 1, spaceId: 3, srStartAt: '2027-01-05T10:00', srEndAt: '2027-01-05T12:00', srNoPeople: 1 };
+  const earlier = { key: 'a'.repeat(32), body };
+  const newer = { key: 'b'.repeat(32), body: { ...body, spaceId: 4 } };
+  sessionStorage.setItem(storageKey, JSON.stringify(earlier));
+  contractApi.myContracts.mockResolvedValue([]);
+  let resolveLookup;
+  reservationApi.spaceReservationByRequestKey.mockReturnValue(new Promise((resolve) => { resolveLookup = resolve; }));
+  const complete = vi.fn();
+  render(<MemoryRouter><SpaceReservationCreate inlineMode onSuccess={complete} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: '예약 결과 확인' }));
+  sessionStorage.setItem(storageKey, JSON.stringify(newer));
+  resolveLookup({ reservationId: 77 });
+  await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+  expect(JSON.parse(sessionStorage.getItem(storageKey))).toEqual(newer);
 });
 
 it('uses active contract buildings and clears a selection when its building is deleted', async () => {
