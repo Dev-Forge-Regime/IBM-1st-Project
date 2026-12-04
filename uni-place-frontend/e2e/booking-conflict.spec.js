@@ -420,18 +420,20 @@ function seoulDayAfter(days) {
   return shiftDate(today, days);
 }
 
-test('filters chat recommendations by the requested date and keeps the original party size through booking', async ({ page }) => {
+test('filters chat recommendations by date, party size and evening availability', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   const token = await login(page, 'booking-chat');
   const date = seoulDayAfter(4);
   await page.getByRole('button', { name: 'AI 챗봇 열기' }).click();
   const criteria = bookingCriteria(page);
   await criteria.getByLabel('이용일').fill(date);
   await criteria.getByLabel('이용 인원').fill('16');
+  await criteria.getByLabel('희망 시간대').selectOption('evening');
   const [response] = await Promise.all([
     page.waitForResponse(r => r.url().endsWith('/ai/common-space/recommend')),
     criteria.getByRole('button', { name: chatQuestion }).click(),
   ]);
-  expect(response.request().postDataJSON()).toMatchObject({ date, srNoPeople: 16 });
+  expect(response.request().postDataJSON()).toMatchObject({ date, srNoPeople: 16, usagePattern: 'evening' });
   expect(response.status()).toBe(200);
   const { recommendations } = (await response.json()).data.metadata;
   expect(recommendations.length).toBeGreaterThan(0);
@@ -445,11 +447,14 @@ test('filters chat recommendations by the requested date and keeps the original 
     const space = spaces.find(space => space.spaceId === slot.space_id);
     expect(space).toBeDefined();
     expect(space.spaceCapacity === null || space.spaceCapacity >= 16).toBeTruthy();
-    expect(slot.start_at.slice(0, 10)).toBe(date);
+    expect(slot.start_at).toBe(date + 'T18:00');
+    expect(space.availableSlots.some(time => time.startAt.slice(0, 16) === slot.start_at &&
+      time.endAt.slice(0, 16) === slot.end_at)).toBe(true);
   }
 
   await criteria.getByLabel('이용일').fill(seoulDayAfter(5));
   await criteria.getByLabel('이용 인원').fill('3');
+  await criteria.getByLabel('희망 시간대').selectOption('morning');
   const item = recommendations[0];
   const label = `${item.space_name} · ${item.start_at.slice(0, 16).replace('T', ' ')}~${item.end_at.slice(11, 16)} 선택`;
   await page.getByRole('button', { name: label, exact: true }).click();

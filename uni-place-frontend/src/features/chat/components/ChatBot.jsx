@@ -22,6 +22,7 @@ import {
   FOOTER_NOTE,
   QUICK_QUESTIONS,
   SPACE_BOOKING_QUESTION,
+  SPACE_BOOKING_PERIODS,
   RETENTION_LABEL,
 } from '../config/chatConfig';
 
@@ -70,7 +71,7 @@ function extractLatestTourPrefill(allMessages) {
     }
     if ((!startAt || !endAt) && date) {
       var rangeMatch = content.match(
-        /([01]?\d|2[0-3]):([0-5]\d)\s*[~\-]\s*([01]?\d|2[0-3]):([0-5]\d)/
+        /([01]?\d|2[0-3]):([0-5]\d)\s*[~-]\s*([01]?\d|2[0-3]):([0-5]\d)/
       );
       if (rangeMatch) {
         startAt =
@@ -363,6 +364,7 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
   var spaceInitState = React.useState(null);
   const [bookingDate, setBookingDate] = React.useState(() => seoulDate.format(new Date(Date.now() + 86400000)));
   const [bookingPeople, setBookingPeople] = React.useState('1');
+  const [bookingPeriod, setBookingPeriod] = React.useState('');
   var spaceInit = spaceInitState[0];
   var setSpaceInit = spaceInitState[1];
 
@@ -708,7 +710,9 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
               aria-label="공용공간 추천 조건"
               onSubmit={event => {
                 event.preventDefault();
-                sendMessage(SPACE_BOOKING_QUESTION, { date: bookingDate, srNoPeople: Number(bookingPeople) });
+                sendMessage(SPACE_BOOKING_QUESTION, {
+                  date: bookingDate, srNoPeople: Number(bookingPeople), usagePattern: bookingPeriod || undefined,
+                });
               }}
             >
               <label>
@@ -731,6 +735,15 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
                   value={bookingPeople}
                   onChange={event => setBookingPeople(event.target.value)}
                 />
+              </label>
+              <label className={styles.bookingPeriod}>
+                희망 시간대
+                <select value={bookingPeriod} onChange={event => setBookingPeriod(event.target.value)}>
+                  <option value="">전체</option>
+                  {Object.entries(SPACE_BOOKING_PERIODS).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
               </label>
               <button type="submit" className={styles.chip} disabled={loading}>
                 {SPACE_BOOKING_QUESTION}

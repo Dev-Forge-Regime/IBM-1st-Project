@@ -10,7 +10,7 @@ import {
   createOrderForm,
   SYSTEM_PROMPT,
 } from '../api/chatApi';
-import { HISTORY_WINDOW, SPACE_BOOKING_QUESTION } from '../config/chatConfig';
+import { HISTORY_WINDOW, SPACE_BOOKING_PERIODS, SPACE_BOOKING_QUESTION } from '../config/chatConfig';
 import { reservationApi } from '../../reservation/api/reservationApi';
 import { newRequestId } from '../../../shared/utils/requestId';
 import { documentDownloadMessage, downloadDocument } from '../api/downloadDocument';
@@ -305,8 +305,9 @@ export function useChat(params) {
     const prompt = text.trim();
     const requestingSpaceRecommendation =
       useBackend && userRole === 'tenant' && prompt === SPACE_BOOKING_QUESTION;
+    const period = SPACE_BOOKING_PERIODS[bookingCriteria?.usagePattern];
     const content = requestingSpaceRecommendation && bookingCriteria
-      ? `${prompt} · ${bookingCriteria.date} · ${bookingCriteria.srNoPeople}명`
+      ? [prompt, bookingCriteria.date, `${bookingCriteria.srNoPeople}명`, period].filter(Boolean).join(' · ')
       : prompt;
     var userMsg = { role: 'user', content, ts: Date.now() };
 

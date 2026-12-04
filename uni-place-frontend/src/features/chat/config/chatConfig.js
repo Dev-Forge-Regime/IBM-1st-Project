@@ -67,6 +67,7 @@ export const RETENTION_LABEL = {
 // ── 역할별 빠른 질문 버튼 ─────────────────────────────────────
 // 자주 하는 질문이 바뀌면 여기만 수정하세요
 export const SPACE_BOOKING_QUESTION = '우리 건물 공용공간 예약 추천해줘';
+export const SPACE_BOOKING_PERIODS = { morning: '오전~정오', evening: '저녁' };
 
 export const QUICK_QUESTIONS = {
   guest: [

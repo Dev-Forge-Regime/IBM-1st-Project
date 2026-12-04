@@ -82,8 +82,8 @@ export const reservationApi = {
   reservableSpace: ({ buildingId, date, spaceId }) =>
     request(`/space-reservations/spaces/${spaceId}${buildQuery({ buildingId, date })}`, { auth: true }),
 
-  async recommendSpaceSlot({ buildingId, spaceId, date, srNoPeople } = {}, signal) {
-    const response = await api.post('/ai/common-space/recommend', { buildingId, spaceId, date, srNoPeople }, {
+  async recommendSpaceSlot({ buildingId, spaceId, date, srNoPeople, usagePattern } = {}, signal) {
+    const response = await api.post('/ai/common-space/recommend', { buildingId, spaceId, date, srNoPeople, usagePattern }, {
       signal,
       timeout: 5000,
     });

@@ -3,11 +3,14 @@ package org.myweb.uniplace.domain.ai.application.usecase;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
@@ -39,6 +42,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
 
     private static final int CANDIDATE_LIMIT = 20;
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
 
     private final SpaceSlotAvailability availability;
 
@@ -67,9 +71,13 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
 
         String userId = request.getUserId();
 
-        LocalDateTime start = parseDateTime(stringSlot(slots, "srStartAt", "sr_start_at"));
+        String requestedStart = stringSlot(slots, "srStartAt", "sr_start_at");
+        LocalDateTime start = parseDateTime(requestedStart);
         LocalDateTime end = parseDateTime(stringSlot(slots, "srEndAt", "sr_end_at"));
         LocalDateTime baseStart = start != null ? start : recommendationDate(slots).atStartOfDay();
+        Integer preferredHour = start != null ? Integer.valueOf(start.getHour()) : parseHour(requestedStart);
+        String usage = stringSlot(slots, "usage_pattern", "usagePattern");
+        String usagePattern = usage != null ? usage.toLowerCase(Locale.ROOT) : "";
         Integer buildingId = intSlot(slots, "buildingId", "building_id");
         List<Map<String, Object>> items = List.of();
         if (userId != null && !userId.isBlank()) {
@@ -77,7 +85,13 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
             if (contract != null && !contract.getRoom().getBuilding().isDeleted()) {
                 var building = contract.getRoom().getBuilding();
                 buildingId = building.getBuildingId();
-                items = fetchSpaceItems(slots, buildingId, baseStart, reservationDuration(start, end));
+                Duration duration = reservationDuration(start, end);
+                var matchingSlots = availability.upcomingSlots(baseStart.toLocalDate()).stream()
+                    .filter(slot -> !slot.getStartAt().isBefore(baseStart))
+                    .filter(slot -> Duration.between(slot.getStartAt(), slot.getEndAt()).compareTo(duration) >= 0)
+                    .filter(slot -> matchesTime(slot.getStartAt().getHour(), preferredHour, usagePattern))
+                    .toList();
+                items = fetchSpaceItems(slots, buildingId, matchingSlots);
             } else {
                 slots.put("no_active_contract", true);
             }
@@ -89,6 +103,8 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
         slots.put("building_id", buildingId);
         slots.put("date", baseStart.toLocalDate().toString());
         slots.put("items", items);
+        if (start != null) slots.put("sr_start_at", start.toString());
+        if (end != null) slots.put("sr_end_at", end.toString());
 
         AiGatewayRequest enrichedRequest = AiGatewayRequest.builder()
             .intent(request.getIntent())
@@ -110,7 +126,8 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
      * 건물 내 공용공간 목록 + 비는 시간대 탐색
      */
     private List<Map<String, Object>> fetchSpaceItems(Map<String, Object> slots, Integer buildingId,
-            LocalDateTime baseStart, Duration duration) {
+            List<TimeSlotResponse> matchingSlots) {
+        if (matchingSlots.isEmpty()) return List.of();
         Integer preferredSpaceId = intSlot(slots, "spaceId", "space_id");
 
         Integer people = intSlot(slots, "srNoPeople", "sr_no_people");
@@ -118,7 +135,7 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
             var spaces = spaceRepository.findBySpaceIdAndBuilding_BuildingId(preferredSpaceId, buildingId)
                 .filter(space -> people == null || space.getSpaceCapacity() == null || space.getSpaceCapacity() >= people)
                 .stream().toList();
-            return toItems(spaces, baseStart, duration, 0);
+            return toItems(spaces, matchingSlots, 0);
         }
 
         List<Map<String, Object>> items = new ArrayList<>();
@@ -126,22 +143,25 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
         Slice<CommonSpace> candidates;
         do {
             candidates = spaceRepository.findBookingCandidates(buildingId, people, page);
-            items.addAll(toItems(candidates.getContent(), baseStart, duration, items.size()));
+            items.addAll(toItems(candidates.getContent(), matchingSlots, items.size()));
             page = page.next();
         } while (items.size() < CANDIDATE_LIMIT && candidates.hasNext());
-        return items.stream().limit(CANDIDATE_LIMIT).toList();
+        return List.copyOf(items);
     }
 
-    private List<Map<String, Object>> toItems(List<CommonSpace> spaces, LocalDateTime baseStart,
-            Duration duration, int collected) {
-        var availableBySpace = availability.forDay(spaces.stream().map(CommonSpace::getSpaceId).toList(),
-            baseStart.toLocalDate());
-        int[] rank = {100 - collected * 5};
-        return spaces.stream()
-            .map(SpaceResponse::fromEntity)
-            .map(space -> toItem(space, availableBySpace.get(space.getSpaceId()), baseStart, duration, rank))
-            .filter(item -> item != null)
-            .toList();
+    private List<Map<String, Object>> toItems(List<CommonSpace> spaces, List<TimeSlotResponse> matchingSlots,
+            int collected) {
+        var availableBySpace = availability.forSlots(spaces.stream().map(CommonSpace::getSpaceId).toList(), matchingSlots);
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (CommonSpace space : spaces) {
+            if (collected + items.size() >= CANDIDATE_LIMIT) break;
+            var availableSlots = availableBySpace.get(space.getSpaceId());
+            if (!availableSlots.isEmpty()) {
+                int score = Math.max(100 - (collected + items.size()) * 5, 1);
+                items.add(toItem(SpaceResponse.fromEntity(space), availableSlots, score));
+            }
+        }
+        return items;
     }
 
     /**
@@ -150,18 +170,13 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
     private Map<String, Object> toItem(
         SpaceResponse space,
         List<TimeSlotResponse> slots,
-        LocalDateTime baseStart,
-        Duration duration,
-        int[] rank
+        int score
     ) {
         // 최대 5개의 가능 시간 슬롯 탐색
         var availableSlots = slots.stream()
-            .filter(slot -> !slot.getStartAt().isBefore(baseStart))
-            .filter(slot -> Duration.between(slot.getStartAt(), slot.getEndAt()).compareTo(duration) >= 0)
             .limit(5)
             .map(slot -> Map.of("start_at", slot.getStartAt().toString(), "end_at", slot.getEndAt().toString()))
             .toList();
-        if (availableSlots.isEmpty()) return null;
 
         Map<String, Object> item = new HashMap<>();
         item.put("space_id",   space.getSpaceId());
@@ -177,15 +192,20 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
 
         // 비는 시간대 전체 목록 (AI가 자연어로 안내할 수 있도록)
         item.put("available_slots", availableSlots);
-        item.put("score", Math.max(rank[0], 1));
-        rank[0] -= 5;
+        item.put("score", score);
         return item;
+    }
+
+    private static boolean matchesTime(int hour, Integer preferredHour, String usagePattern) {
+        return (preferredHour == null || Math.abs(hour - preferredHour) <= 2)
+            && (!usagePattern.contains("morning") || hour <= 12)
+            && (!usagePattern.contains("evening") || hour >= 17);
     }
 
     private LocalDate recommendationDate(Map<String, Object> slots) {
         String requestedDate = stringSlot(slots, "date");
         if (requestedDate == null) {
-            return LocalDate.now(ZoneId.of("Asia/Seoul")).plusDays(1);
+            return LocalDate.now(SEOUL).plusDays(1);
         }
         try {
             return LocalDate.parse(requestedDate);
@@ -224,7 +244,22 @@ public class CommonSpaceRecommendUseCase extends AbstractForwardUseCase {
     }
 
     private LocalDateTime parseDateTime(String value) {
-        if (value == null || value.isBlank()) return null;
-        try { return LocalDateTime.parse(value.replace(' ', 'T').replace("Z", "")); } catch (Exception e) { return null; }
+        if (value == null) return null;
+        String iso = value.replace(' ', 'T');
+        try {
+            var parsed = DateTimeFormatter.ISO_DATE_TIME.parseBest(iso, OffsetDateTime::from, LocalDateTime::from);
+            if (parsed instanceof OffsetDateTime offset) return offset.atZoneSameInstant(SEOUL).toLocalDateTime();
+            return (LocalDateTime) parsed;
+        } catch (DateTimeParseException invalid) {
+            return null;
+        }
+    }
+
+    private Integer parseHour(String value) {
+        if (value == null) return null;
+        String hourText = value.split(":", 2)[0];
+        if (!hourText.matches("\\d{1,2}")) return null;
+        int hour = Integer.parseInt(hourText);
+        return hour <= 23 ? hour : null;
     }
 }
