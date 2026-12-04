@@ -16,4 +16,6 @@ export const paymentApi = {
 
   /** 결제 상세 */
   getMyPaymentDetail: (paymentId, signal) => api.get(`/payments/my/${paymentId}`, { signal }),
+
+  createPaymentSummary: (paymentId, signal) => api.post('/ai/payment/summary', { paymentId }, { signal }),
 };

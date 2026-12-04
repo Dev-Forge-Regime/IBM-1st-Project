@@ -8,11 +8,13 @@ import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import org.myweb.uniplace.domain.ai.api.dto.request.PaymentSummaryRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentResponse;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
+import org.myweb.uniplace.domain.payment.domain.entity.ServiceGoods;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
 import org.myweb.uniplace.domain.payment.repository.ServiceGoodsRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -26,17 +28,20 @@ import static org.mockito.Mockito.*;
 class PaymentSummaryUseCaseTest {
     private final AiGateway gateway = mock(AiGateway.class);
     private final PaymentRepository payments = mock(PaymentRepository.class);
-    private final PaymentSummaryUseCase summary = new PaymentSummaryUseCase(
-            gateway, payments, mock(ServiceGoodsRepository.class));
+    private final ServiceGoodsRepository goods = mock(ServiceGoodsRepository.class);
+    private final PaymentSummaryUseCase summary = new PaymentSummaryUseCase(gateway, payments, goods);
     private final ObjectMapper json = new ObjectMapper();
 
-    @Test void paymentHistoryAndAiReceiveTheSameExactAmounts() {
+    @Test void paymentHistoryAndAiReceiveTheSameExactAmounts() throws Exception {
         var payment = Payment.builder().paymentId(34).userId("tenant").serviceGoodsId(1)
                 .targetType("monthly_charge").currency("KRW")
                 .totalPrice(new BigDecimal("2147483648")).capturedPrice(BigDecimal.ZERO).build();
         when(payments.findByPaymentIdAndUserId(34, "tenant")).thenReturn(Optional.of(payment));
+        when(goods.findById(1)).thenReturn(Optional.of(ServiceGoods.builder().serviceGoodsNm("테스트 결제").build()));
 
-        summary.execute(request("tenant", Map.of("paymentId", 34, "totalPrice", 5, "total_price", 6)));
+        var legacy = json.readValue("{\"paymentId\":34,\"totalPrice\":2147483649}", PaymentSummaryRequest.class);
+        summary.execute(request("tenant", Map.of("paymentId", legacy.getPaymentId(), "totalPrice", legacy.getTotalPrice(), "total_price", 6,
+                "items", List.of(Map.of("name", "unrelated")), "supplier_name", "unverified")));
 
         var sent = ArgumentCaptor.forClass(AiGatewayRequest.class);
         verify(gateway).execute(sent.capture());
@@ -48,9 +53,20 @@ class PaymentSummaryUseCaseTest {
         assertThat(amounts.get("unit").asText()).isEqualTo("major");
         assertThat(slots.get("total_price").longValue()).isEqualTo(2147483648L);
         assertThat(slots.has("totalPrice")).isFalse();
+        assertThat(slots.has("items")).isFalse();
+        assertThat(slots.has("supplier_name")).isFalse();
+        assertThat(slots.get("service_goods_nm").asText()).isEqualTo("테스트 결제");
+        verify(payments, never()).findAllByUserIdOrderByPaymentIdDesc("tenant");
         var source = slots.get("payment_source");
         assertThat(source.get("source").asText()).isEqualTo("payment");
         assertThat(Instant.parse(source.get("as_of").asText())).isBeforeOrEqualTo(Instant.now());
+    }
+
+    @Test void invalidPaymentIdCannotFallBackToARecentPayment() {
+        assertThatThrownBy(() -> summary.execute(request("tenant", Map.of("paymentId", "bad-id"))))
+            .isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.BAD_REQUEST));
+        verifyNoInteractions(payments, gateway);
     }
 
     @Test void rejectsMissingIdentityAndDoesNotSubstituteAnotherMonth() {

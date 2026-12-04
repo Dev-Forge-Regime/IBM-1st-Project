@@ -1,6 +1,7 @@
 // features/payment/pages/MyPaymentHistory.jsx
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { formatMoney } from '../../../shared/utils/formatMoney';
+import { documentDownloadMessage, downloadDocument, isDocumentDownload } from '../../chat/api/downloadDocument';
 import { paymentApi } from '../api/paymentApi';
 import styles from './MyPaymentHistory.module.css';
 
@@ -55,6 +56,54 @@ function getPaymentAmount(payment, kind) {
 
 function getPaymentCurrency(payment) {
   return payment.paymentAmounts ? payment.paymentAmounts.currency ?? null : 'KRW';
+}
+
+function PaymentSummaryDownload({ paymentId }) {
+  const [link, setLink] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(null);
+
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function download() {
+    if (pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    setLoading(true);
+    setError('');
+    try {
+      let url = link;
+      if (!url) {
+        const { data } = await paymentApi.createPaymentSummary(paymentId, request.signal);
+        if (request.signal.aborted) return;
+        url = data?.data?.downloadUrl;
+        if (!isDocumentDownload(url)) {
+          setError('결제 요약서를 준비하지 못했습니다. 다시 시도해 주세요.');
+          return;
+        }
+        setLink(url);
+      }
+      await downloadDocument(url, request.signal);
+    } catch (e) {
+      if (!request.signal.aborted) {
+        if ([404, 410].includes(e?.response?.status)) setLink('');
+        setError(documentDownloadMessage(e, '결제 요약서를 다운로드하지 못했습니다. 다시 시도해 주세요.'));
+      }
+    } finally {
+      pending.current = null;
+      if (!request.signal.aborted) setLoading(false);
+    }
+  }
+
+  return (
+    <div className={styles.summaryDownload}>
+      <button type="button" onClick={download} disabled={loading}>
+        {loading ? '요약서 준비 중…' : '결제 요약서 다운로드'}
+      </button>
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
 }
 
 // ── 상세 모달 ─────────────────────────────────────────────────
@@ -124,6 +173,7 @@ function PaymentDetailModal({ payment, onClose, inlineMode }) {
             ))}
           </tbody>
         </table>
+        {payment.paymentId != null && <PaymentSummaryDownload key={payment.paymentId} paymentId={payment.paymentId} />}
 
         {/* 룸서비스 주문 상품 목록 */}
         {payment.targetType === 'order' &&
