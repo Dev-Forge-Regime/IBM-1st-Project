@@ -40,7 +40,8 @@ test('reviews a later-page building and generates only the explicitly approved i
   fireEvent.click(screen.getByRole('button', { name: '발주 품목 검토' }));
 
   const table = within(await screen.findByRole('table', { name: '추천 발주 품목' }));
-  expect(table.getByRole('row', { name: '무료 비품 0 12 0원' })).toBeInTheDocument();
+  expect(table.getByRole('textbox', { name: '무료 비품 발주 수량' })).toHaveValue('12');
+  expect(screen.getByLabelText('예상 발주금액')).toHaveTextContent('발주금액0원');
   expect(api.post.mock.calls.map(([path]) => path)).toEqual([suggestionPath]);
   expect(downloadDocument).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '확인하고 발주서 생성 및 다운로드' }));
@@ -56,15 +57,59 @@ test('reviews a later-page building and generates only the explicitly approved i
   expect(api.post).toHaveBeenCalledTimes(2);
 });
 
+test('edits quantities, excludes unwanted items and estimates tax on each approved line', async () => {
+  const towels = { ...item, prod_nm: '수건', unit_price: 199 };
+  const soap = { ...item, prod_nm: '비누', order_qty: 1, unit_price: 9 };
+  api.post.mockResolvedValueOnce(suggestions([towels, item, soap]))
+    .mockResolvedValueOnce(result({ metadata: { file_name: fileName } }));
+  downloadDocument.mockResolvedValueOnce(undefined);
+  render(<AdminOrderForm adminId="admin-a" />);
+  await selectBuilding();
+  fireEvent.click(screen.getByRole('button', { name: '발주 품목 검토' }));
+  const quantity = await screen.findByRole('textbox', { name: '수건 발주 수량' });
+  const confirm = screen.getByRole('button', { name: '확인하고 발주서 생성 및 다운로드' });
+  for (const invalid of ['', '0', '1.5', '1e2', '1000000000000000']) {
+    fireEvent.change(quantity, { target: { value: invalid } });
+    expect(quantity).toHaveAttribute('aria-invalid', 'true');
+    expect(confirm).toBeDisabled();
+  }
+  fireEvent.change(quantity, { target: { value: '999999999999999' } });
+  expect(screen.getByText(/엑셀의 15자리 한도/)).toBeInTheDocument();
+  expect(confirm).toBeDisabled();
+
+  fireEvent.change(quantity, { target: { value: '2' } });
+  const includes = (name) => screen.getByRole('checkbox', { name: `${name} 발주 포함` });
+  ['무료 비품', '수건', '비누'].forEach((name) => fireEvent.click(includes(name)));
+  expect(screen.getByText('발주할 품목을 한 개 이상 선택해 주세요.')).toBeInTheDocument();
+  expect(confirm).toBeDisabled();
+  fireEvent.click(includes('수건'));
+  fireEvent.click(includes('비누'));
+  expect(quantity).toHaveValue('2');
+  expect(screen.getByRole('textbox', { name: '무료 비품 발주 수량' })).toBeDisabled();
+  const totals = within(screen.getByLabelText('예상 발주금액'));
+  expect(totals.getByText('407원')).toBeInTheDocument();
+  expect(totals.getByText('39원')).toBeInTheDocument();
+  expect(totals.getByText('446원')).toBeInTheDocument();
+  fireEvent.click(confirm);
+
+  await waitFor(() => expect(downloadDocument).toHaveBeenCalledOnce());
+  expect(api.post.mock.calls[1][1].approvedItems).toEqual([
+    { prod_nm: '수건', order_qty: 2, unit_price: 199 },
+    { prod_nm: '비누', order_qty: 1, unit_price: 9 },
+  ]);
+});
+
 test('restores the approved request for the same administrator and building after a reload', async () => {
   api.post.mockResolvedValueOnce(suggestions([item])).mockRejectedValueOnce(new Error('Connection interrupted'));
   api.get.mockResolvedValueOnce(result({ status: 'processing' }));
   const original = render(<AdminOrderForm adminId="admin-a" />);
   await selectBuilding();
   fireEvent.click(screen.getByRole('button', { name: '발주 품목 검토' }));
+  fireEvent.change(await screen.findByRole('textbox', { name: '무료 비품 발주 수량' }), { target: { value: '7' } });
   fireEvent.click(await screen.findByRole('button', { name: '확인하고 발주서 생성 및 다운로드' }));
   await waitFor(() => expect(screen.getByRole('button', { name: '발주서 생성 다시 시도' })).toBeEnabled());
   const payload = api.post.mock.calls[1][1];
+  expect(payload.approvedItems[0].order_qty).toBe(7);
   original.unmount();
 
   const another = render(<AdminOrderForm adminId="admin-b" />);
@@ -84,6 +129,22 @@ test('restores the approved request for the same administrator and building afte
   expect(api.get.mock.calls.map(([path]) => path)).toEqual([statusPath, statusPath]);
   expect(downloadDocument).toHaveBeenCalledWith(`${formPath}/download/${fileName}`, expect.any(AbortSignal));
   expect(api.post).toHaveBeenCalledTimes(2);
+});
+
+test('offers a fresh review after the server rejects an approval', async () => {
+  api.post.mockResolvedValueOnce(suggestions([item])).mockRejectedValueOnce({
+    response: { status: 400, data: { errorCode: 'AI_ORDER_REQUEST_INVALID' } },
+  });
+  render(<AdminOrderForm adminId="admin-a" />);
+  await selectBuilding();
+  fireEvent.click(screen.getByRole('button', { name: '발주 품목 검토' }));
+  fireEvent.click(await screen.findByRole('button', { name: '확인하고 발주서 생성 및 다운로드' }));
+
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('품목을 다시 검토할 수 있습니다.'));
+  expect(screen.getByRole('button', { name: '발주 품목 검토' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: '발주서 생성 다시 시도' })).not.toBeInTheDocument();
+  expect(api.get).not.toHaveBeenCalled();
+  expect(downloadDocument).not.toHaveBeenCalled();
 });
 
 test('asks for a new review after expiration and reports an empty recommendation', async () => {
