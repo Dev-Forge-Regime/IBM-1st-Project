@@ -29,6 +29,28 @@ test('keeps a missing requested amount distinct from a captured zero', async () 
   expect(detail.getByRole('row', { name: '실결제금액 0원' })).toBeInTheDocument();
 });
 
+test('shows Seoul time and labels a recorded payment date separately from a request date', async () => {
+  const cancelled = {
+    paymentId: 11, targetType: 'order', paymentSt: 'cancelled',
+    paidAt: '2026-11-30T15:00:01Z', createdAt: '2026-11-30T23:59:00',
+  };
+  const failed = {
+    paymentId: 12, targetType: 'monthly_charge', paymentSt: 'failed',
+    paidAt: null, createdAt: '2026-12-01T00:00:02',
+  };
+  paymentApi.getMyPayments.mockResolvedValue({ data: { content: [cancelled, failed], totalElements: 2 } });
+  paymentApi.getMyPaymentDetail.mockResolvedValueOnce({ data: cancelled }).mockResolvedValueOnce({ data: failed });
+
+  render(<MyPaymentHistory inlineMode />);
+  const cancelledRow = await screen.findByRole('button', { name: /룸서비스.*취소됨/ });
+  expect(cancelledRow).toHaveTextContent(/2026\.\s*12\.\s*1\./);
+  fireEvent.click(cancelledRow);
+  expect(await screen.findByRole('row', { name: /결제일시.*2026\. 12\. 1\..*12:00:01/ })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /월세.*결제실패/ }));
+  expect(await screen.findByRole('row', { name: /요청일시.*2026\. 12\. 1\..*12:00:02/ })).toBeInTheDocument();
+});
+
 test('keeps the current month and the latest selected payment when older requests arrive late', async () => {
   const first = { paymentId: 21, targetType: 'monthly_charge', paymentSt: 'paid', capturedPrice: 0 };
   const second = { paymentId: 22, targetType: 'order', paymentSt: 'ready', capturedPrice: 0 };
