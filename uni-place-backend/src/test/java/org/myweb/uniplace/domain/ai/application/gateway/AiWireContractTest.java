@@ -45,6 +45,7 @@ import org.myweb.uniplace.domain.property.repository.RoomRepository;
 import org.myweb.uniplace.domain.property.repository.SpaceRepository;
 import org.myweb.uniplace.domain.reservation.application.SpaceSlotAvailability;
 import org.myweb.uniplace.domain.reservation.domain.entity.TourReservationEntity;
+import org.myweb.uniplace.domain.reservation.domain.enums.SpaceReservationStatus;
 import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
 import org.myweb.uniplace.domain.reservation.repository.SpaceReservationRepository;
 import org.myweb.uniplace.domain.reservation.repository.TourReservationRepository;
@@ -68,7 +69,10 @@ import org.springframework.web.client.RestClient;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.myweb.uniplace.domain.ai.domain.AiIntent.*;
 
@@ -277,7 +281,8 @@ class AiWireContractTest {
         when(contract.getRoom()).thenReturn(room);
         when(spaces.findBySpaceIdAndBuilding_BuildingId(71, 3)).thenReturn(Optional.of(space));
         when(contracts.findSpaceBookingContract(USER, 3, lastContractDate)).thenReturn(Optional.of(contract));
-        var availability = new SpaceSlotAvailability(mock(SpaceReservationRepository.class), Clock.system(SEOUL));
+        var reservations = mock(SpaceReservationRepository.class);
+        var availability = new SpaceSlotAvailability(reservations, Clock.system(SEOUL));
         var useCase = new CommonSpaceRecommendUseCase(gateway, spaces, contracts, availability);
 
         var response = AiChatResponse.from(useCase.execute(request(COMMON_SPACE_RECOMMEND,
@@ -286,6 +291,24 @@ class AiWireContractTest {
         assertThat(list.size()).isEqualTo(1);
         assertThat(list.get(0).path("space_id").intValue()).isEqualTo(71);
         assertThat(LocalDateTime.parse(list.get(0).path("start_at").asText()).toLocalDate()).isEqualTo(lastContractDate);
+
+        clearInvocations(reservations, spaces);
+        var localStart = lastContractDate.atTime(8, 0);
+        var utcStart = localStart.atZone(SEOUL).toInstant().toString();
+        var offsetResponse = useCase.execute(request(COMMON_SPACE_RECOMMEND, Map.of(
+                "buildingId", 3, "spaceId", 71, "srStartAt", utcStart,
+                "srEndAt", localStart.plusHours(2).atZone(SEOUL).toOffsetDateTime().toString())));
+        var suggestion = json.valueToTree(offsetResponse.getMetadata()).at("/recommendations/0");
+        assertThat(suggestion.path("start_at").asText()).isEqualTo(localStart.toString());
+        assertThat(suggestion.path("end_at").asText()).isEqualTo(localStart.plusHours(2).toString());
+        verify(reservations).findActiveInDayRange(List.of(71),
+                List.of(SpaceReservationStatus.cancelled, SpaceReservationStatus.ended), localStart, localStart.plusHours(4));
+
+        clearInvocations(reservations, spaces);
+        var noFixedSlot = useCase.execute(request(COMMON_SPACE_RECOMMEND, Map.of(
+                "buildingId", 3, "date", lastContractDate.toString(), "usagePattern", "morning evening")));
+        assertThat(noFixedSlot.getMetadata()).containsEntry("recommendations", List.of());
+        verifyNoInteractions(reservations, spaces);
 
         var empty = AiChatResponse.from(useCase.execute(request(COMMON_SPACE_RECOMMEND,
                 Map.of("buildingId", 3, "spaceId", 71, "date", lastContractDate.plusDays(1).toString()))));
@@ -307,6 +330,7 @@ class AiWireContractTest {
         assertThat(list.size()).isEqualTo(1);
         assertThat(list.get(0).path("space_id").intValue()).isEqualTo(73);
         assertThat(Instant.parse(list.get(0).path("start_at").asText())).isEqualTo(midnight);
+        assertThat(response.getAnswer()).contains(day + " 00:00", day + " 02:00");
     }
 
     @Test
