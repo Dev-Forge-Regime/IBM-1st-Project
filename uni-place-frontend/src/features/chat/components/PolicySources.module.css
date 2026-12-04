@@ -22,3 +22,32 @@
   margin-inline-start: 0.2rem;
   color: #64748b;
 }
+
+.sourceButton {
+  background: transparent;
+  border: 0;
+  padding: 0.25rem 0;
+  color: #1e40af;
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+.sourceButton:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.sourceText {
+  margin: 0.3rem 0 0.6rem;
+  padding: 0.55rem;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.25rem;
+  color: #1e293b;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

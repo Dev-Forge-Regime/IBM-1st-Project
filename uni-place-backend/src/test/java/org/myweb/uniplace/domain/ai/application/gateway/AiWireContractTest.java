@@ -106,7 +106,11 @@ class AiWireContractTest {
         when(administrator.getUserRole()).thenReturn(UserRole.admin);
         when(users.findById("wire-admin")).thenReturn(Optional.of(administrator));
 
-        assertThat(searchPolicy("wire-guest", "guest", "공개정책검증").getAnswer()).contains("공개된 이용 기준");
+        var publicAnswer = searchPolicy("wire-guest", "guest", "공개정책검증");
+        assertThat(publicAnswer.getAnswer()).contains("공개된 이용 기준");
+        var publicSource = json.valueToTree(publicAnswer.getMetadata()).at("/policy_sources/0");
+        assertThat(openPolicy("wire-guest", "guest", publicSource, publicSource.path("revision").asText()).getAnswer())
+            .contains("공개된 이용 기준");
         var denied = searchPolicy("wire-guest", "guest", "운영정책검증");
         assertThat(denied.getAnswer()).contains("확인할 수 있는 정책 문서를 찾지 못했습니다");
         assertThat(denied.getMetadata()).containsEntry("policy_status", "no_evidence")
@@ -118,8 +122,19 @@ class AiWireContractTest {
         var source = json.valueToTree(allowed.getMetadata()).at("/policy_sources/0");
         assertThat(source.path("path").asText()).isEqualTo("admin/운영.txt");
         assertThat(source.path("version").asText()).matches("[0-9a-f]{12}");
+        String revision = source.path("revision").asText();
+        assertThat(openPolicy("wire-admin", "admin", source, revision).getAnswer()).contains("제한된 운영 기준");
+        assertThatThrownBy(() -> openPolicy("wire-tenant", "tenant", source, revision))
+            .isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.AI_POLICY_SOURCE_NOT_FOUND));
+        assertThatThrownBy(() -> openPolicy("wire-admin", "admin", source, "0".repeat(64)))
+            .isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.AI_POLICY_SOURCE_CHANGED));
 
         when(administrator.getUserRole()).thenReturn(UserRole.tenant);
+        assertThatThrownBy(() -> openPolicy("wire-admin", "admin", source, revision))
+            .isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.AI_POLICY_SOURCE_NOT_FOUND));
         assertThat(searchPolicy("wire-admin", "admin", "운영정책검증").getAnswer()).doesNotContain("제한된 운영 기준");
         when(tenant.canLogin()).thenReturn(false);
         assertThat(searchPolicy("wire-tenant", "tenant", "입주정책검증").getAnswer()).doesNotContain("입주자 전용 기준");
@@ -131,6 +146,17 @@ class AiWireContractTest {
             return gateway.execute(AiGatewayRequest.builder()
                 .intent(AI_AGENT_RAG_SEARCH).userId(userId).prompt(prompt)
                 .slots(Map.of("userRole", "admin")).build());
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    private AiGatewayResponse openPolicy(String userId, String role, JsonNode source, String revision) {
+        authenticate(userId, role);
+        try {
+            return gateway.execute(AiGatewayRequest.builder().intent(POLICY_SOURCE_READ).userId(userId)
+                .slots(Map.of("path", source.path("path").asText(), "revision", revision,
+                    "entry", source.path("entry").intValue(), "userRole", "admin")).build());
         } finally {
             SecurityContextHolder.clearContext();
         }
@@ -190,6 +216,7 @@ class AiWireContractTest {
         for (String path : List.of(
                 properties.getExecutePath(), properties.getGeneralQaPath(), properties.getAiAgentChatbotPath(),
                 properties.getVoiceChatbotPath(), properties.getAdminChatbotPath(), properties.getAiAgentRagSearchPath(),
+                properties.getPolicySourcePath(),
                 properties.getCommunityContentSearchPath(), properties.getCommunityContentModerationPath(),
                 properties.getContractRenewalRecommendPath(), properties.getContractAnomalyDetectionPath(),
                 properties.getRoomAvailabilitySearchPath(), properties.getCommonSpaceRecommendPath(),

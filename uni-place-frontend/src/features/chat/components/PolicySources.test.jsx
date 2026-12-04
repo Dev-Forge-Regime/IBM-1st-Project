@@ -1,7 +1,10 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
-import { expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { api } from '../../../app/http/axiosInstance';
 import PolicySources from './PolicySources';
+
+vi.mock('../../../app/http/axiosInstance', () => ({ api: { post: vi.fn() } }));
 
 it('shows the returned policy title and version', () => {
   render(<PolicySources sources={[{ path: 'tenant/안내.md', title: '입주 안내', version: '2026.12' }]} />);
@@ -12,4 +15,24 @@ it('shows the returned policy title and version', () => {
 it('omits the source section when there are no documents', () => {
   const { container } = render(<PolicySources sources={[]} />);
   expect(container).toBeEmptyDOMElement();
+});
+
+it('opens the cited revision as text and checks again when reopened', async () => {
+  const source = { path: 'tenant/안내.json', title: '입주 안내', version: '1', revision: 'a'.repeat(64), entry: 1 };
+  api.post.mockResolvedValueOnce({ data: { data: { answer: '문서 원문 <b>표시</b>' } } })
+    .mockRejectedValueOnce({ response: { status: 409 } });
+  render(<PolicySources sources={[source]} />);
+  const button = screen.getByRole('button', { name: '입주 안내 버전 1' });
+  expect(button).toHaveAttribute('aria-expanded', 'false');
+
+  fireEvent.click(button);
+  expect(button).toHaveAttribute('aria-expanded', 'true');
+  expect(await screen.findByText('문서 원문 <b>표시</b>')).toBeInTheDocument();
+  expect(api.post).toHaveBeenLastCalledWith('/ai/policies/source',
+    { path: source.path, revision: source.revision, entry: source.entry }, { signal: expect.any(AbortSignal) });
+
+  fireEvent.click(button);
+  expect(screen.queryByText('문서 원문 <b>표시</b>')).not.toBeInTheDocument();
+  fireEvent.click(button);
+  expect(await screen.findByRole('alert')).toHaveTextContent('정책 문서가 개정되었습니다');
 });

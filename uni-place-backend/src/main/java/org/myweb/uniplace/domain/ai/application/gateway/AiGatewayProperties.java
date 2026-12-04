@@ -18,6 +18,7 @@ public class AiGatewayProperties {
     private String aiAgentChatbotPath = "/api/v1/ai/chat/agent-chatbot";
     private String voiceChatbotPath = "/api/v1/ai/chat/voice-assistant";
     private String aiAgentRagSearchPath = "/api/v1/ai/search/rag";
+    private String policySourcePath = "/api/v1/ai/policies/source";
     private String communityContentSearchPath = "/api/v1/ai/community/content-search";
     private String communityContentModerationPath = "/api/v1/ai/community/content-moderation";
     private String contractRenewalRecommendPath = "/api/v1/ai/contracts/renewal-recommendations";
