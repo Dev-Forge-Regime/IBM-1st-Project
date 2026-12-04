@@ -23,9 +23,11 @@ import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.application.usecase.CommonSpaceRecommendUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.ContractRenewalRecommendUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.MyTourUseCase;
+import org.myweb.uniplace.domain.ai.application.usecase.PaymentStatusUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.PaymentSummaryUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.RoomAvailabilityUseCase;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
+import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
@@ -311,6 +313,29 @@ class AiWireContractTest {
         assertThat(choice.path("room_id").intValue()).isEqualTo(62);
         assertThat(choice.path("rent_price").longValue()).isEqualTo(2147483649L);
         assertThat(choice.path("rent_difference").intValue()).isOne();
+    }
+
+    @Test
+    void paymentStatusRendersStoredAmountsAndIgnoresClientSuppliedPaymentFacts() {
+        var payments = mock(PaymentRepository.class);
+        var charges = mock(MonthlyChargeRepository.class);
+        var paidAt = LocalDateTime.of(2026, 12, 1, 0, 0);
+        var payment = Payment.builder().paymentId(42).userId(USER).targetType("monthly_charge").targetId(75)
+            .paymentSt("paid").paidAt(paidAt).totalPrice(new BigDecimal("2147483648"))
+            .capturedPrice(BigDecimal.ZERO).build();
+        when(payments.findByPaymentIdAndUserId(42, USER)).thenReturn(Optional.of(payment));
+        when(charges.findOwnedChargeStatus(75, USER)).thenReturn(Optional.of("paid"));
+
+        var response = AiChatResponse.from(new PaymentStatusUseCase(gateway, payments, charges).execute(
+            request(PAYMENT_STATUS_SUMMARY, Map.of("paymentId", 42, "userId", "synthetic-other",
+                "chargeStatus", "overdue", "dueDate", "2020-01-01", "totalPrice", 1))));
+        assertThat(response.getAnswer()).contains("조회월=2026-12", "결제상태=PAID", "실결제금액: 0원")
+            .doesNotContain("연체", "2020-01-01");
+        var status = json.valueToTree(response.getMetadata()).path("payment_status_summary");
+        assertThat(status.path("payment_id").intValue()).isEqualTo(42);
+        assertThat(status.path("payment_amounts")).isEqualTo(json.valueToTree(MyPaymentResponse.from(payment).getPaymentAmounts()));
+        assertThat(status.path("charge_status").asText()).isEqualTo("PAID");
+        assertThat(status.path("due_text").asText()).isEqualTo("N/A");
     }
 
     @Test

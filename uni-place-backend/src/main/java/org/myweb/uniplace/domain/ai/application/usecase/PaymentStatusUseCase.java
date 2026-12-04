@@ -1,69 +1,70 @@
 package org.myweb.uniplace.domain.ai.application.usecase;
 
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.YearMonth;
-import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.HashMap;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-
 import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
+import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
+import org.myweb.uniplace.domain.payment.api.dto.response.PaymentAmounts;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 @Component
 public class PaymentStatusUseCase extends AbstractForwardUseCase {
 
-    private static final DateTimeFormatter DATE_TIME_FMT = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
-    private static final DateTimeFormatter YEAR_MONTH_FMT = DateTimeFormatter.ofPattern("yyyy-MM");
+    private final PaymentRepository payments;
+    private final MonthlyChargeRepository charges;
 
-    private final PaymentRepository paymentRepository;
-
-    public PaymentStatusUseCase(AiGateway aiGateway, PaymentRepository paymentRepository) {
+    public PaymentStatusUseCase(AiGateway aiGateway, PaymentRepository payments, MonthlyChargeRepository charges) {
         super(aiGateway);
-        this.paymentRepository = paymentRepository;
+        this.payments = payments;
+        this.charges = charges;
     }
 
     @Override
     @Transactional(readOnly = true)
     public AiGatewayResponse execute(AiGatewayRequest request) {
-        Map<String, Object> slots = new HashMap<>();
-        if (request.getSlots() != null) {
-            slots.putAll(request.getSlots());
+        String userId = request.getUserId();
+        if (userId == null || userId.isBlank()) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
-
-        String userId = firstNonBlank(request.getUserId(), stringSlot(slots, "userId", "user_id"));
-        String paymentStatus = firstNonBlank(stringSlot(slots, "paymentSt", "payment_st"), "paid");
-        YearMonth billingMonth = parseYearMonth(firstNonBlank(stringSlot(slots, "billingMonth", "month"), stringSlot(slots, "billing_month")));
-
-        List<Payment> history = loadPayments(userId, paymentStatus, billingMonth);
-        if (history.isEmpty()) {
+        Map<String, Object> slots = request.getSlots() == null ? Map.of() : request.getSlots();
+        Integer paymentId = parsePaymentId(criterion(slots, "paymentId", "payment_id"));
+        String status = criterion(slots, "paymentSt", "payment_st");
+        YearMonth month = parseYearMonth(criterion(slots, "billingMonth", "billing_month", "month"));
+        Payment payment = resolvePayment(userId, paymentId, status, month);
+        if (payment == null) {
             throw new BusinessException(ErrorCode.PAYMENT_NOT_FOUND);
         }
 
-        Payment latest = history.get(0);
-        if (!hasSlot(slots, "items")) {
-            slots.put("items", toItems(history));
-        }
-        putIfMissing(slots, "paymentSt", latest.getPaymentSt(), "payment_st");
-        putIfMissing(slots, "billingMonth", latest.getPaidAt() != null ? YEAR_MONTH_FMT.format(latest.getPaidAt()) : null, "billing_month");
-        putIfMissing(slots, "chargeStatus", chargeStatusFrom(latest.getPaymentSt()), "charge_status");
-        putIfMissing(slots, "dueDate", latest.getPaidAt() != null ? latest.getPaidAt().toLocalDate().toString() : null, "due_date");
+        YearMonth transactionMonth = transactionMonth(payment);
+        Map<String, Object> facts = new HashMap<>();
+        facts.put("paymentId", payment.getPaymentId());
+        facts.put("paymentSt", payment.getPaymentSt());
+        facts.put("billingMonth", transactionMonth != null ? transactionMonth.toString() : null);
+        facts.put("chargeStatus", chargeStatus(payment, userId));
+        facts.put("paidAt", payment.getPaidAt() != null ? payment.getPaidAt().toString() : null);
+        facts.put("totalPrice", payment.getTotalPrice());
+        facts.put("paymentAmounts", PaymentAmounts.from(payment));
+        facts.put("paymentSource", Map.of("source", "payment", "as_of", Instant.now().toString()));
 
-        AiGatewayRequest enrichedRequest = AiGatewayRequest.builder()
-            .intent(request.getIntent())
-            .userId(request.getUserId())
-            .userSegment(request.getUserSegment())
-            .prompt(request.getPrompt())
-            .slots(slots)
-            .build();
-        return super.execute(enrichedRequest);
+        return super.execute(AiGatewayRequest.builder()
+            .intent(getIntent())
+            .userId(userId)
+            .slots(facts)
+            .build());
     }
 
     @Override
@@ -71,106 +72,76 @@ public class PaymentStatusUseCase extends AbstractForwardUseCase {
         return AiIntent.PAYMENT_STATUS_SUMMARY;
     }
 
-    private List<Payment> loadPayments(String userId, String paymentStatus, YearMonth month) {
-        List<Payment> base = (userId != null && !userId.isBlank())
-            ? paymentRepository.findAllByUserIdOrderByPaymentIdDesc(userId)
-            : paymentRepository.findAllByPaymentStOrderByPaymentIdDesc(paymentStatus);
-
-        return base.stream()
-            .filter(payment -> paymentStatus == null || paymentStatus.equalsIgnoreCase(payment.getPaymentSt()))
-            .filter(payment -> month == null || (payment.getPaidAt() != null && YearMonth.from(payment.getPaidAt()).equals(month)))
-            .limit(20)
-            .toList();
+    private Payment resolvePayment(String userId, Integer paymentId, String status, YearMonth month) {
+        if (paymentId != null) {
+            return payments.findByPaymentIdAndUserId(paymentId, userId)
+                .filter(payment -> status == null || status.equalsIgnoreCase(payment.getPaymentSt()))
+                .filter(payment -> month == null || month.equals(transactionMonth(payment)))
+                .orElse(null);
+        }
+        String filter = status != null ? status.toLowerCase(Locale.ROOT) : "paid";
+        return payments.findOwnedHistory(userId, filter, null,
+                month != null ? month.atDay(1).atStartOfDay() : null,
+                month != null ? month.plusMonths(1).atDay(1).atStartOfDay() : null,
+                PageRequest.of(0, 1))
+            .stream().findFirst().orElse(null);
     }
 
-    private List<Map<String, Object>> toItems(List<Payment> payments) {
-        return payments.stream().map(payment -> {
-            Map<String, Object> item = new HashMap<>();
-            item.put("payment_id", payment.getPaymentId());
-            item.put("payment_st", payment.getPaymentSt());
-            item.put("billing_month", payment.getPaidAt() != null ? YEAR_MONTH_FMT.format(payment.getPaidAt()) : null);
-            item.put("charge_status", chargeStatusFrom(payment.getPaymentSt()));
-            item.put("due_date", payment.getPaidAt() != null ? payment.getPaidAt().toLocalDate().toString() : null);
-            item.put("paid_at", payment.getPaidAt() != null ? DATE_TIME_FMT.format(payment.getPaidAt()) : null);
-            item.put("total_price", payment.getTotalPrice() != null ? payment.getTotalPrice().intValue() : null);
-            return item;
-        }).toList();
+    private YearMonth transactionMonth(Payment payment) {
+        var time = payment.getPaidAt() != null ? payment.getPaidAt() : payment.getCreatedAt();
+        return time != null ? YearMonth.from(time) : null;
     }
 
-    private String chargeStatusFrom(String paymentStatus) {
-        if (paymentStatus == null) {
-            return "UNKNOWN";
+    private String chargeStatus(Payment payment, String userId) {
+        if ("monthly_charge".equals(payment.getTargetType()) && payment.getTargetId() != null) {
+            return charges.findOwnedChargeStatus(payment.getTargetId(), userId).orElse("UNKNOWN");
         }
-        if ("paid".equalsIgnoreCase(paymentStatus)) {
-            return "PAID";
-        }
-        if ("ready".equalsIgnoreCase(paymentStatus) || "pending".equalsIgnoreCase(paymentStatus)) {
-            return "UNPAID";
-        }
-        if ("cancelled".equalsIgnoreCase(paymentStatus)) {
-            return "CANCELLED";
-        }
-        return paymentStatus.toUpperCase();
+        return "UNKNOWN";
     }
 
-    private String stringSlot(Map<String, Object> slots, String... keys) {
-        Object value = slotValue(slots, keys);
-        if (value == null) {
-            return null;
+    private String criterion(Map<String, Object> slots, String... keys) {
+        String value = firstCriterion(slots, keys);
+        if (value == null && slots.get("slots") instanceof Map<?, ?> nested) {
+            value = firstCriterion(nested, keys);
         }
-        String text = String.valueOf(value).trim();
-        return text.isEmpty() ? null : text;
+        return value;
     }
 
-    private Object slotValue(Map<String, Object> slots, String... keys) {
+    private String firstCriterion(Map<?, ?> slots, String[] keys) {
         for (String key : keys) {
-            if (slots.containsKey(key)) {
-                return slots.get(key);
+            if (slots.get(key) != null) {
+                String value = slots.get(key).toString().strip();
+                if (!value.isEmpty()) {
+                    return value;
+                }
             }
         }
         return null;
     }
 
-    private boolean hasSlot(Map<String, Object> slots, String key) {
-        return slots.containsKey(key) && slots.get(key) != null;
-    }
-
-    private void putIfMissing(Map<String, Object> slots, String key, Object value, String... aliases) {
-        if (value == null) {
-            return;
-        }
-        if (hasSlot(slots, key)) {
-            return;
-        }
-        for (String alias : aliases) {
-            if (hasSlot(slots, alias)) {
-                return;
-            }
-        }
-        slots.put(key, value);
-    }
-
-    private String firstNonBlank(String... values) {
-        for (String value : values) {
-            if (value != null && !value.isBlank()) {
-                return value.trim();
-            }
-        }
-        return null;
-    }
-
-    private YearMonth parseYearMonth(String value) {
-        if (value == null || value.isBlank()) {
+    private Integer parsePaymentId(String text) {
+        if (text == null) {
             return null;
-        }
-        String text = value.trim();
-        if (text.length() >= 7) {
-            text = text.substring(0, 7);
         }
         try {
-            return YearMonth.parse(text, YEAR_MONTH_FMT);
-        } catch (Exception e) {
+            int id = Integer.parseInt(text);
+            if (id > 0) return id;
+        } catch (NumberFormatException ignored) {
+        }
+        throw new BusinessException(ErrorCode.BAD_REQUEST);
+    }
+
+    private YearMonth parseYearMonth(String text) {
+        if (text == null) {
             return null;
+        }
+        try {
+            if (text.length() > 7) {
+                return YearMonth.from(LocalDate.parse(text));
+            }
+            return YearMonth.parse(text);
+        } catch (DateTimeParseException e) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
     }
 }
