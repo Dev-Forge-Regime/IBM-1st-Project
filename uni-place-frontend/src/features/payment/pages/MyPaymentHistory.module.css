@@ -208,6 +208,22 @@
 .detailTable th { width: 38%; color: #9a9080; font-weight: 600; }
 .detailTable td { color: #1a1a1a; font-weight: 600; word-break: break-all; }
 
+.summaryDownload { margin-top: 16px; }
+.summaryDownload button {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid #665333;
+  background: #fff;
+  color: #49381f;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.summaryDownload button:disabled { opacity: .6; cursor: wait; }
+.summaryDownload button:focus-visible { outline: 2px solid #725021; outline-offset: 2px; }
+.summaryDownload p { margin: 6px 0 0; color: #a52a24; font-size: 13px; }
+
 /* ── 룸서비스 주문 상품 ── */
 .orderItemsWrap { margin-top: 18px; padding-top: 16px; border-top: 1px solid #e8e2d6; }
 .orderItemsTitle { margin: 0 0 10px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #9a9080; }

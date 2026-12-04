@@ -7,13 +7,17 @@ export function documentDownloadMessage(error, fallback = '파일을 다운로�
 }
 
 export function isDocumentDownload(url) {
-  return /^\/(?:api\/)?(?:files\/(?:admin\/)?\d+\/download|ai\/payment\/order-form\/download\/[^/?#]+)$/.test(url);
+  return typeof url === 'string' &&
+    /^\/(?:api\/)?(?:files\/(?:admin\/)?\d+\/download|ai\/payment\/order-form\/download\/[^/?#]+)$/.test(url);
 }
 
-export async function downloadDocument(url) {
+export async function downloadDocument(url, signal) {
   if (!isDocumentDownload(url)) throw new Error('파일 주소가 올바르지 않습니다.');
 
-  const response = await api.get(url, { responseType: 'blob' });
+  const config = { responseType: 'blob' };
+  if (signal) config.signal = signal;
+  const response = await api.get(url, config);
+  if (signal?.aborted) return;
   const disposition = response.headers?.['content-disposition'] ?? '';
   const encodedFilename = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
   const plainFilename = disposition.match(/filename="([^"]+)"/i)?.[1];

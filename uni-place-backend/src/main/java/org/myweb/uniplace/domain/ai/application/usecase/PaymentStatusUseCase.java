@@ -1,9 +1,7 @@
 package org.myweb.uniplace.domain.ai.application.usecase;
 
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.YearMonth;
-import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -40,11 +38,9 @@ public class PaymentStatusUseCase extends AbstractForwardUseCase {
         if (userId == null || userId.isBlank()) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
-        Map<String, Object> slots = request.getSlots() == null ? Map.of() : request.getSlots();
-        Integer paymentId = parsePaymentId(criterion(slots, "paymentId", "payment_id"));
-        String status = criterion(slots, "paymentSt", "payment_st");
-        YearMonth month = parseYearMonth(criterion(slots, "billingMonth", "billing_month", "month"));
-        Payment payment = resolvePayment(userId, paymentId, status, month);
+        var selection = PaymentReportSelection.from(request.getSlots());
+        String status = PaymentReportSelection.criterion(request.getSlots(), "paymentSt", "payment_st");
+        Payment payment = resolvePayment(userId, selection.id(), status, selection.month());
         if (payment == null) {
             throw new BusinessException(ErrorCode.PAYMENT_NOT_FOUND);
         }
@@ -97,51 +93,5 @@ public class PaymentStatusUseCase extends AbstractForwardUseCase {
             return charges.findOwnedChargeStatus(payment.getTargetId(), userId).orElse("UNKNOWN");
         }
         return "UNKNOWN";
-    }
-
-    private String criterion(Map<String, Object> slots, String... keys) {
-        String value = firstCriterion(slots, keys);
-        if (value == null && slots.get("slots") instanceof Map<?, ?> nested) {
-            value = firstCriterion(nested, keys);
-        }
-        return value;
-    }
-
-    private String firstCriterion(Map<?, ?> slots, String[] keys) {
-        for (String key : keys) {
-            if (slots.get(key) != null) {
-                String value = slots.get(key).toString().strip();
-                if (!value.isEmpty()) {
-                    return value;
-                }
-            }
-        }
-        return null;
-    }
-
-    private Integer parsePaymentId(String text) {
-        if (text == null) {
-            return null;
-        }
-        try {
-            int id = Integer.parseInt(text);
-            if (id > 0) return id;
-        } catch (NumberFormatException ignored) {
-        }
-        throw new BusinessException(ErrorCode.BAD_REQUEST);
-    }
-
-    private YearMonth parseYearMonth(String text) {
-        if (text == null) {
-            return null;
-        }
-        try {
-            if (text.length() > 7) {
-                return YearMonth.from(LocalDate.parse(text));
-            }
-            return YearMonth.parse(text);
-        } catch (DateTimeParseException e) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST);
-        }
     }
 }
