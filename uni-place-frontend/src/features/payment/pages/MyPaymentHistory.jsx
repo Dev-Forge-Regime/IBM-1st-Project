@@ -38,8 +38,23 @@ const TYPE_OPTIONS = [
   { value: 'order', label: '룸서비스' },
 ];
 
-const monthFormatter = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: 'numeric' });
+const SEOUL = 'Asia/Seoul';
+const monthFormatter = new Intl.DateTimeFormat('ko-KR', { timeZone: SEOUL, year: 'numeric', month: 'numeric' });
+const dateParts = { timeZone: SEOUL, year: 'numeric', month: 'numeric', day: 'numeric' };
+const paymentDateFormat = new Intl.DateTimeFormat('ko-KR', { ...dateParts, hour: '2-digit', minute: '2-digit' });
+const paymentDetailDateFormat = new Intl.DateTimeFormat('ko-KR', {
+  ...dateParts, hour: 'numeric', minute: '2-digit', second: '2-digit',
+});
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, i) => i + 1);
+
+function formatPaymentDate(value, formatter, fallback) {
+  if (typeof value !== 'string' || !value) return fallback;
+  // Spring LocalDateTime values are Seoul wall times. Older payloads can include an offset.
+  const iso = value.replace(' ', 'T');
+  const seoulTime = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}+09:00`;
+  const timestamp = Date.parse(seoulTime);
+  return Number.isFinite(timestamp) ? formatter.format(timestamp) : fallback;
+}
 
 function currentSeoulMonth() {
   const parts = monthFormatter.formatToParts();
@@ -133,15 +148,8 @@ function PaymentDetailModal({ payment, onClose, inlineMode }) {
     { label: '주문번호', value: payment.merchantUid ?? '-' },
     { label: 'PG 거래번호', value: payment.providerPaymentId ?? '-' },
     {
-      label: payment.paymentSt === 'paid' ? '결제일시'
-           : payment.paymentSt === 'cancelled' ? '취소일시'
-           : payment.paymentSt === 'failed' ? '실패일시'
-           : '요청일시',
-      value: payment.paidAt
-        ? new Date(payment.paidAt).toLocaleString('ko-KR')
-        : payment.createdAt
-          ? new Date(payment.createdAt).toLocaleString('ko-KR')
-          : '-',
+      label: payment.paidAt ? '결제일시' : '요청일시',
+      value: formatPaymentDate(payment.paidAt || payment.createdAt, paymentDetailDateFormat, '-'),
     },
   ];
 
@@ -446,11 +454,7 @@ export default function MyPaymentHistory({ inlineMode = false }) {
                       {TARGET_TYPE_LABEL[p.targetType] ?? p.targetType}
                     </span>
                     <span className={styles.itemDate}>
-                      {p.paidAt
-                        ? new Date(p.paidAt).toLocaleString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-                        : p.createdAt
-                          ? new Date(p.createdAt).toLocaleString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-                          : ''}
+                      {formatPaymentDate(p.paidAt || p.createdAt, paymentDateFormat, '')}
                     </span>
                   </span>
                   <span className={styles.itemRight}>
