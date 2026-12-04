@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.util.*;
 
 /**
@@ -58,6 +59,7 @@ public class AiToolExecutor {
                                                         intOr(args, "days", 7), intOr(args, "limit", 3)));
                 case "list_rooms_for_embedding"    -> rows(publicReads.roomsForEmbedding());
                 case "list_low_stock_alerts"       -> rows(publicReads.lowStockAlerts());
+                case "read_billing_report"         -> readBillingReport(args, userId);
                 case "classify_complain_priority"  -> AiToolResponse.fail("관리자 API를 통해 처리됩니다.");
                 default -> {
                     log.warn("[AiToolExecutor] Unsupported tool");
@@ -74,6 +76,26 @@ public class AiToolExecutor {
                 e.getClass().getSimpleName(), MDC.get(RequestIdFilter.MDC_KEY));
             return AiToolResponse.fail("도구 실행 중 오류가 발생했습니다.");
         }
+    }
+
+    private AiToolResponse readBillingReport(Map<String, Object> args, String userId) {
+        if (userId == null || userId.isBlank() || userRepository.findById(userId)
+            .filter(user -> user.canLogin() && user.getUserRole() == UserRole.admin).isEmpty()) {
+            return AiToolResponse.authRequired();
+        }
+        String month = getString(args, "month");
+        if (month == null || !month.matches("[1-9][0-9]{3}-(0[1-9]|1[0-2])")) {
+            return AiToolResponse.fail("INVALID_BILLING_MONTH");
+        }
+        YearMonth period = YearMonth.parse(month);
+        String building = getString(args, "buildingName");
+        var charges = jdbcTemplate.queryForList(AiBillingReportQueries.CHARGES, month, building, building);
+        var payments = jdbcTemplate.queryForList(AiBillingReportQueries.PAYMENTS, period.atDay(1).atStartOfDay(),
+            period.plusMonths(1).atDay(1).atStartOfDay(), building, building);
+        if (charges.size() > AiBillingReportQueries.MAX_ROWS || payments.size() > AiBillingReportQueries.MAX_ROWS) {
+            return AiToolResponse.fail("BILLING_REPORT_TOO_LARGE");
+        }
+        return AiToolResponse.ok(List.of(), Map.of("charges", convertRows(charges), "payments", convertRows(payments)));
     }
 
     // ── 어드민 SQL 실행 (requiresAuth 우회 — ADMIN 엔드포인트 전용) ──────────
