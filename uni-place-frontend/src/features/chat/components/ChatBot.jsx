@@ -9,7 +9,7 @@ import TourReservationList from '../../reservation/pages/TourReservationList';
 import Modal from '../../../shared/components/Modal/Modal';
 import styles from './ChatBot.module.css';
 import PolicySources from './PolicySources';
-import { useChat, speakText } from '../hooks/useChat';
+import { useChat } from '../hooks/useChat';
 import { documentDownloadMessage, downloadDocument, isDocumentDownload } from '../api/downloadDocument';
 import chatbotIcon from './horse_only.png';
 import chatbotFabIcon from './chatbot_icon_final.png';
@@ -451,6 +451,11 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
     }, 80);
   }
 
+  function onClose() {
+    exitMode();
+    setOpen(false);
+  }
+
   function onKeyDown(e) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -539,13 +544,7 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
                 cursor: 'pointer',
               }
         }
-        onClick={
-          open
-            ? function () {
-                setOpen(false);
-              }
-            : onOpen
-        }
+        onClick={open ? onClose : onOpen}
         aria-label={open ? '챗봇 닫기' : 'AI 챗봇 열기'}
       >
         {open ? (
@@ -627,9 +626,7 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
               </button>
               <button
                 className={styles.iconBtn}
-                onClick={function () {
-                  setOpen(false);
-                }}
+                onClick={onClose}
                 title="닫기"
               >
                 <svg
@@ -684,7 +681,7 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
               })
             )}
             {loading && <TypingIndicator />}
-            {error && <div className={styles.errorMsg}>⚠️ {error}</div>}
+            {error && <div className={styles.errorMsg} role="alert">⚠️ {error}</div>}
             <div ref={bottomRef} />
           </div>
 
