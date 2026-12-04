@@ -1,5 +1,5 @@
 // dt 2
-// App.js
+// App.jsx
 import React, { useEffect } from 'react';
 import './app/styles/globals.css';
 
