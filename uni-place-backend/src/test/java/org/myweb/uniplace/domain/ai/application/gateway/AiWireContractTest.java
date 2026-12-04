@@ -122,9 +122,7 @@ class AiWireContractTest {
     }
 
     private AiGatewayResponse searchPolicy(String userId, String role, String prompt) {
-        var principal = new AuthUser(userId, role);
-        var auth = UsernamePasswordAuthenticationToken.authenticated(principal, null, principal.getAuthorities());
-        SecurityContextHolder.getContext().setAuthentication(auth);
+        authenticate(userId, role);
         try {
             return gateway.execute(AiGatewayRequest.builder()
                 .intent(AI_AGENT_RAG_SEARCH).userId(userId).prompt(prompt)
@@ -132,6 +130,12 @@ class AiWireContractTest {
         } finally {
             SecurityContextHolder.clearContext();
         }
+    }
+
+    private static void authenticate(String userId, String role) {
+        var principal = new AuthUser(userId, role);
+        SecurityContextHolder.getContext().setAuthentication(
+            UsernamePasswordAuthenticationToken.authenticated(principal, null, principal.getAuthorities()));
     }
 
     @Test
@@ -153,9 +157,7 @@ class AiWireContractTest {
         when(administrator.canLogin()).thenReturn(true);
         when(administrator.getUserRole()).thenReturn(UserRole.admin);
         when(users.findById(userId)).thenReturn(Optional.of(administrator));
-        var principal = new AuthUser(userId, "admin");
-        SecurityContextHolder.getContext().setAuthentication(
-            UsernamePasswordAuthenticationToken.authenticated(principal, null, principal.getAuthorities()));
+        authenticate(userId, "admin");
         try {
             assertThat(json.valueToTree(gateway.execute(suggestions).getMetadata())
                 .at("/suggestions/0/prod_nm").asText()).isEqualTo("테스트 비품");
@@ -386,6 +388,26 @@ class AiWireContractTest {
     }
 
     @Test
+    @EnabledIfEnvironmentVariable(named = "UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN", matches = ".+")
+    void adminDocumentChatRequiresTheCurrentAdministrator() {
+        var account = mock(User.class);
+        when(account.canLogin()).thenReturn(true);
+        when(account.getUserRole()).thenReturn(UserRole.admin);
+        when(users.findById(USER)).thenReturn(Optional.of(account));
+        var request = request(ADMIN_CHATBOT, Map.of());
+        authenticate(USER, "admin");
+        try {
+            assertThat(gateway.execute(request).getAnswer()).contains("관리자 AI에게");
+            when(account.getUserRole()).thenReturn(UserRole.tenant);
+            assertThatThrownBy(() -> gateway.execute(request)).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN", matches = ".+")
     void springPaymentAmountsAndLegacyTotalPriceRoundTrip() {
         var payment = Payment.builder().paymentId(34).userId(USER).serviceGoodsId(1).currency("KRW")
                 .targetType("monthly_charge").totalPrice(new BigDecimal("2147483648")).capturedPrice(BigDecimal.ZERO)
@@ -393,18 +415,29 @@ class AiWireContractTest {
         var payments = mock(PaymentRepository.class);
         when(payments.findByPaymentIdAndUserId(34, USER)).thenReturn(Optional.of(payment));
         var useCase = new PaymentSummaryUseCase(gateway, payments, mock(ServiceGoodsRepository.class));
-        var response = PaymentSummaryResponse.from(useCase.execute(request(PAYMENT_SUMMARY_DOCUMENT,
-                Map.of("paymentId", 34, "totalPrice", 1))));
-        JsonNode amounts = json.valueToTree(response.getPaymentAmounts());
-        assertThat(amounts).isEqualTo(json.valueToTree(MyPaymentResponse.from(payment).getPaymentAmounts()));
-        assertThat(response.getSummary()).contains("요청 금액: 2,147,483,648원", "실결제금액: 0원");
-        assertThat(json.valueToTree(response.getPaymentSource()).path("source").asText()).isEqualTo("payment");
+        var account = mock(User.class);
+        when(account.canLogin()).thenReturn(true);
+        when(users.findById(USER)).thenReturn(Optional.of(account));
+        var legacyRequest = request(PAYMENT_SUMMARY_DOCUMENT, Map.of("totalPrice", 0));
+        assertThatThrownBy(() -> gateway.execute(legacyRequest)).isInstanceOfSatisfying(BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.UNAUTHORIZED));
+        authenticate(USER, "tenant");
+        try {
+            var response = PaymentSummaryResponse.from(useCase.execute(request(PAYMENT_SUMMARY_DOCUMENT,
+                    Map.of("paymentId", 34, "totalPrice", 1))));
+            JsonNode amounts = json.valueToTree(response.getPaymentAmounts());
+            assertThat(amounts).isEqualTo(json.valueToTree(MyPaymentResponse.from(payment).getPaymentAmounts()));
+            assertThat(response.getSummary()).contains("요청 금액: 2,147,483,648원", "실결제금액: 0원");
+            assertThat(json.valueToTree(response.getPaymentSource()).path("source").asText()).isEqualTo("payment");
 
-        var legacy = PaymentSummaryResponse.from(gateway.execute(request(PAYMENT_SUMMARY_DOCUMENT, Map.of("totalPrice", 0))));
-        var legacyAmounts = json.valueToTree(legacy.getPaymentAmounts());
-        assertThat(legacyAmounts.path("requested").asText()).isEqualTo("0");
-        assertThat(legacyAmounts.path("captured").isNull()).isTrue();
-        assertThat(legacy.getSummary()).contains("요청 금액: 0원", "실결제금액: -");
+            var legacy = PaymentSummaryResponse.from(gateway.execute(legacyRequest));
+            var legacyAmounts = json.valueToTree(legacy.getPaymentAmounts());
+            assertThat(legacyAmounts.path("requested").asText()).isEqualTo("0");
+            assertThat(legacyAmounts.path("captured").isNull()).isTrue();
+            assertThat(legacy.getSummary()).contains("요청 금액: 0원", "실결제금액: -");
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     private AiGatewayRequest request(AiIntent intent, Map<String, Object> slots) {
