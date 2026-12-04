@@ -7,13 +7,14 @@ function unwrap(response) {
   return response?.data?.data ?? response?.data ?? {};
 }
 
-async function recoverOrderForm(requestId) {
+async function recoverOrderForm(requestId, signal) {
   if (!requestId) return null;
 
   let result;
   try {
-    result = unwrap(await api.get(`${formPath}/requests/${encodeURIComponent(requestId)}`));
+    result = unwrap(await api.get(`${formPath}/requests/${encodeURIComponent(requestId)}`, { signal }));
   } catch (error) {
+    if (signal?.aborted) throw error;
     const status = error?.response?.status;
     // A mixed deployment can still use the original idempotent POST.
     if (!status || status === 404 || status >= 500) return null;
@@ -41,18 +42,19 @@ export function orderFormRegenerationMessage(error) {
   return error?.response?.status === 410 ? expiredDocumentMessage : null;
 }
 
-export async function requestOrderForm(payload, { recoverFirst = false } = {}) {
+export async function requestOrderForm(payload, { recoverFirst = false, signal } = {}) {
   if (recoverFirst) {
-    const recovered = await recoverOrderForm(payload.requestId);
+    const recovered = await recoverOrderForm(payload.requestId, signal);
     if (recovered) return recovered;
   }
 
   try {
-    return unwrap(await api.post(formPath, payload));
+    return unwrap(await api.post(formPath, payload, { signal }));
   } catch (error) {
+    if (signal?.aborted) throw error;
     const status = error?.response?.status;
     if (status && status < 500 && status !== 408) throw error;
-    const recovered = await recoverOrderForm(payload.requestId);
+    const recovered = await recoverOrderForm(payload.requestId, signal);
     if (recovered) return recovered;
     throw error;
   }

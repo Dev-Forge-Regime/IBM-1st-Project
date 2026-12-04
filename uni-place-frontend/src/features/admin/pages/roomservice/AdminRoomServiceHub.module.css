@@ -60,13 +60,32 @@
   margin: 0;
 }
 
-.right {
-  min-width: 44px;
-  min-height: 44px;
+.orderSection {
+  background: #fffdf9;
+  border: 1px solid var(--border);
+  padding: 18px;
+  margin-bottom: 16px;
+}
+
+.orderSection h2 {
+  font-size: 17px;
+  margin: 0 0 12px;
+}
+
+.orderActions {
   display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.orderActions label {
+  display: grid;
+  gap: 4px;
+  max-width: 100%;
+  color: #4a4033;
+  font-size: 13px;
+  font-weight: 600;
 }
 .buildingSelect {
   padding: 8px 12px;
@@ -76,31 +95,73 @@
   font-size: 13px;
   color: #4a4033;
   cursor: pointer;
-  min-width: 140px;
+  width: 12rem;
+  max-width: 100%;
 }
 .buildingSelect:focus {
   border-color: #b8945a;
   outline: none;
 }
-.orderFormBtn {
+.orderFormBtn,
+.cancelReview {
   padding: 8px 18px;
-  border: 1.5px solid #b8945a;
+  border: 1.5px solid #765624;
   border-radius: 8px;
-  background: #b8945a;
+  background: #765624;
   color: #fff;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.2s;
-  white-space: nowrap;
 }
 .orderFormBtn:hover:not(:disabled) {
-  background: #a07a3a;
-  border-color: #a07a3a;
+  background: #5f451b;
+  border-color: #5f451b;
 }
-.orderFormBtn:disabled {
+.cancelReview {
+  color: #5f451b;
+  background: #fffdf9;
+}
+.orderFormBtn:disabled,
+.cancelReview:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.orderReview {
+  margin-top: 16px;
+}
+
+.orderTable {
+  margin-bottom: 12px;
+}
+
+.orderTable table {
+  width: 100%;
+  font-size: 13px;
+  border-collapse: collapse;
+}
+
+.orderTable th,
+.orderTable td {
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.orderTable th:first-child {
+  text-align: left;
+}
+
+.orderNotice {
+  color: #534632;
+  font-size: 13px;
+  margin: 10px 0 0;
+}
+
+.orderNotice:empty {
+  margin: 0;
 }
 
 .tabs {

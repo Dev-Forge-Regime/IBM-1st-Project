@@ -104,10 +104,10 @@ public class PaymentOrderSuggestionUseCase extends AbstractForwardUseCase {
                 item.put("building_id", currentBuildingId);
                 item.put("prod_id", product.getProdId());
                 item.put("prod_nm", product.getProdNm());
-                item.put("prod_price", product.getProdPrice() != null ? product.getProdPrice().intValue() : 0);
+                item.put("prod_price", product.getProdPrice() != null ? product.getProdPrice() : BigDecimal.ZERO);
                 item.put("prod_stock", stock.getValue());
                 item.put("affiliate_id", product.getAffiliateId());
-                item.put("paid_amount", monthlyPaidTotal.intValue());
+                item.put("paid_amount", monthlyPaidTotal);
                 items.add(item);
             }
         }
