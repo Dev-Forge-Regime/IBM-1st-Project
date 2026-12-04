@@ -19,9 +19,9 @@
 - `backend-secrets` in namespace `uniplace`
 - `ai-secrets` in namespace `uniplace`
 
-Use the same `AI_INTERNAL_TOKEN` in both secrets. When rolling out purchase order authentication,
-deploy the Spring version that forwards the token and order owner before the FastAPI version that
-requires them.
+Use the same `AI_INTERNAL_TOKEN` in both secrets. For purchase orders, payment summaries and
+administrator chat, deploy the Spring version that forwards the token and authenticated account before
+the FastAPI version that requires them.
 
 ## 3) Apply Argo CD applications
 ```bash
