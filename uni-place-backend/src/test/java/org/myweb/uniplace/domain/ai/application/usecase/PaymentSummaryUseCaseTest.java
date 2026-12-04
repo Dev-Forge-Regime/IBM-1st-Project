@@ -1,6 +1,6 @@
 package org.myweb.uniplace.domain.ai.application.usecase;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDateTime;

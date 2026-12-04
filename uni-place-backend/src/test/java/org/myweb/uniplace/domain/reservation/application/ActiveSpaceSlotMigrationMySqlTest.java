@@ -5,7 +5,7 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Testcontainers(disabledWithoutDocker = true)
 class ActiveSpaceSlotMigrationMySqlTest {
     @Container
-    static final MySQLContainer<?> mysql = new MySQLContainer<>("mysql:8.4");
+    static final MySQLContainer mysql = new MySQLContainer("mysql:8.4");
 
     @Test
     void upgradePreservesActiveAndHistoricalBookingsForTheSameSlot() {

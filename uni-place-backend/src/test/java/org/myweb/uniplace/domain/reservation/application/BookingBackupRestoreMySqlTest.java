@@ -6,7 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -17,10 +17,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @Testcontainers(disabledWithoutDocker = true, parallel = true)
 class BookingBackupRestoreMySqlTest {
     @Container
-    private static final MySQLContainer<?> SOURCE = new MySQLContainer<>("mysql:8.4");
+    private static final MySQLContainer SOURCE = new MySQLContainer("mysql:8.4");
 
     @Container
-    private static final MySQLContainer<?> RESTORED = new MySQLContainer<>("mysql:8.4");
+    private static final MySQLContainer RESTORED = new MySQLContainer("mysql:8.4");
 
     @Test
     void restoresThePreviousSchemaBeforeUpgradingBookingsAndPrivateDocuments() throws Exception {
@@ -96,7 +96,7 @@ class BookingBackupRestoreMySqlTest {
                 """, building, space, owner)).isInstanceOf(DuplicateKeyException.class);
     }
 
-    private static DriverManagerDataSource dataSource(MySQLContainer<?> mysql) {
+    private static DriverManagerDataSource dataSource(MySQLContainer mysql) {
         return new DriverManagerDataSource(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword());
     }
 }
