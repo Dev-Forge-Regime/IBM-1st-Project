@@ -1,7 +1,7 @@
 // 경로: org/myweb/uniplace/global/slack/SlackNotificationService.java
 package org.myweb.uniplace.global.slack;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.myweb.uniplace.global.config.SlackProperties;
