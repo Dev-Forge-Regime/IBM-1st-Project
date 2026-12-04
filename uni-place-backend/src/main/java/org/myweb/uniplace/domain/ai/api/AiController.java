@@ -1,7 +1,7 @@
 package org.myweb.uniplace.domain.ai.api;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -332,10 +332,10 @@ public class AiController {
                     .build();
 
                 String geoJson = restClient.get().uri(zigbangUrl).retrieve().body(String.class);
-                com.fasterxml.jackson.databind.JsonNode geoNode = objectMapper.readTree(geoJson);
+                tools.jackson.databind.JsonNode geoNode = objectMapper.readTree(geoJson);
                 java.util.List<String> itemIds = new java.util.ArrayList<>();
                 if (geoNode.has("items")) {
-                    for (com.fasterxml.jackson.databind.JsonNode item : geoNode.get("items")) {
+                    for (tools.jackson.databind.JsonNode item : geoNode.get("items")) {
                         String id = item.has("item_id") ? item.get("item_id").asText()
                                   : item.has("id")      ? item.get("id").asText() : null;
                         if (id != null) itemIds.add(id);
@@ -347,9 +347,9 @@ public class AiController {
                     String detailUrl = "https://apis.zigbang.com/v2/items?item_ids=" +
                         String.join(",", itemIds) + "&domain=zigbang&withCoords=true&withTags=true&withPhotos=true";
                     String detailJson = restClient.get().uri(detailUrl).retrieve().body(String.class);
-                    com.fasterxml.jackson.databind.JsonNode detailNode = objectMapper.readTree(detailJson);
+                    tools.jackson.databind.JsonNode detailNode = objectMapper.readTree(detailJson);
                     if (detailNode.has("items")) {
-                        for (com.fasterxml.jackson.databind.JsonNode item : detailNode.get("items")) {
+                        for (tools.jackson.databind.JsonNode item : detailNode.get("items")) {
                             long rent = item.has("rent") ? item.get("rent").asLong() : 0;
                             if (rent <= 0) continue;
                             double area = item.has("전용면적") ? item.get("전용면적").asDouble()
@@ -398,9 +398,9 @@ public class AiController {
                         .defaultHeader("Referer", "https://www.dabangapp.com/")
                         .build();
                     String dabangJson = rc.get().uri(dabangUrl).retrieve().body(String.class);
-                    com.fasterxml.jackson.databind.JsonNode node = objectMapper.readTree(dabangJson);
+                    tools.jackson.databind.JsonNode node = objectMapper.readTree(dabangJson);
                     if (node.has("rooms")) {
-                        for (com.fasterxml.jackson.databind.JsonNode item : node.get("rooms")) {
+                        for (tools.jackson.databind.JsonNode item : node.get("rooms")) {
                             long rent = item.has("rent") ? item.get("rent").asLong() : 0;
                             if (rent <= 0) continue;
                             double area = item.has("area") ? item.get("area").asDouble() : 0;

@@ -12,14 +12,14 @@ import org.myweb.uniplace.domain.property.application.BuildingService;
 import org.myweb.uniplace.domain.property.application.RoomServiceImpl;
 import org.myweb.uniplace.domain.property.domain.entity.Room;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Page;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -34,7 +34,7 @@ import static org.mockito.Mockito.when;
 class ContractRenewalCandidatesMySqlTest {
 
     @Container
-    private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4");
+    private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4");
     private static final int BUILDING = 730001;
     private static final int OTHER_BUILDING = 730002;
     private static final int DELETED_BUILDING = 730003;

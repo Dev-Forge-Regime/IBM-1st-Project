@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM gradle:8.11.1-jdk21 AS build
+FROM gradle:8.14.4-jdk21 AS build
 WORKDIR /app
 COPY . .
 RUN gradle clean bootJar --no-daemon

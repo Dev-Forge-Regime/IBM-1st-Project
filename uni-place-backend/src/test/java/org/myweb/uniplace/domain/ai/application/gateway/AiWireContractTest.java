@@ -1,7 +1,7 @@
 package org.myweb.uniplace.domain.ai.application.gateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -374,7 +374,7 @@ class AiWireContractTest {
              "floor":3,"minRoomSize":22.1,"maxRoomSize":22.3}
             """, org.myweb.uniplace.domain.ai.api.dto.request.RoomSearchRequest.class);
         var response = RoomSearchResponse.from(new RoomAvailabilityUseCase(gateway, rooms, buildings)
-                .execute(request(ROOM_AVAILABILITY_SEARCH, json.convertValue(body, new com.fasterxml.jackson.core.type.TypeReference<>() {}))));
+                .execute(request(ROOM_AVAILABILITY_SEARCH, json.convertValue(body, new tools.jackson.core.type.TypeReference<>() {}))));
 
         var recommendation = json.valueToTree(response.getRecommendations()).get(0);
         assertThat(recommendation.path("room_id").intValue()).isEqualTo(73);

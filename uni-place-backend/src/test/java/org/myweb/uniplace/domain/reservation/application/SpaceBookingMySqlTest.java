@@ -46,15 +46,15 @@ import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.security.AuthUser;
 import org.myweb.uniplace.global.slack.SlackNotificationService;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.Pageable;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -73,7 +73,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
         SpaceReservationConflictPolicyImpl.class})
 @Testcontainers(disabledWithoutDocker = true)
 class SpaceBookingMySqlTest {
-    @Container static final MySQLContainer<?> mysql = new MySQLContainer<>("mysql:8.4");
+    @Container static final MySQLContainer mysql = new MySQLContainer("mysql:8.4");
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry r) {
         r.add("spring.datasource.url", mysql::getJdbcUrl);
