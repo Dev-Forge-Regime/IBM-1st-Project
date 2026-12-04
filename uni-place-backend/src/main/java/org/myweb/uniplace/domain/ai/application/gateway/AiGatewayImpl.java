@@ -79,6 +79,7 @@ public class AiGatewayImpl implements AiGateway {
                         if (status == 400) throw new BusinessException(ErrorCode.AI_ORDER_REQUEST_INVALID);
                         if (status == 409) throw new BusinessException(ErrorCode.AI_ORDER_REQUEST_CONFLICT);
                         if (status == 410) throw new BusinessException(ErrorCode.AI_DOCUMENT_EXPIRED);
+                        if (status == 503) throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
                     }
                     throw new AiServiceException(status);
                 })
