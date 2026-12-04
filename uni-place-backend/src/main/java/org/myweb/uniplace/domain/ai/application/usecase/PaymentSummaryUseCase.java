@@ -15,6 +15,7 @@ import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
 import org.myweb.uniplace.domain.payment.repository.ServiceGoodsRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -73,9 +74,11 @@ public class PaymentSummaryUseCase extends AbstractForwardUseCase {
         if (selection.id() != null) {
             return payments.findByPaymentIdAndUserId(selection.id(), userId).orElse(null);
         }
-        return payments.findAllByUserIdOrderByPaymentIdDesc(userId).stream()
-            .filter(payment -> selection.month() == null || (payment.getPaidAt() != null
-                && YearMonth.from(payment.getPaidAt()).equals(selection.month())))
-            .findFirst().orElse(null);
+        var month = selection.month();
+        return payments.findOwnedHistory(userId, null, null,
+                month != null ? month.atDay(1).atStartOfDay() : null,
+                month != null ? month.plusMonths(1).atDay(1).atStartOfDay() : null,
+                PageRequest.of(0, 1))
+            .stream().findFirst().orElse(null);
     }
 }

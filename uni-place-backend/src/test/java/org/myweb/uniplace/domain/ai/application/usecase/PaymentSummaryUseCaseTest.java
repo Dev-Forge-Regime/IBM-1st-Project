@@ -3,6 +3,7 @@ package org.myweb.uniplace.domain.ai.application.usecase;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -20,6 +21,9 @@ import org.myweb.uniplace.domain.payment.repository.ServiceGoodsRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.mockito.ArgumentCaptor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -73,12 +77,26 @@ class PaymentSummaryUseCaseTest {
         assertThatThrownBy(() -> summary.execute(request(null, Map.of("userId", "tenant", "paymentId", 34))))
                 .isInstanceOfSatisfying(BusinessException.class,
                         error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.UNAUTHORIZED));
-        when(payments.findAllByUserIdOrderByPaymentIdDesc("tenant"))
-                .thenReturn(List.of(Payment.builder().paymentId(34).build()));
+        when(payments.findOwnedHistory("tenant", null, null, LocalDateTime.parse("2026-12-01T00:00"),
+                LocalDateTime.parse("2027-01-01T00:00"), PageRequest.of(0, 1))).thenReturn(Page.empty());
         assertThatThrownBy(() -> summary.execute(request("tenant", Map.of("month", "2026-12"))))
                 .isInstanceOfSatisfying(BusinessException.class,
                         error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_NOT_FOUND));
         verifyNoInteractions(gateway);
+    }
+
+    @Test void monthlyExportUsesTheOwnedHistoryWindowAndKeepsAnUnpaidDateEmpty() {
+        var start = LocalDateTime.parse("2026-12-01T00:00");
+        var pending = Payment.builder().paymentId(42).userId("tenant").serviceGoodsId(1).currency("KRW")
+                .paymentSt("pending").createdAt(start).totalPrice(BigDecimal.ZERO).build();
+        when(payments.findOwnedHistory("tenant", null, null, start, start.plusMonths(1), PageRequest.of(0, 1)))
+                .thenReturn(new PageImpl<>(List.of(pending)));
+        summary.execute(request("tenant", Map.of("month", "2026-12")));
+        var sent = ArgumentCaptor.forClass(AiGatewayRequest.class);
+        verify(gateway).execute(sent.capture());
+        assertThat(sent.getValue().getSlots()).containsEntry("payment_id", 42).containsEntry("month", "2026-12")
+                .containsEntry("paid_at", null).containsEntry("payment_st", "pending");
+        verify(payments, never()).findAllByUserIdOrderByPaymentIdDesc("tenant");
     }
 
     private AiGatewayRequest request(String userId, Map<String, Object> slots) {

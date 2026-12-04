@@ -64,6 +64,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @DataJpaTest(showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -138,6 +139,40 @@ class SpaceBookingMySqlTest {
         assertThat(available()).doesNotContain(start).contains(start.plusHours(2));
         reservations.cancel(TENANT, booking.getReservationId());
         assertThat(available()).contains(start);
+    }
+
+    @Test void requestLookupReadsAStoredBookingWithoutRecreatingIt() {
+        String key = "e".repeat(32);
+        int reservationId = 987603;
+        var other = new AuthUser("booking-lookup-other", "tenant");
+        jdbc.update("""
+                INSERT INTO users (user_id,user_nm,user_email,user_pwd,user_birth,user_tel,user_role)
+                VALUES (?, 'Other', 'lookup-other@example.invalid', 'unused', '2000-01-01', '001', 'tenant')
+                """, other.getUserId());
+        jdbc.update("""
+                INSERT INTO space_reservations
+                    (reservation_id,building_id,space_id,user_id,sr_start_at,sr_end_at,sr_no_people,sr_st)
+                VALUES (?, ?, ?, ?, ?, ?, 2, 'confirmed')
+                """, reservationId, building, space, TENANT.getUserId(), start, start.plusHours(2));
+        jdbc.update("""
+                INSERT INTO space_reservation_requests (user_id,idempotency_key,reservation_id) VALUES (?, ?, ?)
+                """, TENANT.getUserId(), key, reservationId);
+
+        var existing = reservations.findByRequestKey(TENANT, key);
+        assertThat(existing.getReservationId()).isEqualTo(reservationId);
+        assertThat(existing.getSrSt()).isEqualTo(SpaceReservationStatus.confirmed);
+        assertThat(existing.getSrStartAt()).isEqualTo(start);
+        assertThatThrownBy(() -> reservations.findByRequestKey(other, key)).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.SPACE_RESERVATION_NOT_FOUND));
+        assertThatThrownBy(() -> reservations.findByRequestKey(TENANT, "invalid")).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.BAD_REQUEST));
+
+        jdbc.update("UPDATE space_reservations SET sr_st = 'cancelled' WHERE reservation_id = ?", reservationId);
+        entityManager.clear();
+        assertThat(reservations.findByRequestKey(TENANT, key).getSrSt()).isEqualTo(SpaceReservationStatus.cancelled);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM space_reservation_requests WHERE user_id = ?",
+                Integer.class, TENANT.getUserId())).isEqualTo(1);
+        verifyNoInteractions(notifications, slack);
     }
 
     @Test void loadsThreeSpacesInOneReservationQueryAndKeepsConflictsIsolated() {

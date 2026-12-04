@@ -29,7 +29,7 @@ public class AiGatewayImpl implements AiGateway {
 
     private static final Set<AiIntent> POLICY_SEARCH_INTENTS = EnumSet.of(
         AiIntent.AI_AGENT_RAG_SEARCH, AiIntent.AI_AGENT_CHATBOT, AiIntent.GENERAL_QA,
-        AiIntent.ADMIN_CHATBOT, AiIntent.VOICE_CHATBOT
+        AiIntent.VOICE_CHATBOT
     );
 
     private final RestClient restClient;
@@ -56,11 +56,13 @@ public class AiGatewayImpl implements AiGateway {
         AiIntent intent = request == null ? null : request.getIntent();
         boolean reservationRecommendation = intent == AiIntent.COMMON_SPACE_RECOMMEND;
         boolean purchaseOrder = intent == AiIntent.PAYMENT_ORDER_SUGGESTION || intent == AiIntent.PAYMENT_ORDER_FORM_CREATE;
+        boolean adminChat = intent == AiIntent.ADMIN_CHATBOT;
+        boolean protectedDocumentCall = purchaseOrder || adminChat || intent == AiIntent.PAYMENT_SUMMARY_DOCUMENT;
         String path = resolvePath(request);
-        String orderOwner = purchaseOrder ? requireOrderOwner(request, path) : null;
+        String owner = protectedDocumentCall ? requireDocumentOwner(request, path, purchaseOrder || adminChat) : null;
         if (!StringUtils.hasText(properties.getBaseUrl())) {
             if (reservationRecommendation) throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
-            if (purchaseOrder) throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
+            if (protectedDocumentCall) throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
             throw new AiServiceException(Reason.NOT_CONFIGURED);
         }
 
@@ -71,9 +73,10 @@ public class AiGatewayImpl implements AiGateway {
                 .contentType(MediaType.APPLICATION_JSON)
                 .header("X-AI-Contract-Version", properties.getContractVersion())
                 .headers(headers -> {
-                    if (purchaseOrder) {
+                    if (protectedDocumentCall) {
                         headers.set("X-Internal-Token", internalToken);
-                        headers.set("X-Order-Owner", orderOwner);
+                        headers.set(purchaseOrder ? "X-Order-Owner" : "X-Document-Owner", owner);
+                        if (adminChat) headers.set("X-Policy-Role", "admin");
                     } else {
                         addPolicyRole(headers, request, path);
                     }
@@ -86,7 +89,7 @@ public class AiGatewayImpl implements AiGateway {
                     if (reservationRecommendation && (responseStatus.is5xxServerError() || status == 408 || status == 429)) {
                         throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
                     }
-                    if (purchaseOrder && (status == 401 || status == 403 || status == 503)) {
+                    if (protectedDocumentCall && (status == 401 || status == 403 || status == 503)) {
                         throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
                     }
                     if (intent == AiIntent.PAYMENT_ORDER_FORM_CREATE) {
@@ -102,7 +105,7 @@ public class AiGatewayImpl implements AiGateway {
             return response;
         } catch (ResourceAccessException e) {
             if (reservationRecommendation) throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
-            if (purchaseOrder) throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
+            if (protectedDocumentCall) throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
             throw new AiServiceException(Reason.TRANSPORT);
         } catch (AiServiceException | BusinessException e) {
             throw e;
@@ -111,17 +114,18 @@ public class AiGatewayImpl implements AiGateway {
         }
     }
 
-    private String requireOrderOwner(AiGatewayRequest request, String path) {
+    private String requireDocumentOwner(AiGatewayRequest request, String path, boolean requiresAdmin) {
         var auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof AuthUser principal)) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
-        if (!"admin".equals(principal.getRole()) || !principal.getUserId().equals(request.getUserId())) {
+        if ("guest".equalsIgnoreCase(principal.getRole()) || !principal.getUserId().equals(request.getUserId())
+                || (requiresAdmin && !"admin".equals(principal.getRole()))) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
         var currentUser = users.findById(principal.getUserId()).filter(User::canLogin)
             .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED));
-        if (currentUser.getUserRole() != UserRole.admin) {
+        if (requiresAdmin && currentUser.getUserRole() != UserRole.admin) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
         if (internalToken.isEmpty() || path == null || !path.startsWith("/") || path.startsWith("//")) {
