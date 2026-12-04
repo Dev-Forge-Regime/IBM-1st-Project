@@ -1,12 +1,21 @@
 package org.myweb.uniplace.domain.property.repository;
 
 import java.math.BigDecimal;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
+import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
+import org.myweb.uniplace.domain.ai.application.usecase.RoomAvailabilityUseCase;
+import org.myweb.uniplace.domain.ai.domain.AiIntent;
+import org.myweb.uniplace.domain.file.application.FileService;
+import org.myweb.uniplace.domain.property.application.BuildingService;
+import org.myweb.uniplace.domain.property.application.RoomServiceImpl;
 import org.myweb.uniplace.domain.property.domain.entity.Room;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Page;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -15,6 +24,9 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @DataJpaTest(showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -71,5 +83,38 @@ class ContractRenewalCandidatesMySqlTest {
             INSERT INTO rooms (room_id, building_id, room_no, floor, room_size, rent_price, room_st, delete_yn)
             VALUES (?, ?, ?, 2, 23, ?, ?, ?)
             """, roomId, building, roomId - 731000, rent, status, deleted);
+    }
+
+    @Test
+    void availabilitySearchAppliesParkingAndBudgetBeforeSelectingTheFirstPage() {
+        jdbc.update("""
+            INSERT INTO building (building_id, building_nm, building_addr, delete_yn, parking_capacity) VALUES
+                (?, 'Search fixture parked', 'Search fixture district', 'N', 3),
+                (?, 'Search fixture other', 'Search fixture district', 'N', 1)
+            """, BUILDING, OTHER_BUILDING);
+        for (int id = 731001; id <= 731035; id++) {
+            room(id, BUILDING, id - 731000, "available", "N");
+        }
+        room(731036, OTHER_BUILDING, 35, "available", "N");
+        room(731037, BUILDING, 35, "contracted", "N");
+        room(731038, BUILDING, 36, "available", "N");
+        jdbc.update("UPDATE rooms SET room_options = 'desk' WHERE building_id IN (?, ?)", BUILDING, OTHER_BUILDING);
+
+        var buildings = mock(BuildingService.class);
+        when(buildings.searchPageWithFilters(any(), any(), any(), any())).thenReturn(Page.empty());
+        var fileService = mock(FileService.class);
+        var useCase = new RoomAvailabilityUseCase(request -> AiGatewayResponse.builder()
+            .metadata(request.getSlots()).build(), new RoomServiceImpl(rooms, null, fileService), buildings);
+        var response = useCase.execute(AiGatewayRequest.builder().intent(AiIntent.ROOM_AVAILABILITY_SEARCH)
+            .slots(Map.of("buildingAddr", "Search fixture district", "option", "desk, 주차 가능",
+                "minParkingCapacity", 2, "floor", 2, "minRoomSize", 22, "maxRentPrice", 35))
+            .build());
+
+        @SuppressWarnings("unchecked")
+        var candidates = (java.util.List<Map<String, Object>>) response.getMetadata().get("items");
+        assertThat(response.getMetadata()).containsEntry("matched_room_count", 35L);
+        assertThat(candidates).hasSize(30).first().satisfies(room -> assertThat(room)
+            .containsEntry("room_id", 731035).containsEntry("parking_capacity", 3));
+        assertThat(candidates.getLast()).containsEntry("room_id", 731006);
     }
 }
