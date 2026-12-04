@@ -3,6 +3,11 @@ package org.myweb.uniplace.domain.ai.api;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Locale;
@@ -70,6 +75,7 @@ public class AiController {
         AiIntent.AI_AGENT_CHATBOT,
         AiIntent.VOICE_CHATBOT,
         AiIntent.AI_AGENT_RAG_SEARCH,
+        AiIntent.POLICY_SOURCE_READ,
         AiIntent.ROOM_AVAILABILITY_SEARCH,
         AiIntent.REVIEW_INFO,
         AiIntent.TOUR_INFO,
@@ -200,6 +206,19 @@ public class AiController {
         AiGatewayResponse response = aiOrchestratorService.handle(toGateway(request.getIntent(), request));
         return ApiResponse.ok(AiChatResponse.from(response));
     }
+
+    @PostMapping("/policies/source")
+    public ResponseEntity<ApiResponse<AiChatResponse>> policySource(@Valid @RequestBody PolicySourceReference reference) {
+        var result = aiOrchestratorService.handle(toGateway(AiIntent.POLICY_SOURCE_READ, reference));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ApiResponse.ok(AiChatResponse.from(result)));
+    }
+
+    public record PolicySourceReference(
+        @NotBlank @Size(max = 512) String path,
+        @NotNull @Pattern(regexp = "[0-9a-f]{64}") String revision,
+        @NotNull @PositiveOrZero Integer entry
+    ) { }
 
     @PostMapping("/contract/anomaly")
     public ApiResponse<AiChatResponse> detectContractAnomaly(@RequestBody ContractAnomalyRequest request) {

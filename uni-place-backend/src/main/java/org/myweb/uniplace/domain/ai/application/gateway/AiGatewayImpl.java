@@ -28,7 +28,7 @@ import org.springframework.web.client.RestClient;
 public class AiGatewayImpl implements AiGateway {
 
     private static final Set<AiIntent> POLICY_SEARCH_INTENTS = EnumSet.of(
-        AiIntent.AI_AGENT_RAG_SEARCH, AiIntent.AI_AGENT_CHATBOT, AiIntent.GENERAL_QA,
+        AiIntent.AI_AGENT_RAG_SEARCH, AiIntent.POLICY_SOURCE_READ, AiIntent.AI_AGENT_CHATBOT, AiIntent.GENERAL_QA,
         AiIntent.VOICE_CHATBOT
     );
 
@@ -55,6 +55,7 @@ public class AiGatewayImpl implements AiGateway {
     public AiGatewayResponse execute(AiGatewayRequest request) {
         AiIntent intent = request == null ? null : request.getIntent();
         boolean reservationRecommendation = intent == AiIntent.COMMON_SPACE_RECOMMEND;
+        boolean policySource = intent == AiIntent.POLICY_SOURCE_READ;
         boolean purchaseOrder = intent == AiIntent.PAYMENT_ORDER_SUGGESTION || intent == AiIntent.PAYMENT_ORDER_FORM_CREATE;
         boolean adminChat = intent == AiIntent.ADMIN_CHATBOT;
         boolean protectedDocumentCall = purchaseOrder || adminChat || intent == AiIntent.PAYMENT_SUMMARY_DOCUMENT;
@@ -62,12 +63,13 @@ public class AiGatewayImpl implements AiGateway {
         String owner = protectedDocumentCall ? requireDocumentOwner(request, path, purchaseOrder || adminChat) : null;
         if (!StringUtils.hasText(properties.getBaseUrl())) {
             if (reservationRecommendation) throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
+            if (policySource) throw new BusinessException(ErrorCode.AI_POLICY_SOURCE_UNAVAILABLE);
             if (protectedDocumentCall) throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
             throw new AiServiceException(Reason.NOT_CONFIGURED);
         }
 
         try {
-            RestClient client = reservationRecommendation ? recommendationClient : restClient;
+            RestClient client = reservationRecommendation || policySource ? recommendationClient : restClient;
             AiGatewayResponse response = client.post()
                 .uri(path)
                 .contentType(MediaType.APPLICATION_JSON)
@@ -86,6 +88,12 @@ public class AiGatewayImpl implements AiGateway {
                 .onStatus(HttpStatusCode::isError, (req, res) -> {
                     HttpStatusCode responseStatus = res.getStatusCode();
                     int status = responseStatus.value();
+                    if (policySource) {
+                        if (status == 404) throw new BusinessException(ErrorCode.AI_POLICY_SOURCE_NOT_FOUND);
+                        if (status == 409) throw new BusinessException(ErrorCode.AI_POLICY_SOURCE_CHANGED);
+                        if (status == 422) throw new BusinessException(ErrorCode.BAD_REQUEST);
+                        throw new BusinessException(ErrorCode.AI_POLICY_SOURCE_UNAVAILABLE);
+                    }
                     if (reservationRecommendation && (responseStatus.is5xxServerError() || status == 408 || status == 429)) {
                         throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
                     }
@@ -105,6 +113,7 @@ public class AiGatewayImpl implements AiGateway {
             return response;
         } catch (ResourceAccessException e) {
             if (reservationRecommendation) throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
+            if (policySource) throw new BusinessException(ErrorCode.AI_POLICY_SOURCE_UNAVAILABLE);
             if (protectedDocumentCall) throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
             throw new AiServiceException(Reason.TRANSPORT);
         } catch (AiServiceException | BusinessException e) {
@@ -164,6 +173,7 @@ public class AiGatewayImpl implements AiGateway {
             case AI_AGENT_CHATBOT     -> properties.getAiAgentChatbotPath();
             case VOICE_CHATBOT        -> properties.getVoiceChatbotPath();
             case AI_AGENT_RAG_SEARCH  -> properties.getAiAgentRagSearchPath();
+            case POLICY_SOURCE_READ   -> properties.getPolicySourcePath();
             case COMMUNITY_CONTENT_SEARCH     -> properties.getCommunityContentSearchPath();
             case COMMUNITY_CONTENT_MODERATION -> properties.getCommunityContentModerationPath();
             case CONTRACT_RENEWAL_RECOMMEND   -> properties.getContractRenewalRecommendPath();
