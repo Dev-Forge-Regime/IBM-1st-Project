@@ -172,8 +172,8 @@ test('enforces booking ownership and administrator permissions', async ({ reques
   ]);
 
   const date = seoulDayAfter(9);
-  const data = { buildingId: 1, spaceId: 1, srStartAt: date + 'T10:00',
-    srEndAt: date + 'T12:00', srNoPeople: 1 };
+  const data = { buildingId: 1, spaceId: 1, srStartAt: date + 'T14:00',
+    srEndAt: date + 'T16:00', srNoPeople: 1 };
   const booking = await request.post(api + '/space-reservations', { headers: owner, data });
   expect(booking.status()).toBe(200);
   const { reservationId } = (await booking.json()).data;
