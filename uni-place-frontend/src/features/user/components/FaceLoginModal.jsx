@@ -9,8 +9,6 @@
 import React, { useRef, useEffect, useCallback, useState } from 'react';
 import styles from './FaceLoginModal.module.css';
 
-import * as faceapi from '@vladmandic/face-api';
-
 // Use static model assets bundled under public/models -> dist/models
 const MODELS_URL = '/models';
 const API_BASE = '/api';
@@ -18,18 +16,26 @@ const SCAN_MS = 300;
 const SAMPLES = 40;
 
 /* ── 모델 초기화 ── */
-async function initModels() {
-  if (initModels._done) return;
-  // TensorFlow.js 백엔드 초기화 먼저
+let modelInitialization;
+
+async function loadModels() {
+  const faceapi = await import('@vladmandic/face-api');
   await faceapi.tf.ready();
   await Promise.all([
     faceapi.nets.tinyFaceDetector.loadFromUri(MODELS_URL),
     faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODELS_URL),
     faceapi.nets.faceRecognitionNet.loadFromUri(MODELS_URL),
   ]);
-  initModels._done = true;
+  return faceapi;
 }
-initModels._done = false;
+
+function initModels() {
+  modelInitialization ??= loadModels().catch((error) => {
+    modelInitialization = undefined;
+    throw error;
+  });
+  return modelInitialization;
+}
 
 /* ── 에러 메시지 변환 ── */
 function parseFaceError(e) {
@@ -107,13 +113,19 @@ export default function FaceLoginModal({
   const [msg, setMsg] = useState('AI 모델 로딩 중…');
   const [progress, setProgress] = useState(0);
 
+  const stopCamera = useCallback(() => {
+    const stream = streamRef.current;
+    streamRef.current = null;
+    stream?.getTracks().forEach((track) => track.stop());
+  }, []);
+
   /* ── 초기화 ── */
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         setMsg('모델 로딩 중… (최초 실행 시 약 10~20초 소요)');
-        await initModels();
+        const faceapi = await initModels();
         if (cancelled) return;
         faceApiRef.current = faceapi;
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -128,6 +140,7 @@ export default function FaceLoginModal({
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
         }
+        if (cancelled) return;
         setPhase('ready');
         setMsg(
           mode === 'register'
@@ -136,6 +149,7 @@ export default function FaceLoginModal({
         );
       } catch (e) {
         if (!cancelled) {
+          stopCamera();
           setPhase('error');
           setMsg('카메라/모델 오류: ' + e.message);
         }
@@ -144,9 +158,9 @@ export default function FaceLoginModal({
     return () => {
       cancelled = true;
       clearInterval(timerRef.current);
-      streamRef.current?.getTracks().forEach((t) => t.stop());
+      stopCamera();
     };
-  }, []); // eslint-disable-line
+  }, [mode, stopCamera]);
 
   const scanStartedRef = useRef(false);
 
