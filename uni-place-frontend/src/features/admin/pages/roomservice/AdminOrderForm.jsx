@@ -172,7 +172,10 @@ export default function AdminOrderForm({ adminId }) {
     }, (error) => {
       if (error?.response?.data?.errorCode === 'AI_ORDER_REQUEST_INVALID') {
         saveForm(saved?.fileName ? saved : null);
-        return '발주 승인, 품목 및 수량을 확인해 주세요. 품목을 다시 검토할 수 있습니다.';
+        return '품목 수, 수량과 금액을 확인해 주세요. 품목을 다시 검토할 수 있습니다.';
+      }
+      if (error?.response?.data?.errorCode === 'FILE_AI_503') {
+        return '발주서 생성 서비스를 사용할 수 없습니다. 잠시 후 같은 요청으로 다시 시도해 주세요.';
       }
       const regeneration = orderFormRegenerationMessage(error);
       if (regeneration) saveForm(null);
