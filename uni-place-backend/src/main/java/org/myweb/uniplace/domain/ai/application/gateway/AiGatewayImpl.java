@@ -8,6 +8,7 @@ import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.ai.exception.AiServiceException;
 import org.myweb.uniplace.domain.ai.exception.AiServiceException.Reason;
 import org.myweb.uniplace.domain.user.domain.entity.User;
+import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
@@ -54,19 +55,29 @@ public class AiGatewayImpl implements AiGateway {
     public AiGatewayResponse execute(AiGatewayRequest request) {
         AiIntent intent = request == null ? null : request.getIntent();
         boolean reservationRecommendation = intent == AiIntent.COMMON_SPACE_RECOMMEND;
+        boolean purchaseOrder = intent == AiIntent.PAYMENT_ORDER_SUGGESTION || intent == AiIntent.PAYMENT_ORDER_FORM_CREATE;
+        String path = resolvePath(request);
+        String orderOwner = purchaseOrder ? requireOrderOwner(request, path) : null;
         if (!StringUtils.hasText(properties.getBaseUrl())) {
             if (reservationRecommendation) throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
+            if (purchaseOrder) throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
             throw new AiServiceException(Reason.NOT_CONFIGURED);
         }
 
-        String path = resolvePath(request);
         try {
             RestClient client = reservationRecommendation ? recommendationClient : restClient;
             AiGatewayResponse response = client.post()
                 .uri(path)
                 .contentType(MediaType.APPLICATION_JSON)
                 .header("X-AI-Contract-Version", properties.getContractVersion())
-                .headers(headers -> addPolicyRole(headers, request, path))
+                .headers(headers -> {
+                    if (purchaseOrder) {
+                        headers.set("X-Internal-Token", internalToken);
+                        headers.set("X-Order-Owner", orderOwner);
+                    } else {
+                        addPolicyRole(headers, request, path);
+                    }
+                })
                 .body(request)
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, (req, res) -> {
@@ -75,11 +86,13 @@ public class AiGatewayImpl implements AiGateway {
                     if (reservationRecommendation && (responseStatus.is5xxServerError() || status == 408 || status == 429)) {
                         throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
                     }
+                    if (purchaseOrder && (status == 401 || status == 403 || status == 503)) {
+                        throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
+                    }
                     if (intent == AiIntent.PAYMENT_ORDER_FORM_CREATE) {
                         if (status == 400) throw new BusinessException(ErrorCode.AI_ORDER_REQUEST_INVALID);
                         if (status == 409) throw new BusinessException(ErrorCode.AI_ORDER_REQUEST_CONFLICT);
                         if (status == 410) throw new BusinessException(ErrorCode.AI_DOCUMENT_EXPIRED);
-                        if (status == 503) throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
                     }
                     throw new AiServiceException(status);
                 })
@@ -89,12 +102,32 @@ public class AiGatewayImpl implements AiGateway {
             return response;
         } catch (ResourceAccessException e) {
             if (reservationRecommendation) throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
+            if (purchaseOrder) throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
             throw new AiServiceException(Reason.TRANSPORT);
         } catch (AiServiceException | BusinessException e) {
             throw e;
         } catch (Exception e) {
             throw new AiServiceException(Reason.INVALID_RESPONSE);
         }
+    }
+
+    private String requireOrderOwner(AiGatewayRequest request, String path) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof AuthUser principal)) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        if (!"admin".equals(principal.getRole()) || !principal.getUserId().equals(request.getUserId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        var currentUser = users.findById(principal.getUserId()).filter(User::canLogin)
+            .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED));
+        if (currentUser.getUserRole() != UserRole.admin) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        if (internalToken.isEmpty() || path == null || !path.startsWith("/") || path.startsWith("//")) {
+            throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
+        }
+        return AiOrderFormClient.encodeOwner(principal.getUserId());
     }
 
     private void addPolicyRole(HttpHeaders headers, AiGatewayRequest request, String path) {
