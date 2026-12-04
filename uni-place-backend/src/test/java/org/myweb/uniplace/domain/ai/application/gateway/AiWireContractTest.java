@@ -52,6 +52,8 @@ import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
 import org.myweb.uniplace.global.config.AiClientConfig;
+import org.myweb.uniplace.global.exception.BusinessException;
+import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.security.AuthUser;
 import org.myweb.uniplace.global.web.RequestIdFilter;
 import org.springframework.data.domain.Page;
@@ -64,6 +66,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.client.RestClient;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -126,6 +129,50 @@ class AiWireContractTest {
             return gateway.execute(AiGatewayRequest.builder()
                 .intent(AI_AGENT_RAG_SEARCH).userId(userId).prompt(prompt)
                 .slots(Map.of("userRole", "admin")).build());
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN", matches = ".+")
+    void purchaseOrdersUseTheAuthenticatedCurrentAdministrator() {
+        String userId = "wire-order-admin-관리";
+        var suggestions = AiGatewayRequest.builder().intent(PAYMENT_ORDER_SUGGESTION).userId(userId)
+            .slots(Map.of("buildingId", 2, "items", List.of(Map.of(
+                "building_id", 2, "prod_nm", "테스트 비품", "prod_stock", 1, "prod_price", 1200
+            )))).build();
+        var form = AiGatewayRequest.builder().intent(PAYMENT_ORDER_FORM_CREATE).userId(userId)
+            .slots(Map.of("requestId", "e".repeat(32), "buildingId", 2, "approved", true, "approvedItems", List.of(
+                Map.of("prod_nm", "테스트 비품", "order_qty", 3, "unit_price", 1200)
+            ))).build();
+        assertThatThrownBy(() -> gateway.execute(form)).isInstanceOfSatisfying(BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.UNAUTHORIZED));
+
+        var administrator = mock(User.class);
+        when(administrator.canLogin()).thenReturn(true);
+        when(administrator.getUserRole()).thenReturn(UserRole.admin);
+        when(users.findById(userId)).thenReturn(Optional.of(administrator));
+        var principal = new AuthUser(userId, "admin");
+        SecurityContextHolder.getContext().setAuthentication(
+            UsernamePasswordAuthenticationToken.authenticated(principal, null, principal.getAuthorities()));
+        try {
+            assertThat(json.valueToTree(gateway.execute(suggestions).getMetadata())
+                .at("/suggestions/0/prod_nm").asText()).isEqualTo("테스트 비품");
+            var created = gateway.execute(form).getMetadata();
+            assertThat(created).containsEntry("request_id", "e".repeat(32)).containsKey("file_name");
+            assertThat(gateway.execute(form).getMetadata()).isEqualTo(created);
+
+            var otherOwner = AiGatewayRequest.builder().intent(PAYMENT_ORDER_FORM_CREATE).userId("another-admin")
+                .slots(form.getSlots()).build();
+            assertThatThrownBy(() -> gateway.execute(otherOwner)).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+
+            when(administrator.getUserRole()).thenReturn(UserRole.tenant);
+            for (var request : List.of(suggestions, form)) {
+                assertThatThrownBy(() -> gateway.execute(request)).isInstanceOfSatisfying(BusinessException.class,
+                    error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+            }
         } finally {
             SecurityContextHolder.clearContext();
         }

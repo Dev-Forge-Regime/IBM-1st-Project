@@ -72,11 +72,10 @@ public class AiOrderFormClient {
         if (!REQUEST_ID.matcher(requestId).matches()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
-        String owner = Base64.getUrlEncoder().encodeToString(me.getUserId().getBytes(StandardCharsets.UTF_8));
         OrderFormStatus status = readDocument(() -> aiRestClient.get()
             .uri(properties.getPaymentOrderFormStatusPath() + "/{requestId}", requestId)
             .header("X-Internal-Token", internalToken)
-            .header("X-Order-Owner", owner)
+            .header("X-Order-Owner", encodeOwner(me.getUserId()))
             .retrieve()
             .onStatus(code -> code.value() == 404, (request, response) -> {
                 throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
@@ -86,6 +85,10 @@ public class AiOrderFormClient {
             throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
         }
         return status;
+    }
+
+    static String encodeOwner(String userId) {
+        return Base64.getUrlEncoder().encodeToString(userId.getBytes(StandardCharsets.UTF_8));
     }
 
     private <T> T readDocument(Supplier<T> request) {
