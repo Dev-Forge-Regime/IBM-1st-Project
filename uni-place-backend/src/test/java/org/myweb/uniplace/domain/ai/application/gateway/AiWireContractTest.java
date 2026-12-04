@@ -336,19 +336,24 @@ class AiWireContractTest {
     @Test
     void springRoomCostsKeepZeroAndNullThroughFastApi() throws Exception {
         var room = RoomSummaryResponse.builder().roomId(73).roomNo(302).buildingNm("테스트 건물")
-                .rentPrice(BigDecimal.ZERO).manageFee(BigDecimal.ZERO).deposit(null).build();
+                .rentPrice(BigDecimal.ZERO).manageFee(BigDecimal.ZERO).deposit(null)
+                .parkingCapacity(2).floor(3).roomSize(new BigDecimal("22.20")).build();
         var rooms = mock(RoomService.class);
-        when(rooms.searchPage(any(), any())).thenReturn(new PageImpl<>(List.of(room)));
+        when(rooms.searchPage(any(), any())).thenReturn(new PageImpl<>(List.of(room), PageRequest.of(0, 1), 44));
         var buildings = mock(BuildingService.class);
         when(buildings.searchPageWithFilters(any(), any(), any(), any())).thenReturn(Page.empty());
+        var body = json.readValue("""
+            {"rentPrice":0,"buildingNm":"테스트 건물","option":"주차 가능","minParkingCapacity":2,
+             "floor":3,"minRoomSize":22.1,"maxRoomSize":22.3}
+            """, org.myweb.uniplace.domain.ai.api.dto.request.RoomSearchRequest.class);
         var response = RoomSearchResponse.from(new RoomAvailabilityUseCase(gateway, rooms, buildings)
-                .execute(request(ROOM_AVAILABILITY_SEARCH, Map.of("rentPrice", 0))));
+                .execute(request(ROOM_AVAILABILITY_SEARCH, json.convertValue(body, new com.fasterxml.jackson.core.type.TypeReference<>() {}))));
 
         var recommendation = json.valueToTree(response.getRecommendations()).get(0);
         assertThat(recommendation.path("room_id").intValue()).isEqualTo(73);
         var serializedCosts = json.readTree(json.writeValueAsBytes(room.getRentalCosts()));
         assertThat(recommendation.path("rental_costs")).isEqualTo(serializedCosts);
-        assertThat(response.getMessage()).contains("월세 0원", "관리비 0원", "보증금 미정");
+        assertThat(response.getMessage()).contains("총 44개", "월세 0원", "관리비 0원", "보증금 미정", "주차 가능");
         assertThat(json.valueToTree(response.getRentalCostsSource()).path("source").asText()).isEqualTo("rooms");
     }
 
