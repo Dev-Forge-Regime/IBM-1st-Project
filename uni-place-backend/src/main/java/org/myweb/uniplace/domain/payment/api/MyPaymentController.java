@@ -1,5 +1,8 @@
 package org.myweb.uniplace.domain.payment.api;
 
+import java.time.DateTimeException;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import lombok.RequiredArgsConstructor;
 import org.myweb.uniplace.domain.commerce.domain.entity.Order;
 import org.myweb.uniplace.domain.commerce.repository.OrderRepository;
@@ -12,14 +15,10 @@ import org.myweb.uniplace.global.response.ApiResponse;
 import org.myweb.uniplace.global.response.PageResponse;
 import org.myweb.uniplace.global.security.AuthUser;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/payments/my")
@@ -43,60 +42,30 @@ public class MyPaymentController {
             @RequestParam(name = "size",       defaultValue = "10") int size
     ) {
         if (authUser == null) throw new BusinessException(ErrorCode.UNAUTHORIZED);
-
-        List<Payment> all = paymentRepository
-                .findAllByUserIdOrderByPaymentIdDesc(authUser.getUserId());
-
-        // targetType 필터
-        if (targetType != null && !targetType.isBlank()) {
-            final String ft = targetType;
-            all = all.stream()
-                    .filter(p -> ft.equals(p.getTargetType()))
-                    .collect(Collectors.toList());
+        if (page < 1 || size < 1) throw new BusinessException(ErrorCode.BAD_REQUEST);
+        LocalDateTime from = null;
+        LocalDateTime until = null;
+        if (year != null) {
+            try {
+                LocalDate firstDay = LocalDate.of(year, month != null ? month : 1, 1);
+                from = firstDay.atStartOfDay();
+                until = (month != null ? firstDay.plusMonths(1) : firstDay.plusYears(1)).atStartOfDay();
+            } catch (DateTimeException e) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST);
+            }
         }
 
-        // 년/월 필터 (paidAt이 null이면 생성시점 기준으로 fallback)
-        if (year != null && month != null) {
-            final int y = year, m = month;
-            all = all.stream()
-                    .filter(p -> {
-                        java.time.LocalDateTime dt = p.getPaidAt();
-                        if (dt == null) {
-                            // 미결제 건은 payment 생성 시점(paymentId 기반 조회 시점) 기준
-                            // Payment에 createdAt이 없으므로 제외하지 않고 포함
-                            return true;
-                        }
-                        return dt.getYear() == y && dt.getMonthValue() == m;
-                    })
-                    .collect(Collectors.toList());
-        } else if (year != null) {
-            final int y = year;
-            all = all.stream()
-                    .filter(p -> {
-                        java.time.LocalDateTime dt = p.getPaidAt();
-                        if (dt == null) return true;
-                        return dt.getYear() == y;
-                    })
-                    .collect(Collectors.toList());
-        }
-
-        // 페이징
-        int total   = all.size();
-        int fromIdx = Math.min((page - 1) * size, total);
-        int toIdx   = Math.min(fromIdx + size, total);
-        List<MyPaymentResponse> paged = all.subList(fromIdx, toIdx)
-                .stream()
+        Pageable pageable = PageRequest.of(page - 1, size);
+        String type = targetType != null && !targetType.isBlank() ? targetType : null;
+        Page<MyPaymentResponse> result = paymentRepository
+                .findOwnedHistory(authUser.getUserId(), null, type, from, until, pageable)
                 .map(p -> {
                     if ("order".equals(p.getTargetType()) && p.getTargetId() != null) {
                         Order order = orderRepository.findById(p.getTargetId()).orElse(null);
                         return MyPaymentResponse.from(p, order);
                     }
                     return MyPaymentResponse.from(p);
-                })
-                .collect(Collectors.toList());
-
-        Pageable pageable = PageRequest.of(page - 1, size);
-        Page<MyPaymentResponse> result = new PageImpl<>(paged, pageable, total);
+                });
 
         return ApiResponse.ok(PageResponse.of(result));
     }
