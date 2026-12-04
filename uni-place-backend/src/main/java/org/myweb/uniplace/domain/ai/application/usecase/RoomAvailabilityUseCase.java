@@ -2,14 +2,19 @@ package org.myweb.uniplace.domain.ai.application.usecase;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
+import org.myweb.uniplace.domain.property.api.dto.request.RoomSearchRequest;
 import org.myweb.uniplace.domain.property.api.dto.response.BuildingSummaryResponse;
 import org.myweb.uniplace.domain.property.api.dto.response.RoomSummaryResponse;
 import org.myweb.uniplace.domain.property.application.BuildingService;
@@ -17,7 +22,9 @@ import org.myweb.uniplace.domain.property.application.RoomService;
 import org.myweb.uniplace.domain.property.domain.enums.PetAllowedYn;
 import org.myweb.uniplace.domain.property.domain.enums.RoomStatus;
 import org.myweb.uniplace.domain.property.domain.enums.RoomType;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -34,6 +41,8 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Component
 public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
+
+    private static final Set<String> PARKING_OPTIONS = Set.of("parking", "park", "주차", "주차 가능", "주차가능");
 
     private final RoomService roomService;
     private final BuildingService buildingService;
@@ -64,7 +73,9 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
         slots.put("available_building_names", allBuildingNames);
 
         // ── 방 목록 조회 ──────────────────────────────────────────────
-        slots.put("items", fetchRoomItems(slots));
+        var matches = fetchRooms(slots);
+        slots.put("items", matches.stream().map(this::toItem).toList());
+        slots.put("matched_room_count", matches.getTotalElements());
         slots.put("rental_costs_source", Map.of("source", "rooms", "as_of", Instant.now().toString()));
 
         return super.execute(AiGatewayRequest.builder()
@@ -81,26 +92,35 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
         return AiIntent.ROOM_AVAILABILITY_SEARCH;
     }
 
-    private List<Map<String, Object>> fetchRoomItems(Map<String, Object> slots) {
-        org.myweb.uniplace.domain.property.api.dto.request.RoomSearchRequest roomSearchRequest =
-            org.myweb.uniplace.domain.property.api.dto.request.RoomSearchRequest.builder()
+    private Page<RoomSummaryResponse> fetchRooms(Map<String, Object> slots) {
+        String option = stringSlot(slots, "option");
+        var options = option == null ? List.<String>of() : Arrays.stream(option.split("\\s*[,;/]\\s*")).toList();
+        Integer minParking = intSlot(slots, "min_parking_capacity", "minParkingCapacity");
+        String roomOptions = option;
+        if (options.stream().anyMatch(RoomAvailabilityUseCase::isParkingOption)) {
+            minParking = minParking == null ? 1 : Math.max(minParking, 1);
+            roomOptions = options.stream().filter(value -> !isParkingOption(value)).collect(Collectors.joining(","));
+        }
+        BigDecimal maxRent = decimalSlot(slots, "max_rent_price", "maxRentPrice", "rent_price", "rentPrice");
+        RoomSearchRequest roomSearchRequest = RoomSearchRequest.builder()
                 .buildingNm(stringSlot(slots, "building_nm", "buildingNm"))
                 .buildingAddr(stringSlot(slots, "building_addr", "buildingAddr"))
-                .maxRentPrice(decimalSlot(slots, "max_rent_price", "rentPrice", "rent_price"))
-                .minRentPrice(decimalSlot(slots, "min_rent_price"))
+                .maxRentPrice(maxRent)
+                .minRentPrice(decimalSlot(slots, "min_rent_price", "minRentPrice"))
                 .minRoomCapacity(intSlot(slots, "room_capacity", "roomCapacity"))
+                .minRoomSize(decimalSlot(slots, "min_room_size", "minRoomSize"))
+                .maxRoomSize(decimalSlot(slots, "max_room_size", "maxRoomSize"))
+                .floor(intSlot(slots, "floor"))
                 .petAllowedYn(parsePetAllowed(stringSlot(slots, "pet_allowed_yn", "petAllowedYn")))
                 .roomType(parseRoomType(stringSlot(slots, "room_type", "roomType")))
-                .roomOptions(stringSlot(slots, "option"))
+                .roomOptions(roomOptions == null || roomOptions.isBlank() ? null : roomOptions)
                 .roomSt(RoomStatus.available)
-                .minParkingCapacity(parkingRequired(slots) ? 1 : null)
+                .minParkingCapacity(minParking != null && minParking > 0 ? minParking : null)
                 .build();
 
-        return roomService.searchPage(roomSearchRequest, PageRequest.of(0, 30))
-            .getContent()
-            .stream()
-            .map(this::toItem)
-            .toList();
+        Sort sort = Sort.by("roomId");
+        if (maxRent != null) sort = Sort.by(Sort.Order.desc("rentPrice")).and(sort);
+        return roomService.searchPage(roomSearchRequest, PageRequest.of(0, 30, sort));
     }
 
     private Map<String, Object> toItem(RoomSummaryResponse room) {
@@ -116,6 +136,7 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
         item.put("room_capacity",  room.getRoomCapacity());
         item.put("room_type",      room.getRoomType() != null ? room.getRoomType().name() : null);
         item.put("parking",        room.getParkingCapacity() != null && room.getParkingCapacity() > 0);
+        item.put("parking_capacity", room.getParkingCapacity());
         item.put("pet_allowed_yn", room.getPetAllowedYn() != null ? room.getPetAllowedYn().name() : "N");
         item.put("floor",          room.getFloor());
         item.put("room_size",      room.getRoomSize());
@@ -123,15 +144,8 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
         return item;
     }
 
-    private boolean parkingRequired(Map<String, Object> slots) {
-        String option = stringSlot(slots, "option");
-        if (option != null) {
-            String lo = option.toLowerCase();
-            if (lo.contains("parking") || lo.contains("park") || lo.contains("주차")) return true;
-        }
-        Object minPark = slotValue(slots, "min_parking_capacity", "minParkingCapacity");
-        if (minPark instanceof Number n) return n.intValue() >= 1;
-        return false;
+    private static boolean isParkingOption(String option) {
+        return PARKING_OPTIONS.contains(option.toLowerCase(Locale.ROOT));
     }
 
     private PetAllowedYn parsePetAllowed(String value) {
@@ -178,12 +192,15 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
     }
 
     private BigDecimal decimalSlot(Map<String, Object> slots, String... keys) {
-        String value = stringSlot(slots, keys);
-        if (value == null) return null;
-        try {
-            return new BigDecimal(value);
-        } catch (NumberFormatException e) {
-            return null;
+        for (String key : keys) {
+            String value = stringSlot(slots, key);
+            if (value == null) continue;
+            try {
+                return new BigDecimal(value);
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
         }
+        return null;
     }
 }
