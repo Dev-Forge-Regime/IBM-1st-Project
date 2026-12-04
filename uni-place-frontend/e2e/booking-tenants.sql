@@ -1,4 +1,6 @@
 -- The runner creates an empty, disposable booking_e2e database and applies Flyway first.
+SET time_zone = '+09:00';
+
 INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role, first_sign)
 SELECT id, id, CONCAT(id, '@example.invalid'),
        '$2b$10$D13LblwPGo7BI.zjNDqZ5uvfOLWxRSKCA6pr97gZI0J1z7vAYNupW',
