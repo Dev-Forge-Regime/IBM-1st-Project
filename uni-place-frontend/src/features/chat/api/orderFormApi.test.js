@@ -16,8 +16,8 @@ it.each([undefined, 408, 504])('recovers a lost generation response (status %s)'
   api.get.mockResolvedValueOnce({ data: { data: { status: 'ready', answer: '발주서 생성 완료', metadata } } });
 
   await expect(requestOrderForm(payload)).resolves.toMatchObject({ metadata });
-  expect(api.get).toHaveBeenCalledWith(`${path}/requests/${payload.requestId}`);
-  expect(api.post.mock.calls).toEqual([[path, payload]]);
+  expect(api.get).toHaveBeenCalledWith(`${path}/requests/${payload.requestId}`, {});
+  expect(api.post.mock.calls).toEqual([[path, payload, {}]]);
 });
 
 it('shows a pending generation without sending a second POST', async () => {
@@ -36,7 +36,7 @@ it.each(['missing', 'retryable', 'older API'])('retries the same payload when st
   api.post.mockResolvedValueOnce({ data: { data: { metadata } } });
 
   await expect(requestOrderForm(payload, { recoverFirst: true })).resolves.toEqual({ metadata });
-  expect(api.post.mock.calls).toEqual([[path, payload]]);
+  expect(api.post.mock.calls).toEqual([[path, payload, {}]]);
 });
 
 it.each([
@@ -54,4 +54,17 @@ it('surfaces a denied status check without submitting the form', async () => {
   api.get.mockRejectedValueOnce(error);
   await expect(requestOrderForm(payload, { recoverFirst: true })).rejects.toBe(error);
   expect(api.post).not.toHaveBeenCalled();
+});
+
+it('does not start recovery after canceling generation', async () => {
+  const controller = new AbortController();
+  const error = new Error('Canceled');
+  api.post.mockImplementationOnce(async () => {
+    controller.abort();
+    throw error;
+  });
+
+  await expect(requestOrderForm(payload, { signal: controller.signal })).rejects.toBe(error);
+  expect(api.post).toHaveBeenCalledWith(path, payload, { signal: controller.signal });
+  expect(api.get).not.toHaveBeenCalled();
 });
