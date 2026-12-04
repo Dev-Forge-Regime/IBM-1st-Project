@@ -43,3 +43,18 @@ it('explains expiration when the download error has a blob response', () => {
   expect(documentDownloadMessage({ response: { status: 403 } }, '발주서를 다운로드할 수 없습니다.'))
     .toBe('발주서를 다운로드할 수 없습니다.');
 });
+
+it('discards a completed download when the view closed while waiting', async () => {
+  const request = new AbortController();
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  let finish;
+  api.get.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+
+  const pending = downloadDocument('/api/files/43/download', request.signal);
+  request.abort();
+  finish({ data: new Blob(['fixture']) });
+  await pending;
+
+  expect(api.get).toHaveBeenLastCalledWith('/api/files/43/download', { responseType: 'blob', signal: request.signal });
+  expect(click).not.toHaveBeenCalled();
+});

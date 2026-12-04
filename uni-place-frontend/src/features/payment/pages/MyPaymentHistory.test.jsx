@@ -1,11 +1,15 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
+import { downloadDocument } from '../../chat/api/downloadDocument';
 import { paymentApi } from '../api/paymentApi';
 import MyPaymentHistory from './MyPaymentHistory';
 
 vi.mock('../api/paymentApi', () => ({
-  paymentApi: { getMyPayments: vi.fn(), getMyPaymentDetail: vi.fn() },
+  paymentApi: { getMyPayments: vi.fn(), getMyPaymentDetail: vi.fn(), createPaymentSummary: vi.fn() },
+}));
+vi.mock('../../chat/api/downloadDocument', async (importOriginal) => ({
+  ...await importOriginal(), downloadDocument: vi.fn(),
 }));
 
 beforeEach(() => vi.resetAllMocks());
@@ -52,4 +56,29 @@ test('keeps the current month and the latest selected payment when older request
   expect(paymentApi.getMyPaymentDetail.mock.calls[0][1].aborted).toBe(true);
   expect(screen.queryByRole('row', { name: '결제 ID 21' })).toBeNull();
   expect(screen.getByRole('row', { name: '결제 ID 22' })).toBeInTheDocument();
+});
+
+test('downloads the selected payment summary and generates a fresh link after expiration', async () => {
+  const payment = { paymentId: 34, targetType: 'order', paymentSt: 'paid', capturedPrice: 0 };
+  const first = '/api/files/43/download';
+  const fresh = '/api/files/44/download';
+  paymentApi.getMyPayments.mockResolvedValue({ data: { content: [payment], totalElements: 1 } });
+  paymentApi.getMyPaymentDetail.mockResolvedValue({ data: payment });
+  paymentApi.createPaymentSummary.mockResolvedValueOnce({ data: { data: { downloadUrl: first } } })
+    .mockResolvedValueOnce({ data: { data: { downloadUrl: fresh } } });
+  downloadDocument.mockRejectedValueOnce(new Error('temporary connection failure'))
+    .mockRejectedValueOnce({ response: { status: 410 } }).mockResolvedValueOnce(undefined);
+
+  render(<MyPaymentHistory inlineMode />);
+  fireEvent.click(await screen.findByRole('button', { name: /룸서비스.*결제완료/ }));
+  const button = await screen.findByRole('button', { name: '결제 요약서 다운로드' });
+  fireEvent.click(button);
+  expect(await screen.findByRole('alert')).toHaveTextContent('다시 시도');
+  fireEvent.click(button);
+  expect(await screen.findByRole('alert')).toHaveTextContent('보관 기간이 끝났습니다');
+  fireEvent.click(button);
+  await waitFor(() => expect(downloadDocument).toHaveBeenCalledTimes(3));
+
+  expect(downloadDocument.mock.calls.map(([url]) => url)).toEqual([first, first, fresh]);
+  expect(paymentApi.createPaymentSummary.mock.calls.map(([id]) => id)).toEqual([34, 34]);
 });
