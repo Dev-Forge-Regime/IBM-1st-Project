@@ -14,6 +14,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.transaction.TestTransaction;
@@ -233,6 +234,51 @@ class SpaceBookingMySqlTest {
                 .userId(TENANT.getUserId()).slots(Map.of("buildingId", building, "spaceId", space,
                         "srStartAt", start.toString(), "srEndAt", start.plusHours(2).toString())).build());
         assertThat(reply.getAnswer()).isEqualTo("checked");
+    }
+
+    @Test void recommendsAnEveningSlotBeyondTheFirstTwentySuitableSpaces() {
+        addContract();
+        int openSpace = 76000;
+        var evening = start.withHour(18);
+        var spaceIds = IntStream.rangeClosed(openSpace, openSpace + 21).boxed().toList();
+        for (int id : spaceIds) {
+            jdbc.update("""
+                    INSERT INTO common_space (space_id,space_nm,building_id,space_capacity,space_floor)
+                    VALUES (?, ?, ?, 500, 1)
+                    """, id, "추천 테스트 공간 " + id, building);
+            jdbc.update("""
+                    INSERT INTO space_reservations
+                        (building_id,space_id,user_id,sr_start_at,sr_end_at,sr_no_people,sr_st)
+                    VALUES (?, ?, ?, ?, ?, 1, 'confirmed')
+                    """, building, id, TENANT.getUserId(), start, start.plusHours(2));
+            if (id != openSpace) {
+                jdbc.update("""
+                        INSERT INTO space_reservations
+                            (building_id,space_id,user_id,sr_start_at,sr_end_at,sr_no_people,sr_st)
+                        VALUES (?, ?, ?, ?, ?, 1, 'confirmed')
+                        """, building, id, TENANT.getUserId(), evening, evening.plusHours(2));
+            }
+        }
+        var inactive = List.of(SpaceReservationStatus.cancelled, SpaceReservationStatus.ended);
+        assertThat(bookings.findActiveInDayRange(spaceIds, inactive, start.toLocalDate().atStartOfDay(),
+                start.toLocalDate().plusDays(1).atStartOfDay())).hasSize(43);
+        assertThat(bookings.findActiveInDayRange(spaceIds, inactive, evening, evening.plusHours(2))).hasSize(21);
+
+        var useCase = new CommonSpaceRecommendUseCase(outgoing -> {
+            var items = (List<?>) outgoing.getSlots().get("items");
+            assertThat(items).hasSize(1);
+            var selected = (Map<?, ?>) items.getFirst();
+            assertThat(selected.get("space_id")).isEqualTo(openSpace);
+            assertThat(selected.get("available_slots")).isEqualTo(List.of(Map.of(
+                    "start_at", evening.toString(), "end_at", evening.plusHours(2).toString())));
+            return AiGatewayResponse.builder().answer("checked").build();
+        }, spaceRepository, contracts, availability);
+        var response = useCase.execute(AiGatewayRequest.builder().intent(AiIntent.COMMON_SPACE_RECOMMEND)
+                .userId(TENANT.getUserId()).slots(Map.of("buildingId", building, "srNoPeople", 500,
+                    "date", start.toLocalDate().toString(), "usagePattern", "evening")).build());
+        assertThat(response.getAnswer()).isEqualTo("checked");
+        assertThat(reservations.reservableSpace(TENANT, building, openSpace, start.toLocalDate()).getAvailableSlots())
+                .extracting(SpaceReservableResponse.TimeSlotResponse::getStartAt).contains(evening);
     }
 
     @Test void concurrentRequestsPersistOneBookingAndReleaseTheSlotOnCancellation() throws Exception {

@@ -411,7 +411,8 @@
   color: #713d2c;
 }
 
-.bookingCriteria input {
+.bookingCriteria input,
+.bookingCriteria select {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -421,6 +422,10 @@
   background: #fff;
   color: #3a1808;
   font: inherit;
+}
+
+.bookingPeriod {
+  grid-column: 1 / -1;
 }
 
 .bookingCriteria button {
