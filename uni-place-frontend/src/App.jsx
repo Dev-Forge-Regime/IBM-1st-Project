@@ -1,6 +1,6 @@
 // dt 2
 // App.jsx
-import React, { useEffect } from 'react';
+import React, { lazy, useEffect } from 'react';
 import './app/styles/globals.css';
 
 import {
@@ -78,43 +78,11 @@ import RequireAuth from './app/router/guards/RequireAuth';
 import RequireRole from './app/router/guards/RequireRole';
 
 import AdminShell from './features/admin/components/AdminShell';
-import AdminInfo from './features/admin/pages/AdminInfo';
-
-import AdminMonthlyChargeList from './features/admin/pages/billing/AdminMonthlyChargeList';
-import AdminContractHub from './features/admin/pages/contract/AdminContractHub';
-import AdminResidentList from './features/admin/pages/contract/AdminResidentList';
-
 import AdminPayHub from './features/admin/pages/payment/AdminPayHub';
-import AdminPaymentList from './features/admin/pages/payment/AdminPaymentList';
-import AdminRefundList from './features/admin/pages/payment/AdminRefundList';
-
-import AdminOrderList from './features/admin/pages/commerce/AdminOrderList';
-import AdminProductList from './features/admin/pages/commerce/AdminProductList';
-
 import AdminPropertyHub from './features/admin/pages/property/AdminPropertyHub';
-import AdminBuildingList from './features/admin/pages/property/AdminBuildingList';
-import AdminRoomList from './features/admin/pages/property/AdminRoomList';
-import AdminSpaceList from './features/admin/pages/property/AdminSpaceList';
-
 import AdminReservationHub from './features/admin/pages/reservation/AdminReservationHub';
-import AdminTourReservationList from './features/admin/pages/reservation/AdminTourReservationList';
-import AdminSpaceReservationList from './features/admin/pages/reservation/AdminSpaceReservationList';
-
-import AdminRoomServiceHub from './features/admin/pages/roomservice/AdminRoomServiceHub';
-import AdminRoomServiceOrderList from './features/admin/pages/roomservice/AdminRoomServiceOrderList';
-
 import AdminSystemHub from './features/admin/pages/system/AdminSystemHub';
-import AdminAffiliateList from './features/admin/pages/system/AdminAffiliateList';
-import AdminBannerList from './features/admin/pages/system/AdminBannerList';
-import AdminCompanyInfoDetail from './features/admin/pages/system/AdminCompanyInfoDetail';
-
 import AdminUserHub from './features/admin/pages/user/AdminUserHub';
-import AdminUserList from './features/admin/pages/user/AdminUserList';
-
-// ── 건물 점검 (새로 추가) ──────────────────────────────────────
-import AdminInspectionList from './features/admin/pages/inspection/AdminInspectionList';
-import AdminInspectionDetail from './features/admin/pages/inspection/AdminInspectionDetail';
-import AdminOpenTickets from './features/admin/pages/inspection/AdminOpenTickets';
 
 // ── 챗봇 ──────────────────────────────────────────────────────
 import ChatBot from './features/chat/components/ChatBot';
@@ -138,6 +106,29 @@ import {
   getAuthResumePath,
   restoreAuthResumeForPath,
 } from './app/auth/authResume';
+
+const AdminInfo = lazy(() => import('./features/admin/pages/AdminInfo'));
+const AdminMonthlyChargeList = lazy(() => import('./features/admin/pages/billing/AdminMonthlyChargeList'));
+const AdminContractHub = lazy(() => import('./features/admin/pages/contract/AdminContractHub'));
+const AdminResidentList = lazy(() => import('./features/admin/pages/contract/AdminResidentList'));
+const AdminPaymentList = lazy(() => import('./features/admin/pages/payment/AdminPaymentList'));
+const AdminRefundList = lazy(() => import('./features/admin/pages/payment/AdminRefundList'));
+const AdminOrderList = lazy(() => import('./features/admin/pages/commerce/AdminOrderList'));
+const AdminProductList = lazy(() => import('./features/admin/pages/commerce/AdminProductList'));
+const AdminBuildingList = lazy(() => import('./features/admin/pages/property/AdminBuildingList'));
+const AdminRoomList = lazy(() => import('./features/admin/pages/property/AdminRoomList'));
+const AdminSpaceList = lazy(() => import('./features/admin/pages/property/AdminSpaceList'));
+const AdminTourReservationList = lazy(() => import('./features/admin/pages/reservation/AdminTourReservationList'));
+const AdminSpaceReservationList = lazy(() => import('./features/admin/pages/reservation/AdminSpaceReservationList'));
+const AdminRoomServiceHub = lazy(() => import('./features/admin/pages/roomservice/AdminRoomServiceHub'));
+const AdminRoomServiceOrderList = lazy(() => import('./features/admin/pages/roomservice/AdminRoomServiceOrderList'));
+const AdminAffiliateList = lazy(() => import('./features/admin/pages/system/AdminAffiliateList'));
+const AdminBannerList = lazy(() => import('./features/admin/pages/system/AdminBannerList'));
+const AdminCompanyInfoDetail = lazy(() => import('./features/admin/pages/system/AdminCompanyInfoDetail'));
+const AdminUserList = lazy(() => import('./features/admin/pages/user/AdminUserList'));
+const AdminInspectionList = lazy(() => import('./features/admin/pages/inspection/AdminInspectionList'));
+const AdminInspectionDetail = lazy(() => import('./features/admin/pages/inspection/AdminInspectionDetail'));
+const AdminOpenTickets = lazy(() => import('./features/admin/pages/inspection/AdminOpenTickets'));
 
 function normalizeViewportScaleArtifacts() {
   if (typeof document === 'undefined') return;
