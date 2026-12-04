@@ -9,6 +9,7 @@ public enum ErrorCode {
     // ===== Auth / Security =====
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "AUTH_401", "인증이 필요합니다."),
     FORBIDDEN(HttpStatus.FORBIDDEN, "AUTH_403", "접근 권한이 없습니다."),
+    AI_ORDER_REQUEST_INVALID(HttpStatus.BAD_REQUEST, "AI_ORDER_REQUEST_INVALID", "발주 승인, 품목 및 수량을 확인해 주세요."),
     AI_ORDER_REQUEST_CONFLICT(HttpStatus.CONFLICT, "AI_ORDER_409", "같은 요청 번호로 다른 발주서를 생성할 수 없습니다."),
 
     TOKEN_INVALID(HttpStatus.UNAUTHORIZED, "AUTH_410", "토큰이 유효하지 않습니다."),

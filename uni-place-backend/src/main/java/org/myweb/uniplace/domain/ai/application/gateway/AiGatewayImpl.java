@@ -76,6 +76,7 @@ public class AiGatewayImpl implements AiGateway {
                         throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
                     }
                     if (intent == AiIntent.PAYMENT_ORDER_FORM_CREATE) {
+                        if (status == 400) throw new BusinessException(ErrorCode.AI_ORDER_REQUEST_INVALID);
                         if (status == 409) throw new BusinessException(ErrorCode.AI_ORDER_REQUEST_CONFLICT);
                         if (status == 410) throw new BusinessException(ErrorCode.AI_DOCUMENT_EXPIRED);
                     }

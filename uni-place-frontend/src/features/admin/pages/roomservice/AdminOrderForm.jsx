@@ -7,6 +7,34 @@ import { propertyApi } from '../../../property/api/propertyApi';
 import styles from './AdminRoomServiceHub.module.css';
 
 const numberFormat = new Intl.NumberFormat('ko-KR');
+const maxWorkbookInteger = 999_999_999_999_999n;
+
+function parseQuantity(value) {
+  if (!/^\d{1,15}$/.test(value)) return null;
+  return Number(value) || null;
+}
+
+function estimateOrder(review) {
+  const items = [];
+  let supply = 0n;
+  let tax = 0n;
+  for (const { included, prod_nm, order_qty, unit_price } of review ?? []) {
+    if (!included) continue;
+    const quantity = parseQuantity(order_qty);
+    if (quantity === null) return { issue: '발주 수량을 1 이상의 정수로 입력해 주세요.' };
+    if (!Number.isSafeInteger(unit_price) || unit_price < 0) {
+      return { issue: '단가를 확인할 수 없는 품목을 제외하고 다시 시도해 주세요.' };
+    }
+    const lineSupply = BigInt(quantity) * BigInt(unit_price);
+    supply += lineSupply;
+    tax += lineSupply / 10n;
+    items.push({ prod_nm, order_qty: quantity, unit_price });
+  }
+  if (!items.length) return { issue: '발주할 품목을 한 개 이상 선택해 주세요.' };
+  // Excel preserves up to 15 significant decimal digits in a numeric cell.
+  if (supply + tax > maxWorkbookInteger) return { issue: '발주금액이 엑셀의 15자리 한도를 넘습니다. 수량을 줄여 주세요.' };
+  return { items, supply, tax };
+}
 
 export default function AdminOrderForm({ adminId }) {
   const storageKey = `roomservice-order-forms:${adminId}`;
@@ -24,6 +52,7 @@ export default function AdminOrderForm({ adminId }) {
   const [notice, setNotice] = useState('');
   const task = useRef(null);
   const saved = forms[buildingId];
+  const estimate = review ? estimateOrder(review) : null;
 
   useEffect(() => {
     let active = true;
@@ -92,8 +121,16 @@ export default function AdminOrderForm({ adminId }) {
         setNotice('발주를 추천할 품목이 없습니다.');
         return;
       }
-      setReview(suggestions);
+      setReview(suggestions.map((item) => ({
+        ...item,
+        included: true,
+        order_qty: String(item.order_qty ?? ''),
+      })));
     }, () => '발주 품목을 불러올 수 없습니다. 다시 시도해 주세요.');
+  }
+
+  function updateItem(index, change) {
+    setReview((items) => items.map((item, row) => row === index ? { ...item, ...change } : item));
   }
 
   async function download(fileName, signal) {
@@ -112,13 +149,14 @@ export default function AdminOrderForm({ adminId }) {
   }
 
   function generate() {
+    if (!saved?.payload && !estimate?.items) return;
     run(async (signal) => {
       const payload = saved?.payload ?? {
         intent: 'PAYMENT_ORDER_FORM_CREATE',
         requestId: newRequestId(),
         buildingId: Number(buildingId),
         approved: true,
-        approvedItems: review.map(({ prod_nm, order_qty, unit_price }) => ({ prod_nm, order_qty, unit_price })),
+        approvedItems: estimate.items,
       };
       setReview(null);
       saveForm({ payload });
@@ -132,6 +170,10 @@ export default function AdminOrderForm({ adminId }) {
       saveForm({ fileName });
       await download(fileName, signal);
     }, (error) => {
+      if (error?.response?.data?.errorCode === 'AI_ORDER_REQUEST_INVALID') {
+        saveForm(saved?.fileName ? saved : null);
+        return '발주 승인, 품목 및 수량을 확인해 주세요. 품목을 다시 검토할 수 있습니다.';
+      }
       const regeneration = orderFormRegenerationMessage(error);
       if (regeneration) saveForm(null);
       return regeneration || '발주서 생성을 확인할 수 없습니다. 같은 요청으로 다시 시도해 주세요.';
@@ -181,22 +223,54 @@ export default function AdminOrderForm({ adminId }) {
           <div className={styles.orderTable}>
             <table aria-label="추천 발주 품목">
               <thead>
-                <tr><th scope="col">품목</th><th scope="col">현재 재고</th><th scope="col">발주 수량</th><th scope="col">단가</th></tr>
+                <tr>
+                  <th scope="col">품목</th><th scope="col">현재 재고</th><th scope="col">발주 수량</th>
+                  <th scope="col">단가</th><th scope="col">포함</th>
+                </tr>
               </thead>
               <tbody>
                 {review.map((item, index) => (
                   <tr key={index}>
                     <th scope="row">{item.prod_nm}</th>
                     <td>{numberFormat.format(item.prod_stock)}</td>
-                    <td>{numberFormat.format(item.order_qty)}</td>
-                    <td>{numberFormat.format(item.unit_price)}원</td>
+                    <td>
+                      <input
+                        className={styles.orderQuantity}
+                        aria-label={`${item.prod_nm} 발주 수량`}
+                        aria-invalid={item.included && parseQuantity(item.order_qty) === null}
+                        type="text"
+                        inputMode="numeric"
+                        value={item.order_qty}
+                        disabled={busy || !item.included}
+                        onChange={(event) => updateItem(index, { order_qty: event.target.value })}
+                      />
+                    </td>
+                    <td>{Number.isSafeInteger(item.unit_price) ? `${numberFormat.format(item.unit_price)}원` : '—'}</td>
+                    <td>
+                      <input
+                        aria-label={`${item.prod_nm} 발주 포함`}
+                        type="checkbox"
+                        checked={item.included}
+                        disabled={busy}
+                        onChange={(event) => updateItem(index, { included: event.target.checked })}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {estimate.issue ? (
+            <p className={styles.orderIssue} aria-live="polite">{estimate.issue}</p>
+          ) : (
+            <dl className={styles.orderAmounts} aria-label="예상 발주금액">
+              <div><dt>공급가액</dt><dd>{numberFormat.format(estimate.supply)}원</dd></div>
+              <div><dt>세액</dt><dd>{numberFormat.format(estimate.tax)}원</dd></div>
+              <div><dt>발주금액</dt><dd>{numberFormat.format(estimate.supply + estimate.tax)}원</dd></div>
+            </dl>
+          )}
           <div className={styles.orderActions}>
-            <button type="button" className={styles.orderFormBtn} disabled={busy} onClick={generate}>
+            <button type="button" className={styles.orderFormBtn} disabled={busy || Boolean(estimate.issue)} onClick={generate}>
               확인하고 발주서 생성 및 다운로드
             </button>
             <button type="button" className={styles.cancelReview} disabled={busy} onClick={() => setReview(null)}>

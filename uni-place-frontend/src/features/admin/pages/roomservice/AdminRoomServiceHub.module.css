@@ -154,6 +154,46 @@
   text-align: left;
 }
 
+.orderQuantity {
+  box-sizing: border-box;
+  width: 7ch;
+  padding: 4px;
+  border: 1px solid #a89b86;
+  border-radius: 4px;
+  font: inherit;
+  text-align: right;
+}
+
+.orderQuantity[aria-invalid='true'] {
+  border-color: #a32828;
+}
+
+.orderAmounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+
+.orderAmounts div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.orderAmounts dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.orderIssue {
+  margin: 0 0 10px;
+  color: #a32828;
+  font-size: 13px;
+}
+
 .orderNotice {
   color: #534632;
   font-size: 13px;
