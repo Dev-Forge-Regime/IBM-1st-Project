@@ -2,6 +2,8 @@ package org.myweb.uniplace.domain.ai.application.tool;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Connection;
@@ -14,12 +16,17 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.myweb.uniplace.domain.ai.api.AiToolController;
 import org.myweb.uniplace.domain.ai.application.tool.AiDataContract.Audience;
+import org.myweb.uniplace.domain.user.domain.entity.User;
+import org.myweb.uniplace.domain.user.domain.enums.UserRole;
+import org.myweb.uniplace.domain.user.domain.enums.UserStatus;
+import org.myweb.uniplace.domain.user.repository.UserRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -78,6 +85,97 @@ class AiDataContractMySqlTest {
                 Map.of("building_nm", "AAA stock fixture", "prod_nm", "fixture product 930001", "stock", 0),
                 Map.of("building_nm", "AAA stock fixture", "prod_nm", "fixture product 930002", "stock", 4)
             );
+    }
+
+    @Test
+    void readsMonthlyChargesAndOneOrderPaymentPerTransactionInItsOriginalBuilding() throws SQLException {
+        var jdbc = new JdbcTemplate(new DriverManagerDataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword()));
+        String deliveryBuilding = "Uniplace B";
+        int deliveryRoom = jdbc.queryForObject("""
+            SELECT r.room_id FROM rooms r JOIN building b ON r.building_id = b.building_id
+            WHERE b.building_nm = ? ORDER BY r.room_id LIMIT 1
+            """, Integer.class, deliveryBuilding);
+        try (Connection connection = connection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("""
+                INSERT INTO monthly_charge (charge_id, contract_id, charge_type, billing_dt, price, charge_st)
+                VALUES (931001, 1, 'rent', '2031-02', 2147483648, 'paid'),
+                       (931002, 1, 'manage_fee', '2031-02', 0, 'unpaid')
+                """);
+            statement.executeUpdate("""
+                INSERT INTO payment (payment_id, user_id, service_goods_id, target_type, target_id, total_price,
+                                     captured_price, payment_st, paid_at, created_at, provider, merchant_uid)
+                VALUES (931001, 'user1', 1, 'order', 931001, 2147483648, 0, 'paid', '2031-02-01 00:00:00',
+                        '2031-01-31 23:59:00', 'kakao', 'billing-report-fixture-1'),
+                       (931002, 'user1', 2, 'monthly_charge', 931001, 2147483648, 2147483648, 'paid', '2031-02-01',
+                        '2031-02-01', 'kakao', 'billing-report-fixture-2'),
+                       (931003, 'user1', 1, 'order', 931001, 30, 30, 'paid', '2031-01-31 23:59:59',
+                        '2031-01-31', 'kakao', 'billing-report-fixture-3'),
+                       (931004, 'user1', 1, 'order', 931001, 40, 40, 'paid', '2031-03-01 00:00:00',
+                        '2031-02-28', 'kakao', 'billing-report-fixture-4'),
+                       (931005, 'user1', 1, 'order', 931005, 23, 23, 'paid', '2031-02-28 23:59:59',
+                        '2031-02-28', 'kakao', 'billing-report-fixture-5')
+                """);
+            statement.executeUpdate("""
+                INSERT INTO orders (order_id, user_id, order_st, total_price, order_created_at)
+                VALUES (931001, 'user1', 'paid', 2147483648, '2026-12-31'),
+                       (931005, 'user1', 'paid', 23, '2026-12-31')
+                """);
+            statement.executeUpdate("""
+                INSERT INTO room_service_order (order_id, parent_order_id, user_id, room_id, total_price, order_st)
+                VALUES (931001, 931001, 'user1', %d, 2147483648, 'paid'),
+                       (931002, 931001, 'user1', %d, 2147483648, 'paid')
+                """.formatted(deliveryRoom, deliveryRoom));
+        }
+
+        var users = mock(UserRepository.class);
+        var admin = User.builder().userRole(UserRole.admin).userSt(UserStatus.active).build();
+        when(users.findById("billing-admin")).thenReturn(Optional.of(admin));
+        when(users.findById(OTHER_USER)).thenReturn(Optional.of(User.builder()
+            .userRole(UserRole.tenant).userSt(UserStatus.active).build()));
+        var endpoint = new AiToolController(new AiToolExecutor(jdbc, null, null, users));
+        ReflectionTestUtils.setField(endpoint, "internalToken", "billing-report-token");
+        var request = billingRequest("billing-admin", Map.of("month", "2031-02"));
+        assertThat(endpoint.execute(null, request).getStatusCode().value()).isEqualTo(401);
+        var tenant = billingRequest(OTHER_USER, request.getArgs());
+        assertThat(endpoint.execute("billing-report-token", tenant).getStatusCode().value()).isEqualTo(401);
+
+        var result = endpoint.execute("billing-report-token", request).getBody();
+        assertThat(result.isSuccess()).isTrue();
+        @SuppressWarnings("unchecked")
+        var charges = (List<Map<String, Object>>) result.getMeta().get("charges");
+        @SuppressWarnings("unchecked")
+        var payments = (List<Map<String, Object>>) result.getMeta().get("payments");
+        assertThat(charges).extracting(row -> row.get("price")).containsExactly("2147483648", "0");
+        assertThat(payments).extracting(row -> row.get("payment_id")).containsExactlyInAnyOrder(931001, 931005);
+        assertThat(payments).filteredOn(row -> row.get("payment_id").equals(931001)).singleElement()
+            .satisfies(row -> assertThat(row).containsEntry("building_nm", deliveryBuilding)
+                .containsEntry("total_price", "2147483648").containsEntry("captured_price", "0")
+                .containsEntry("paid_date", "2031-02-01"));
+        assertThat(payments).filteredOn(row -> row.get("payment_id").equals(931005)).singleElement()
+            .satisfies(row -> assertThat(row.get("building_nm")).isEqualTo(charges.getFirst().get("building_nm")));
+
+        var filtered = billingRequest(request.getUserId(), Map.of("month", "2031-02", "buildingName", deliveryBuilding));
+        var exact = endpoint.execute("billing-report-token", filtered).getBody();
+        assertThat(exact.getMeta()).containsEntry("charges", List.of()).containsEntry("payments",
+            payments.stream().filter(row -> row.get("payment_id").equals(931001)).toList());
+        var unmatched = billingRequest(request.getUserId(), Map.of("month", "2031-02", "buildingName", deliveryBuilding + "%"));
+        assertThat(endpoint.execute("billing-report-token", unmatched).getBody().getMeta())
+            .containsEntry("charges", List.of()).containsEntry("payments", List.of());
+        var invalid = billingRequest(request.getUserId(), Map.of("month", "2031-13"));
+        assertThat(endpoint.execute("billing-report-token", invalid).getBody().getError()).isEqualTo("INVALID_BILLING_MONTH");
+        jdbc.update("""
+            INSERT INTO monthly_charge (contract_id, charge_type, billing_dt, price)
+            SELECT 1, 'rent', '2031-03', 1 FROM rooms a CROSS JOIN rooms b LIMIT 1001
+            """);
+        var oversized = billingRequest(request.getUserId(), Map.of("month", "2031-03"));
+        assertThat(endpoint.execute("billing-report-token", oversized).getBody().getError()).isEqualTo("BILLING_REPORT_TOO_LARGE");
+        admin.changeStatus(UserStatus.inactive);
+        assertThat(endpoint.execute("billing-report-token", request).getStatusCode().value()).isEqualTo(401);
+    }
+
+    private AiToolRequest billingRequest(String userId, Map<String, Object> args) {
+        return new ObjectMapper().convertValue(Map.of("tool", "read_billing_report", "userId", userId, "args", args),
+            AiToolRequest.class);
     }
 
     @BeforeAll
