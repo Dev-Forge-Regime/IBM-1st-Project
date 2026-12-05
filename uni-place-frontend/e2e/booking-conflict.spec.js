@@ -947,7 +947,68 @@ test('recovers a tour after losing the create response and serializes a concurre
   expect(first.data.tourId).not.toBe(attempts[0].tourId);
 });
 
-test('shares the tour credential attempt limit between lookup and cancellation', async ({ request }) => {
+test('finds the exact previous tour after reload and asks for its credentials again', async ({ page, request }) => {
+  const tourUrl = origin + '/api/tour-reservations';
+  const date = seoulDayAfter(26);
+  let submitted;
+  let committed;
+  await page.route(tourUrl, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    submitted = route.request().postDataJSON();
+    const response = await route.fetch();
+    committed = (await response.json()).data;
+    await route.abort();
+  });
+  await page.goto(`${origin}/reservations/tour/create?buildingId=8000&roomId=9201&startAt=${date}T09:00&endAt=${date}T10:00`);
+  await expect(page.getByRole('button', { name: '09:00~10:00', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByPlaceholder('방문자 이름').fill('복구 테스트 방문자');
+  await page.getByPlaceholder('010-0000-0000').fill('01099908015');
+  await page.getByPlaceholder('조회·취소 시 사용').fill('5178');
+  await page.getByRole('button', { name: /예약 신청/ }).click();
+  await page.getByRole('button', { name: '예', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: '예약 결과를 확인하지 못했습니다.' })).toBeVisible();
+  expect(committed?.tourId).toEqual(expect.any(Number));
+  const { idempotencyKey, ...visit } = submitted;
+  const pendingKey = () => page.evaluate(() => sessionStorage.getItem('uniplace.pending-tour-request'));
+  expect(await pendingKey()).toBe(idempotencyKey);
+  expect(await pendingKey()).toMatch(/^[0-9a-f]{32}$/);
+
+  const otherDate = seoulDayAfter(27);
+  const anotherVisit = await request.post(tourUrl, {
+    data: { ...visit, tourStartAt: `${otherDate}T09:00`, tourEndAt: `${otherDate}T10:00` },
+  });
+  expect(anotherVisit.status()).toBe(200);
+  const otherTourId = (await anotherVisit.json()).data.tourId;
+
+  await page.reload();
+  await page.getByRole('button', { name: '이전 신청 확인' }).click();
+  await expect(page).toHaveURL(`${origin}/reservations/tour/list`);
+  const phone = page.getByPlaceholder('연락처 (예: 010-0000-0000)');
+  const password = page.getByPlaceholder('비밀번호 4자리');
+  await expect(phone).toHaveValue('');
+  await expect(password).toHaveValue('');
+  await phone.fill(visit.tourTel);
+  await password.fill('8073');
+  await page.getByRole('button', { name: '이전 신청 확인' }).click();
+  await expect(page.getByRole('alert')).toHaveText('방문 예약을 찾을 수 없습니다.');
+  expect(await pendingKey()).toBe(idempotencyKey);
+
+  await password.fill(visit.tourPwd);
+  const recoveryResponse = page.waitForResponse(response => response.url() === `${tourUrl}/recover` && response.ok());
+  await page.getByRole('button', { name: '이전 신청 확인' }).click();
+  expect((await recoveryResponse).headers()['cache-control']).toBe('no-store');
+  await expect(page.getByText('이전 신청 결과')).toBeVisible();
+  await expect(page.getByText(`예약 #${committed.tourId}`, { exact: true })).toBeVisible();
+  await expect(page.getByText(`예약 #${otherTourId}`, { exact: true })).toHaveCount(0);
+  expect(await pendingKey()).toBeNull();
+
+  page.on('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: '예약 취소', exact: true }).click();
+  await expect(page.getByText('취소됨', { exact: true })).toBeVisible();
+  await expect(page.getByText(`예약 #${otherTourId}`, { exact: true })).toHaveCount(0);
+});
+
+test('shares the tour credential attempt limit across lookup, recovery and cancellation', async ({ request }) => {
   const tourUrl = origin + '/api/tour-reservations';
   const credentials = { tourTel: '010-7000-0001', tourPwd: '1234' };
   const lookup = data => request.post(tourUrl + '/lookup', { data });
@@ -955,14 +1016,16 @@ test('shares the tour credential attempt limit between lookup and cancellation',
   expect(valid.status()).toBe(200);
   const [{ tourId }] = (await valid.json()).data.content;
   const cancel = data => request.put(tourUrl + '/cancel/' + tourId, { data });
+  const recover = data => request.post(tourUrl + '/recover', { data: { ...data, idempotencyKey: 'c'.repeat(32) } });
 
   const rejected = await Promise.all(Array.from({ length: 9 }, (_, i) => {
     const data = { tourTel: i % 2 ? credentials.tourTel : '０１０７００００００１', tourPwd: '9025' };
+    if (i === 0) return recover(data);
     return i % 2 ? cancel(data) : lookup(data);
   }));
-  expect(rejected.map(response => response.status())).toEqual(Array(9).fill(400));
+  expect(rejected.map(response => response.status())).toEqual([404, ...Array(8).fill(400)]);
 
-  const blocked = await Promise.all([lookup(credentials), cancel(credentials)]);
+  const blocked = await Promise.all([lookup(credentials), cancel(credentials), recover(credentials)]);
   for (const response of blocked) {
     expect(response.status()).toBe(429);
     expect(response.headers()['retry-after']).toBe('900');
