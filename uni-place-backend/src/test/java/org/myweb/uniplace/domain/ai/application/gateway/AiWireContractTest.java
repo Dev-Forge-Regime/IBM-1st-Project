@@ -3,6 +3,9 @@ package org.myweb.uniplace.domain.ai.application.gateway;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.text.Normalizer;
 import java.time.Clock;
 import java.time.Instant;
@@ -200,7 +203,7 @@ class AiWireContractTest {
 
     @Test
     @EnabledIfEnvironmentVariable(named = "UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN", matches = ".+")
-    void purchaseOrdersUseTheAuthenticatedCurrentAdministrator() {
+    void purchaseOrdersUseTheAuthenticatedCurrentAdministrator() throws Exception {
         String userId = "wire-order-admin-관리";
         var suggestions = AiGatewayRequest.builder().intent(PAYMENT_ORDER_SUGGESTION).userId(userId)
             .slots(Map.of("buildingId", 2, "items", List.of(Map.of(
@@ -224,6 +227,23 @@ class AiWireContractTest {
             var created = gateway.execute(form).getMetadata();
             assertThat(created).containsEntry("request_id", "e".repeat(32)).containsKey("file_name");
             assertThat(gateway.execute(form).getMetadata()).isEqualTo(created);
+
+            String fixtureDirectory = System.getenv("UNIPLACE_AI_CONTRACT_ORDER_DIR");
+            if (fixtureDirectory != null) {
+                String fileName = (String) created.get("file_name");
+                assertThat(fileName).matches("purchase_order_[0-9a-f]{64}\\.xlsx");
+                Path directory = Path.of(fixtureDirectory);
+                Path workbook = directory.resolve(fileName);
+                Path staged = Files.createTempFile(directory, "wire-order-", ".backup");
+                Files.move(workbook, staged, StandardCopyOption.REPLACE_EXISTING);
+                try {
+                    assertThatThrownBy(() -> gateway.execute(form)).isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.AI_DOCUMENT_UNAVAILABLE));
+                } finally {
+                    Files.move(staged, workbook);
+                }
+                assertThat(gateway.execute(form).getMetadata()).isEqualTo(created);
+            }
 
             var otherOwner = AiGatewayRequest.builder().intent(PAYMENT_ORDER_FORM_CREATE).userId("another-admin")
                 .slots(form.getSlots()).build();
