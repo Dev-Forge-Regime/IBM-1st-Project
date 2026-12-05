@@ -764,6 +764,66 @@ test('filters the full reservation history by status before paginating', async (
   await expect(next).toBeDisabled();
 });
 
+test('serializes concurrent tour booking and cancellation and releases the time for another guest', async ({ request }) => {
+  const tourUrl = origin + '/api/tour-reservations';
+  const rooms = await request.get(tourUrl + '/rooms', { params: { buildingId: 1 } });
+  expect(rooms.ok()).toBeTruthy();
+  const [{ roomId, buildingId }] = (await rooms.json()).data.content;
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
+  const date = shiftDate(today, 23);
+  const params = { buildingId, roomId, date };
+  const lookup = async () => (await (await request.get(tourUrl + '/slots', { params })).json()).data.availableSlots;
+  const past = await request.get(tourUrl + '/slots', { params: { ...params, date: shiftDate(today, -1) } });
+  expect((await past.json()).data.availableSlots).toEqual([]);
+
+  const [{ startAt, endAt }] = await lookup();
+  const guests = ['010-9990-0001', '010-9990-0002'].map(tourTel => ({
+    buildingId, roomId, tourStartAt: startAt, tourEndAt: endAt, tourNm: '테스트 방문', tourTel, tourPwd: '9031',
+  }));
+  const invalid = await request.post(tourUrl, {
+    data: { ...guests[0], tourEndAt: shiftDate(date, 1) + 'T' + endAt.slice(11) },
+  });
+  expect(invalid.status()).toBe(400);
+  expect((await invalid.json()).errorCode).toBe('TOUR_RSV_400_1');
+
+  const responses = await Promise.all(guests.map(data => request.post(tourUrl, { data })));
+  expect(responses.map(response => response.status()).sort()).toEqual([200, 409]);
+  const winner = responses.findIndex(response => response.ok());
+  const { tourId } = (await responses[winner].json()).data;
+  expect((await responses[1 - winner].json()).errorCode).toBe('TOUR_RSV_409_1');
+  expect((await lookup()).some(slot => slot.startAt === startAt)).toBe(false);
+
+  const { tourTel, tourPwd } = guests[winner];
+  const cancelled = await Promise.all(Array.from({ length: 2 }, () =>
+    request.put(tourUrl + '/cancel/' + tourId, { data: { tourTel, tourPwd } })));
+  for (const response of cancelled) {
+    expect(response.status()).toBe(200);
+    expect((await response.json()).data.tourSt).toBe('cancelled');
+  }
+  expect((await lookup()).some(slot => slot.startAt === startAt)).toBe(true);
+
+  const login = await request.post(origin + '/api/auth/login', {
+    data: { userEmail: 'booking-admin@example.invalid', userPwd: 'BookingTest2026!' },
+  });
+  expect(login.status()).toBe(200);
+  const headers = { Authorization: 'Bearer ' + (await login.json()).data.accessToken };
+  const changeStatus = (id, status) => request.put(origin + '/api/admin/tour-reservations/status/' + id, {
+    params: { status }, headers,
+  });
+  expect((await changeStatus(tourId, 'confirmed')).status()).toBe(200);
+  expect((await lookup()).some(slot => slot.startAt === startAt)).toBe(false);
+  expect((await changeStatus(tourId, 'cancelled')).status()).toBe(200);
+
+  const replacement = await request.post(tourUrl, { data: guests[1 - winner] });
+  expect(replacement.status()).toBe(200);
+  const replacementId = (await replacement.json()).data.tourId;
+  expect(replacementId).not.toBe(tourId);
+  const reactivation = await changeStatus(tourId, 'confirmed');
+  expect(reactivation.status()).toBe(409);
+  expect((await reactivation.json()).errorCode).toBe('TOUR_RSV_409_1');
+  expect((await changeStatus(replacementId, 'confirmed')).status()).toBe(200);
+});
+
 test('masks landlord identifiers in property responses and in the contract form', async ({ page, request }) => {
   const token = await login(page, 'booking-a');
   const contracts = await page.request.get(origin + '/api/contracts/me', {

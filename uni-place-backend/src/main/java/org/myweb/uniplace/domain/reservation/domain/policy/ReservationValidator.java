@@ -22,7 +22,8 @@ public class ReservationValidator {
 
     // 기본 시간 검증
     public void validateTourTime(LocalDateTime startAt, LocalDateTime endAt) {
-        if (startAt == null || endAt == null || !endAt.isAfter(startAt)) {
+        if (startAt == null || endAt == null || !endAt.isAfter(startAt)
+                || !startAt.toLocalDate().equals(endAt.toLocalDate())) {
             throw new BusinessException(ErrorCode.TOUR_RESERVATION_INVALID_TIME);
         }
 

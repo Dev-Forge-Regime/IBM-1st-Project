@@ -32,9 +32,7 @@ export default function TourReservationCreate({
   const nav = useNavigate();
   const [searchParams] = useSearchParams();
 
-  const initRoomId =
-    propRoomId ||
-    (searchParams.get('roomId') ? String(searchParams.get('roomId')) : '');
+  const initRoomId = String(propRoomId || searchParams.get('roomId') || '');
   const initBuildingId =
     initialBuildingId ??
     (searchParams.get('buildingId')
@@ -51,22 +49,23 @@ export default function TourReservationCreate({
   const [bLoading, setBLoading] = useState(false);
   const [bError, setBError] = useState('');
   const [selectedBuilding, setSelectedBuilding] = useState(null);
+  const buildingId = selectedBuilding?.buildingId;
 
   // rooms
   const [roomsPage, setRoomsPage] = useState(null);
   const [roomsLoading, setRoomsLoading] = useState(false);
   const [roomsError, setRoomsError] = useState('');
-  const rooms = roomsPage?.content ?? [];
+  const rooms = roomsPage?.buildingId === buildingId ? roomsPage?.content ?? [] : [];
 
   // slot
-  const [date, setDate] = useState(
-    initDate ?? new Date().toISOString().slice(0, 10)
-  );
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
+  const [date, setDate] = useState(initDate ?? today);
   const [roomId, setRoomId] = useState(initRoomId);
   const [slots, setSlots] = useState([]);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotsError, setSlotsError] = useState('');
   const [selectedSlot, setSelectedSlot] = useState(null);
+  const [availabilityVersion, setAvailabilityVersion] = useState(0);
 
   const [form, setForm] = useState({ tourNm: '', tourTel: '', tourPwd: '' });
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -110,84 +109,59 @@ export default function TourReservationCreate({
   }, [buildings, initBuildingId]);
 
   // 빌딩 선택 → 방 목록 로드
-  const loadRooms = async (buildingId) => {
+  useEffect(() => {
     if (!buildingId) return;
+    const controller = new AbortController();
     setRoomsLoading(true);
     setRoomsError('');
-    try {
-      const page = await reservationApi.reservableRooms({
-        buildingId,
-        page: 1,
-        size: 200,
-        sort: 'roomNo',
-        direct: 'ASC',
-      });
-      setRoomsPage(page);
-    } catch (e) {
-      setRoomsError(e?.message || '방 조회 실패');
-      setRoomsPage(null);
-    } finally {
-      setRoomsLoading(false);
-    }
-  };
-
-  const loadSlots = async ({ buildingId, roomId, date }) => {
-    setSlotsLoading(true);
-    setSlotsError('');
-    try {
-      const res = await reservationApi.reservableTourSlots({
-        buildingId,
-        roomId,
-        date,
-      });
-      setSlots(res?.availableSlots ?? []);
-    } catch (e) {
-      setSlotsError(e?.message || '슬롯 조회 실패');
-      setSlots([]);
-    } finally {
-      setSlotsLoading(false);
-    }
-  };
-
-  // 빌딩 선택 → 방 목록 로드
-  useEffect(() => {
-    if (!selectedBuilding?.buildingId) return;
+    setRoomsPage(null);
     setSelectedSlot(null);
     setSlots([]);
-    loadRooms(Number(selectedBuilding.buildingId));
-    // URL에서 온 roomId는 유지, 다른 건물 수동 선택 시 초기화
-    if (
-      initBuildingId &&
-      Number(selectedBuilding.buildingId) !== initBuildingId
-    ) {
-      setRoomId('');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedBuilding]);
-
-  // rooms 로드 후 URL roomId 자동 선택 (없으면 첫 번째)
-  useEffect(() => {
-    if (!rooms.length) return;
-    if (initRoomId && rooms.find((r) => String(r.roomId) === initRoomId)) {
-      setRoomId(initRoomId);
-    } else if (!roomId) {
-      setRoomId(String(rooms[0].roomId));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rooms]);
+    reservationApi.reservableRooms({
+      buildingId: Number(buildingId), page: 1, size: 200, sort: 'roomNo', direct: 'ASC',
+    }, controller.signal).then(page => {
+      if (controller.signal.aborted) return;
+      const options = page?.content ?? [];
+      const preferred = !initBuildingId || Number(buildingId) === initBuildingId ? initRoomId : '';
+      const room = options.find(option => String(option.roomId) === preferred) ?? options[0];
+      setRoomId(room ? String(room.roomId) : '');
+      setRoomsPage({ buildingId, content: options });
+    }).catch(error => {
+      if (!controller.signal.aborted) setRoomsError(error?.message || '방 조회 실패');
+    }).finally(() => {
+      if (!controller.signal.aborted) setRoomsLoading(false);
+    });
+    return () => controller.abort();
+  }, [buildingId, initBuildingId, initRoomId]);
 
   // roomId/date/building 변경 → slots 조회
   useEffect(() => {
-    if (!selectedBuilding?.buildingId || !roomId || !date) return;
-    setSelectedSlot(null);
     setSubmitError('');
-    aiSlotAppliedRef.current = false; // 날짜/방 변경 시 AI 자동선택 재시도 허용
-    loadSlots({
-      buildingId: Number(selectedBuilding.buildingId),
-      roomId: Number(roomId),
-      date,
+    aiSlotAppliedRef.current = false;
+  }, [buildingId, roomId, date]);
+
+  const roomIsAvailable = !roomsLoading && rooms.some(room => String(room.roomId) === roomId);
+  useEffect(() => {
+    setSelectedSlot(null);
+    setSlots([]);
+    setSlotsError('');
+    if (!buildingId || !roomIsAvailable || !date) {
+      setSlotsLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setSlotsLoading(true);
+    reservationApi.reservableTourSlots({
+      buildingId: Number(buildingId), roomId: Number(roomId), date,
+    }, controller.signal).then(response => {
+      if (!controller.signal.aborted) setSlots(response?.availableSlots ?? []);
+    }).catch(error => {
+      if (!controller.signal.aborted) setSlotsError(error?.message || '슬롯 조회 실패');
+    }).finally(() => {
+      if (!controller.signal.aborted) setSlotsLoading(false);
     });
-  }, [selectedBuilding, roomId, date]);
+    return () => controller.abort();
+  }, [buildingId, roomId, date, roomIsAvailable, availabilityVersion]);
 
   // AI 추천 시간 자동 선택: slots 로드 후 startAt 매칭
   useEffect(() => {
@@ -207,15 +181,15 @@ export default function TourReservationCreate({
 
   const canSubmit = useMemo(() => {
     if (!selectedBuilding?.buildingId) return false;
-    if (!roomId) return false;
-    if (!selectedSlot) return false;
+    if (!roomIsAvailable) return false;
+    if (slotsLoading || !selectedSlot || !slots.includes(selectedSlot)) return false;
     if (!form.tourNm || !form.tourTel || !form.tourPwd) return false;
     if (form.tourNm.trim().length < 2) return false;
     if (!/^01[016789]\d{7,8}$/.test(form.tourTel.replace(/-/g, '')))
       return false;
     if (!/^[0-9]{4}$/.test(form.tourPwd)) return false;
     return true;
-  }, [selectedBuilding, roomId, selectedSlot, form]);
+  }, [selectedBuilding, roomIsAvailable, slotsLoading, slots, selectedSlot, form]);
 
   const getFormError = () => {
     if (!form.tourNm || form.tourNm.trim().length < 2)
@@ -231,9 +205,10 @@ export default function TourReservationCreate({
   const submitRef = useRef(false);
 
   const doCreateTourReservation = async () => {
-    if (submitRef.current) return;
+    if (submitRef.current || !canSubmit) return;
     submitRef.current = true;
     setSubmitLoading(true);
+    setSubmitError('');
     try {
       await reservationApi.createTourReservation({
         buildingId: Number(selectedBuilding.buildingId),
@@ -251,6 +226,12 @@ export default function TourReservationCreate({
       }
     } catch (e) {
       setSubmitError(toKoreanMessage(e));
+      if (['TOUR_RSV_409_1', 'TOUR_RSV_409_STARTED'].includes(e?.errorCode)) {
+        aiSlotAppliedRef.current = true;
+        setSelectedSlot(null);
+        setSlots([]);
+        setAvailabilityVersion(version => version + 1);
+      }
     } finally {
       submitRef.current = false;
       setSubmitLoading(false);
@@ -327,7 +308,7 @@ export default function TourReservationCreate({
                 className={styles.input}
                 type="date"
                 value={date}
-                min={new Date().toISOString().slice(0, 10)}
+                min={today}
                 onChange={(e) => setDate(e.target.value)}
                 disabled={!selectedBuilding}
               />
@@ -455,11 +436,7 @@ export default function TourReservationCreate({
         )}
 
         {submitError && (
-          <div className={styles.submitError}>⚠️ {submitError}</div>
-        )}
-
-        {submitError && (
-          <div className={styles.submitError}>⚠️ {submitError}</div>
+          <div className={styles.submitError} role="alert">⚠️ {submitError}</div>
         )}
 
         <div className={styles.btnRow}>
@@ -638,7 +615,7 @@ export default function TourReservationCreate({
                 className={styles.input}
                 type="date"
                 value={date}
-                min={new Date().toISOString().slice(0, 10)}
+                min={today}
                 onChange={(e) => setDate(e.target.value)}
                 disabled={!selectedBuilding}
               />
@@ -763,6 +740,10 @@ export default function TourReservationCreate({
               </span>
             </div>
           </div>
+        )}
+
+        {submitError && (
+          <div className={styles.submitError} role="alert">⚠️ {submitError}</div>
         )}
 
         <div className={styles.btnRow}>

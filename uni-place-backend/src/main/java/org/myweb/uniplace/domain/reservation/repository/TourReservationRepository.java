@@ -2,9 +2,11 @@
 // 경로: org/myweb/uniplace/domain/reservation/repository/TourReservationRepository.java
 package org.myweb.uniplace.domain.reservation.repository;
 
+import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 import org.myweb.uniplace.domain.reservation.domain.entity.TourReservationEntity;
 import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
@@ -17,6 +19,13 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public interface TourReservationRepository extends JpaRepository<TourReservationEntity, Integer> {
+
+    @Query("select t.room.roomId from TourReservationEntity t where t.tourId = :tourId")
+    Optional<Integer> findRoomIdForStatusChange(@Param("tourId") Integer tourId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from TourReservationEntity t where t.tourId = :tourId")
+    Optional<TourReservationEntity> findByIdForUpdate(@Param("tourId") Integer tourId);
 
     @Query("""
         select count(t) > 0
@@ -61,6 +70,7 @@ public interface TourReservationRepository extends JpaRepository<TourReservation
             Pageable pageable
     );
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     TourReservationEntity findByTourIdAndTourTelAndTourPwd(Integer tourId, String tourTel, String tourPwd);
     
     boolean existsByTourTelAndTourStartAtAndTourEndAtAndTourStNotIn(

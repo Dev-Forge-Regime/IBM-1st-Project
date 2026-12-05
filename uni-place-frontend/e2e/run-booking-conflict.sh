@@ -98,3 +98,16 @@ retry_state=$(db -e "SELECT COUNT(DISTINCT r.reservation_id), COUNT(DISTINCT req
     echo "Unexpected booking retry counts: $retry_state"; exit 1;
 }
 echo "MySQL verified one booking, one request key and one booking notice per recipient after a lost response."
+
+tour_state=$(db -e "SELECT COUNT(*), COUNT(DISTINCT room_id,tour_start_at,tour_end_at),
+    SUM(tour_st = 'cancelled'), SUM(tour_st = 'confirmed')
+    FROM room_reservation WHERE tour_tel IN ('010-9990-0001','010-9990-0002')")
+[[ $tour_state == $'2\t1\t1\t1' ]] || { echo "Unexpected tour booking counts: $tour_state"; exit 1; }
+tour_notices=$(db -e "SELECT COUNT(*), COUNT(DISTINCT n.receiver_id)
+    FROM notification n JOIN room_reservation t ON n.target_id = t.tour_id
+    WHERE n.target = 'tour' AND n.code = 'TOUR_CAN' AND t.tour_tel IN ('010-9990-0001','010-9990-0002')")
+admin_count=$(db -e "SELECT COUNT(*) FROM users WHERE user_role = 'admin' AND delete_yn <> 'Y'")
+[[ $tour_notices == "$admin_count"$'\t'"$admin_count" ]] || {
+    echo "Unexpected tour cancellation notification counts: $tour_notices"; exit 1;
+}
+echo "MySQL verified that the cancelled tour released its slot and sent one cancellation notice per recipient."
