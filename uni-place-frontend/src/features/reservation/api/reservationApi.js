@@ -131,14 +131,14 @@ export const reservationApi = {
     size = 10,
     sort = 'roomId',
     direct = 'DESC',
-  }) => {
+  }, signal) => {
     const q = buildQuery({ buildingId, buildingNm, page, size, sort, direct });
-    return request(`/tour-reservations/rooms${q}`); // 공개 API (인증 불필요)
+    return request(`/tour-reservations/rooms${q}`, { signal });
   },
 
-  reservableTourSlots: ({ buildingId, roomId, date }) => {
+  reservableTourSlots: ({ buildingId, roomId, date }, signal) => {
     const q = buildQuery({ buildingId, roomId, date });
-    return request(`/tour-reservations/slots${q}`);
+    return request(`/tour-reservations/slots${q}`, { signal });
   },
 
   createTourReservation: (body) =>

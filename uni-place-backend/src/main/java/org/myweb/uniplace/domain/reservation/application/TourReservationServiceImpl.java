@@ -1,10 +1,10 @@
 // 경로: org/myweb/uniplace/domain/reservation/application/TourReservationServiceImpl.java
 package org.myweb.uniplace.domain.reservation.application;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.stream.Collectors;
 
 import org.myweb.uniplace.domain.property.domain.entity.Building;
 import org.myweb.uniplace.domain.property.domain.entity.Room;
@@ -34,6 +34,7 @@ import org.myweb.uniplace.global.slack.SlackNotificationService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import lombok.RequiredArgsConstructor;
@@ -49,6 +50,7 @@ public class TourReservationServiceImpl implements TourReservationService {
 
     private final ReservationValidator reservationValidator;
     private final TourReservationConflictPolicy reservationConflictPolicy;
+    private final Clock bookingClock;
 
     private final NotificationService notificationService;
     private final SlackNotificationService slackNotificationService;
@@ -56,6 +58,7 @@ public class TourReservationServiceImpl implements TourReservationService {
     private static final List<TourStatus> INACTIVE = List.of(TourStatus.cancelled, TourStatus.ended);
 
     @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public TourReservationResponse create(CreateTourReservationRequest request) {
 
         if (request == null) {
@@ -64,6 +67,7 @@ public class TourReservationServiceImpl implements TourReservationService {
 
         reservationValidator.validateTourTime(request.getTourStartAt(), request.getTourEndAt());
         reservationValidator.validateTourFixedSlot(request.getTourStartAt(), request.getTourEndAt());
+        requireUpcoming(request.getTourStartAt());
 
         Building building = buildingRepository.findById(request.getBuildingId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.BUILDING_NOT_FOUND));
@@ -73,7 +77,7 @@ public class TourReservationServiceImpl implements TourReservationService {
             throw new BusinessException(ErrorCode.BUILDING_NOT_FOUND);
         }
 
-        Room room = roomRepository.findById(request.getRoomId())
+        Room room = roomRepository.findByIdForTourBooking(request.getRoomId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
 
         // ✅ 삭제된 방으로 투어 예약 불가
@@ -88,6 +92,8 @@ public class TourReservationServiceImpl implements TourReservationService {
         if (room.getRoomSt() != RoomStatus.available) {
             throw new BusinessException(ErrorCode.TOUR_RESERVATION_ROOM_UNAVAILABLE);
         }
+
+        requireUpcoming(request.getTourStartAt());
 
         reservationConflictPolicy.validateDuplicateTelTime(
                 request.getTourTel(),
@@ -196,6 +202,23 @@ public class TourReservationServiceImpl implements TourReservationService {
     }
 
     @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void adminChangeStatus(Integer tourId, TourStatus status) {
+        Integer roomId = tourReservationRepository.findRoomIdForStatusChange(tourId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.TOUR_STATUS_NOT_FOUND));
+        roomRepository.findByIdForTourBooking(roomId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
+        TourReservationEntity booking = tourReservationRepository.findByIdForUpdate(tourId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.TOUR_STATUS_NOT_FOUND));
+
+        if (INACTIVE.contains(booking.getTourSt()) && !INACTIVE.contains(status)) {
+            reservationConflictPolicy.validateDuplicateTelTime(booking.getTourTel(), booking.getTourStartAt(), booking.getTourEndAt());
+            reservationConflictPolicy.validateRoomConflict(roomId, booking.getTourStartAt(), booking.getTourEndAt());
+        }
+        booking.setTourSt(status);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public TourReservableResponse reservableSlots(Integer buildingId, Integer roomId, LocalDate date) {
 
@@ -223,18 +246,25 @@ public class TourReservationServiceImpl implements TourReservationService {
             throw new BusinessException(ErrorCode.TOUR_RESERVATION_BUILDING_ROOM_MISMATCH);
         }
 
-        LocalDateTime dayStart = date.atStartOfDay();
-        LocalDateTime dayEnd   = date.plusDays(1).atStartOfDay();
+        var now = LocalDateTime.now(bookingClock);
+        List<TourReservableResponse.TimeSlotResponse> available =
+                room.getRoomSt() != RoomStatus.available || date.isBefore(now.toLocalDate())
+                        ? List.of() : availableSlots(roomId, date, now);
+        return TourReservableResponse.builder()
+                .buildingId(buildingId)
+                .roomId(roomId)
+                .availableSlots(available)
+                .build();
+    }
 
+    private List<TourReservableResponse.TimeSlotResponse> availableSlots(Integer roomId, LocalDate date, LocalDateTime now) {
+        var dayStart = date.atStartOfDay();
+        var dayEnd = date.plusDays(1).atStartOfDay();
         List<TourReservationEntity> reserved = tourReservationRepository.findActiveInDayRange(
                 roomId, INACTIVE, dayStart, dayEnd
         );
 
-        Set<String> reservedKeys = reserved.stream()
-                .map(e -> key(e.getTourStartAt(), e.getTourEndAt()))
-                .collect(Collectors.toSet());
-
-        List<TourReservableResponse.TimeSlotResponse> available = Arrays.stream(TourFixedSlot.values())
+        return Arrays.stream(TourFixedSlot.values())
                 .map(slot -> {
                     LocalDateTime startAt = LocalDateTime.of(date, slot.getStart());
                     LocalDateTime endAt   = LocalDateTime.of(date, slot.getEnd());
@@ -244,17 +274,16 @@ public class TourReservationServiceImpl implements TourReservationService {
                             .endAt(endAt)
                             .build();
                 })
-                .filter(ts -> !reservedKeys.contains(key(ts.getStartAt(), ts.getEndAt())))
+                .filter(slot -> slot.getStartAt().isAfter(now))
+                .filter(slot -> reserved.stream().noneMatch(booking ->
+                        slot.getStartAt().isBefore(booking.getTourEndAt())
+                                && slot.getEndAt().isAfter(booking.getTourStartAt())))
                 .toList();
-
-        return TourReservableResponse.builder()
-                .buildingId(buildingId)
-                .roomId(roomId)
-                .availableSlots(available)
-                .build();
     }
 
-    private static String key(LocalDateTime startAt, LocalDateTime endAt) {
-        return startAt + "|" + endAt;
+    private void requireUpcoming(LocalDateTime startAt) {
+        if (!startAt.isAfter(LocalDateTime.now(bookingClock))) {
+            throw new BusinessException(ErrorCode.TOUR_RESERVATION_STARTED);
+        }
     }
 }
