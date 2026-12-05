@@ -4,18 +4,22 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
-import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
-import org.myweb.uniplace.domain.reservation.repository.TourReservationRepository;
+import org.myweb.uniplace.domain.property.repository.RoomRepository;
+import org.myweb.uniplace.domain.reservation.api.dto.response.TourReservableResponse;
+import org.myweb.uniplace.domain.reservation.application.TourReservationService;
+import org.myweb.uniplace.domain.reservation.domain.enums.TourFixedSlot;
 import org.myweb.uniplace.global.web.RequestIdFilter;
 import org.slf4j.MDC;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
+import java.time.format.DateTimeParseException;
 import java.time.YearMonth;
 import java.util.*;
+import java.util.stream.Collectors;
 
 /**
  * AI Tool Executor — Spring 측 tool 실행 서비스.
@@ -38,8 +42,10 @@ public class AiToolExecutor {
 
     private final JdbcTemplate jdbcTemplate;
     private final AiPublicReads publicReads;
-    private final TourReservationRepository tourRepository;
+    private final RoomRepository rooms;
+    private final TourReservationService tourReservations;
     private final UserRepository userRepository;
+    private final Clock bookingClock;
 
     @Transactional(readOnly = true)
     public AiToolResponse execute(AiToolRequest req) {
@@ -199,30 +205,43 @@ public class AiToolExecutor {
 
     private AiToolResponse getTourSlots(Map<String, Object> args) {
         Integer roomId = getInt(args, "room_id");
-        List<TourStatus> inactive = List.of(TourStatus.cancelled, TourStatus.ended);
+        if (roomId == null || roomId < 1) {
+            return AiToolResponse.fail("방을 먼저 선택해 주세요.");
+        }
+        var room = rooms.findById(roomId).orElse(null);
+        if (room == null || room.isDeleted() || room.getBuilding() == null || room.getBuilding().isDeleted()) {
+            return AiToolResponse.fail("예약 가능한 방을 찾을 수 없습니다.");
+        }
+        int buildingId = room.getBuilding().getBuildingId();
+        String dateArg = getString(args, "date");
+        boolean singleDay = dateArg != null && !dateArg.isBlank();
+        LocalDate from;
+        try {
+            from = singleDay ? LocalDate.parse(dateArg) : LocalDate.now(bookingClock);
+        } catch (DateTimeParseException e) {
+            return AiToolResponse.fail("방문 날짜는 YYYY-MM-DD 형식으로 입력해 주세요.");
+        }
 
         List<Map<String, Object>> slots = new ArrayList<>();
-        LocalDateTime now = LocalDateTime.now();
-
-        for (int day = 1; day <= 7; day++) {
-            LocalDate date = now.toLocalDate().plusDays(day);
-            for (int hour : new int[]{10, 14, 16}) {
-                LocalDateTime start = date.atTime(hour, 0);
-                LocalDateTime end   = start.plusHours(1);
-                boolean available   = (roomId == null) ||
-                    !tourRepository.existsRoomTimeConflict(roomId, inactive, start, end);
-
+        for (int offset = 0; offset < (singleDay ? 1 : 7); offset++) {
+            LocalDate date = from.plusDays(offset);
+            var available = tourReservations.reservableSlots(buildingId, roomId, date).getAvailableSlots().stream()
+                    .map(TourReservableResponse.TimeSlotResponse::getStartAt)
+                    .collect(Collectors.toSet());
+            for (TourFixedSlot window : TourFixedSlot.values()) {
+                var start = date.atTime(window.getStart());
+                var end = date.atTime(window.getEnd());
                 Map<String, Object> slot = new LinkedHashMap<>();
-                slot.put("date",       date.toString());
+                slot.put("date", date.toString());
                 slot.put("start_time", start.toString());
-                slot.put("end_time",   end.toString());
-                slot.put("available",  available);
+                slot.put("end_time", end.toString());
+                slot.put("available", available.contains(start));
                 slots.add(slot);
             }
         }
 
         String guide = "투어 예약은 원하는 방을 선택 후 날짜/시간을 선택하면 됩니다. 투어 시간은 1시간이며 현장 확인 후 계약 진행 가능합니다.";
-        return AiToolResponse.ok(slots, Map.of("guide", guide));
+        return AiToolResponse.ok(slots, Map.of("guide", guide, "building_id", buildingId, "room_id", roomId));
     }
 
     // ── 쿼리 실행 ────────────────────────────────────────────────────────────

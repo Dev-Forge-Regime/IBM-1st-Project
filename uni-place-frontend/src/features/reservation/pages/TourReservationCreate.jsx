@@ -1,5 +1,5 @@
 // features/reservation/pages/TourReservationCreate.jsx
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { propertyApi } from '../../property/api/propertyApi';
@@ -18,6 +18,15 @@ import {
   validateTourPwd,
 } from '../../../shared/utils/validators';
 
+function positiveId(value) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function slotMinute(value) {
+  return typeof value === 'string' ? value.replace(' ', 'T').slice(0, 16) : '';
+}
+
 export default function TourReservationCreate({
   inlineMode = false,
   onSuccess,
@@ -32,24 +41,22 @@ export default function TourReservationCreate({
   const nav = useNavigate();
   const [searchParams] = useSearchParams();
 
-  const initRoomId = String(propRoomId || searchParams.get('roomId') || '');
-  const initBuildingId =
-    initialBuildingId ??
-    (searchParams.get('buildingId')
-      ? Number(searchParams.get('buildingId'))
-      : null);
-  // AI 추천 날짜
-  const initDate = initialDate ?? searchParams.get('date') ?? null;
+  const requestedRoom = positiveId(propRoomId || searchParams.get('roomId'));
+  const requestedBuilding = positiveId(initialBuildingId ?? searchParams.get('buildingId'));
   const initSlotStartAt =
     initialSlotStartAt ?? searchParams.get('startAt') ?? null;
   const initSlotEndAt = initialSlotEndAt ?? searchParams.get('endAt') ?? null;
+  const initDate = initialDate ?? searchParams.get('date') ?? (slotMinute(initSlotStartAt).slice(0, 10) || null);
 
   // 빌딩 목록
-  const [buildings, setBuildings] = useState([]);
-  const [bLoading, setBLoading] = useState(false);
+  const [directory, setDirectory] = useState({ buildings: [], linkedBuildingId: null, linkedRoom: null });
+  const [directoryVersion, setDirectoryVersion] = useState(0);
+  const [bLoading, setBLoading] = useState(true);
   const [bError, setBError] = useState('');
-  const [selectedBuilding, setSelectedBuilding] = useState(null);
-  const buildingId = selectedBuilding?.buildingId;
+  const [pickedBuildingId, setPickedBuildingId] = useState(null);
+  const { buildings, linkedBuildingId, linkedRoom } = directory;
+  const selectedBuilding = buildings.find(building => Number(building.buildingId) === (pickedBuildingId ?? linkedBuildingId));
+  const buildingId = positiveId(selectedBuilding?.buildingId);
 
   // rooms
   const [roomsPage, setRoomsPage] = useState(null);
@@ -60,7 +67,9 @@ export default function TourReservationCreate({
   // slot
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
   const [date, setDate] = useState(initDate ?? today);
-  const [roomId, setRoomId] = useState(initRoomId);
+  const [roomId, setRoomId] = useState('');
+  const roomSelectId = useId();
+  const dateInputId = useId();
   const [slots, setSlots] = useState([]);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotsError, setSlotsError] = useState('');
@@ -74,39 +83,53 @@ export default function TourReservationCreate({
   // AI 추천 슬롯 자동 선택 (slots 로드 후 한 번만 적용)
   const aiSlotAppliedRef = React.useRef(false);
 
-  // 빌딩 목록 로드
-  const loadBuildings = async () => {
-    setBLoading(true);
-    setBError('');
-    try {
-      const page = await propertyApi.getBuildings({
-        page: 1,
-        size: 50,
-        sort: 'buildingId',
-        direct: 'DESC',
-      });
-      setBuildings(page?.content ?? []);
-    } catch (e) {
-      setBError(e?.message || '빌딩 조회 실패');
-      setBuildings([]);
-    } finally {
-      setBLoading(false);
-    }
+  const loadBuildings = () => setDirectoryVersion(version => version + 1);
+  const selectBuilding = building => setPickedBuildingId(positiveId(building.buildingId));
+  const selectRoom = event => {
+    setRoomId(event.target.value);
+    if (event.target.value) setRoomsError('');
   };
 
   useEffect(() => {
-    loadBuildings();
-  }, []);
-
-  // 빌딩 목록 로드 후 URL buildingId로 자동 선택
-  useEffect(() => {
-    if (!initBuildingId || !buildings.length) return;
-    const found = buildings.find(
-      (b) => Number(b.buildingId) === initBuildingId
-    );
-    if (found && !selectedBuilding) setSelectedBuilding(found);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [buildings, initBuildingId]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    setBLoading(true);
+    setBError('');
+    async function load() {
+      const [page, room] = await Promise.allSettled([
+        propertyApi.getBuildings({ page: 1, size: 50, sort: 'buildingId', direct: 'DESC' }, signal),
+        !requestedBuilding && requestedRoom ? propertyApi.getRoomDetail(requestedRoom, signal) : null,
+      ]);
+      if (signal.aborted) return;
+      const options = page.value?.content ?? [];
+      let message = page.status === 'rejected' ? toKoreanMessage(page.reason, '건물 조회 실패') : '';
+      const targetId = requestedBuilding ?? positiveId(room.value?.buildingId);
+      if (targetId && !options.some(item => Number(item.buildingId) === targetId)) {
+        try {
+          const target = await propertyApi.getBuildingDetail(targetId, signal);
+          if (positiveId(target?.buildingId) === targetId) {
+            setDirectory({ buildings: [target, ...options], linkedBuildingId: targetId, linkedRoom: room.value });
+            setBError(message);
+            return;
+          }
+          message = '추천 건물을 찾을 수 없습니다. 목록에서 건물을 선택해 주세요.';
+        } catch (error) {
+          if (signal.aborted) return;
+          message = toKoreanMessage(error, '추천 건물을 불러오지 못했습니다.');
+        }
+      } else if (requestedRoom && !targetId) {
+        message = toKoreanMessage(room.reason, '추천 방을 찾을 수 없습니다. 목록에서 건물을 선택해 주세요.');
+      }
+      setDirectory({ buildings: options, linkedBuildingId: targetId, linkedRoom: room.value });
+      setBError(message);
+    }
+    load().catch(error => {
+      if (!signal.aborted) setBError(toKoreanMessage(error, '건물 조회 실패'));
+    }).finally(() => {
+      if (!signal.aborted) setBLoading(false);
+    });
+    return () => controller.abort();
+  }, [requestedBuilding, requestedRoom, directoryVersion]);
 
   // 빌딩 선택 → 방 목록 로드
   useEffect(() => {
@@ -117,22 +140,40 @@ export default function TourReservationCreate({
     setRoomsPage(null);
     setSelectedSlot(null);
     setSlots([]);
-    reservationApi.reservableRooms({
-      buildingId: Number(buildingId), page: 1, size: 200, sort: 'roomNo', direct: 'ASC',
-    }, controller.signal).then(page => {
+    const preferred = buildingId === linkedBuildingId ? requestedRoom : null;
+    async function load() {
+      const page = await reservationApi.reservableRooms({
+        buildingId, page: 1, size: 200, sort: 'roomNo', direct: 'ASC',
+      }, controller.signal);
       if (controller.signal.aborted) return;
-      const options = page?.content ?? [];
-      const preferred = !initBuildingId || Number(buildingId) === initBuildingId ? initRoomId : '';
-      const room = options.find(option => String(option.roomId) === preferred) ?? options[0];
-      setRoomId(room ? String(room.roomId) : '');
+      let options = page?.content ?? [];
+      let room = preferred ? options.find(option => positiveId(option.roomId) === preferred) : options[0];
+      if (preferred && !room) {
+        try {
+          const target = linkedRoom ?? await propertyApi.getRoomDetail(preferred, controller.signal);
+          if (controller.signal.aborted) return;
+          if (positiveId(target?.roomId) === preferred && positiveId(target?.buildingId) === buildingId
+              && target.roomSt === 'available') {
+            room = target;
+            options = [target, ...options];
+          }
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          if (error?.status !== 404) setRoomsError(toKoreanMessage(error, '추천 방을 불러오지 못했습니다.'));
+        }
+        if (!room) setRoomsError(message => message || '추천 방은 현재 예약할 수 없습니다. 다른 방을 선택해 주세요.');
+      }
+      setRoomId(previous => options.some(option => String(option.roomId) === previous)
+        ? previous : room ? String(room.roomId) : '');
       setRoomsPage({ buildingId, content: options });
-    }).catch(error => {
-      if (!controller.signal.aborted) setRoomsError(error?.message || '방 조회 실패');
+    }
+    load().catch(error => {
+      if (!controller.signal.aborted) setRoomsError(toKoreanMessage(error, '방 조회 실패'));
     }).finally(() => {
       if (!controller.signal.aborted) setRoomsLoading(false);
     });
     return () => controller.abort();
-  }, [buildingId, initBuildingId, initRoomId]);
+  }, [buildingId, linkedBuildingId, requestedRoom, linkedRoom, directoryVersion]);
 
   // roomId/date/building 변경 → slots 조회
   useEffect(() => {
@@ -163,21 +204,17 @@ export default function TourReservationCreate({
     return () => controller.abort();
   }, [buildingId, roomId, date, roomIsAvailable, availabilityVersion]);
 
-  // AI 추천 시간 자동 선택: slots 로드 후 startAt 매칭
+  // 추천과 같은 방에서 조회한 시간표에 시작·종료 시각이 모두 일치할 때만 선택
+  const isLinkedRoom = requestedRoom === positiveId(roomId) && requestedRoom !== null && buildingId === linkedBuildingId;
   useEffect(() => {
-    if (!initSlotStartAt || aiSlotAppliedRef.current) return;
-    if (!slots.length) return;
-
-    const targetStart = initSlotStartAt.replace('T', ' ').slice(0, 16);
-    const match = slots.find((s) => {
-      const sStart = (s.startAt || '').replace('T', ' ').slice(0, 16);
-      return sStart === targetStart;
-    });
+    if (!isLinkedRoom || !initSlotStartAt || aiSlotAppliedRef.current) return;
+    const match = slots.find(slot => slotMinute(slot.startAt) === slotMinute(initSlotStartAt)
+      && (!initSlotEndAt || slotMinute(slot.endAt) === slotMinute(initSlotEndAt)));
     if (match) {
       setSelectedSlot(match);
       aiSlotAppliedRef.current = true;
     }
-  }, [slots, initSlotStartAt]);
+  }, [slots, isLinkedRoom, initSlotStartAt, initSlotEndAt]);
 
   const canSubmit = useMemo(() => {
     if (!selectedBuilding?.buildingId) return false;
@@ -288,7 +325,7 @@ export default function TourReservationCreate({
           <BuildingSlotButtons
             buildings={buildings}
             selectedId={selectedBuilding?.buildingId}
-            onSelect={setSelectedBuilding}
+            onSelect={selectBuilding}
           />
           {selectedBuilding && (
             <p className={styles.selectedHint}>
@@ -303,9 +340,10 @@ export default function TourReservationCreate({
 
           <div className={styles.rowGroup}>
             <div className={styles.formGroup}>
-              <label className={styles.label}>날짜</label>
+              <label className={styles.label} htmlFor={dateInputId}>날짜</label>
               <input
                 className={styles.input}
+                id={dateInputId}
                 type="date"
                 value={date}
                 min={today}
@@ -316,10 +354,10 @@ export default function TourReservationCreate({
           </div>
 
           {roomsLoading && <p className={styles.mutedMsg}>방 목록 조회 중…</p>}
-          {roomsError && <p className={styles.errMsg}>{roomsError}</p>}
+          {roomsError && <p className={styles.errMsg} role="alert">{roomsError}</p>}
 
           <div className={styles.formGroup}>
-            <label className={styles.label}>방 선택</label>
+            <label className={styles.label} htmlFor={roomSelectId}>방 선택</label>
             {selectedRoomInfo && (
               <p className={styles.autoSelectedBadge}>
                 🏠 자동 선택: {`${selectedRoomInfo.roomNo}호`}
@@ -327,9 +365,10 @@ export default function TourReservationCreate({
             )}
             <select
               className={styles.select}
+              id={roomSelectId}
               value={roomId}
-              onChange={(e) => setRoomId(e.target.value)}
-              disabled={!selectedBuilding}
+              onChange={selectRoom}
+              disabled={!selectedBuilding || roomsLoading}
             >
               <option value="">선택하세요</option>
               {rooms.map((r) => (
@@ -347,7 +386,7 @@ export default function TourReservationCreate({
                 <span className={styles.mutedInline}>(조회중…)</span>
               )}
             </label>
-            {initSlotStartAt &&
+            {isLinkedRoom && initSlotStartAt &&
               selectedSlot &&
               (String(selectedSlot.startAt) || '').slice(0, 16) ===
                 initSlotStartAt.slice(0, 16) && (
@@ -595,7 +634,7 @@ export default function TourReservationCreate({
           <BuildingSlotButtons
             buildings={buildings}
             selectedId={selectedBuilding?.buildingId}
-            onSelect={setSelectedBuilding}
+            onSelect={selectBuilding}
           />
           {selectedBuilding && (
             <p className={styles.selectedHint}>
@@ -610,9 +649,10 @@ export default function TourReservationCreate({
 
           <div className={styles.rowGroup}>
             <div className={styles.formGroup}>
-              <label className={styles.label}>날짜</label>
+              <label className={styles.label} htmlFor={dateInputId}>날짜</label>
               <input
                 className={styles.input}
+                id={dateInputId}
                 type="date"
                 value={date}
                 min={today}
@@ -623,10 +663,10 @@ export default function TourReservationCreate({
           </div>
 
           {roomsLoading && <p className={styles.mutedMsg}>방 목록 조회 중…</p>}
-          {roomsError && <p className={styles.errMsg}>{roomsError}</p>}
+          {roomsError && <p className={styles.errMsg} role="alert">{roomsError}</p>}
 
           <div className={styles.formGroup}>
-            <label className={styles.label}>방 선택</label>
+            <label className={styles.label} htmlFor={roomSelectId}>방 선택</label>
             {selectedRoomInfo && (
               <p className={styles.autoSelectedBadge}>
                 🏠 자동 선택: {`${selectedRoomInfo.roomNo}호`}
@@ -634,9 +674,10 @@ export default function TourReservationCreate({
             )}
             <select
               className={styles.select}
+              id={roomSelectId}
               value={roomId}
-              onChange={(e) => setRoomId(e.target.value)}
-              disabled={!selectedBuilding}
+              onChange={selectRoom}
+              disabled={!selectedBuilding || roomsLoading}
             >
               <option value="">선택하세요</option>
               {rooms.map((r) => (
@@ -654,7 +695,7 @@ export default function TourReservationCreate({
                 <span className={styles.mutedInline}>(조회중…)</span>
               )}
             </label>
-            {initSlotStartAt &&
+            {isLinkedRoom && initSlotStartAt &&
               selectedSlot &&
               (String(selectedSlot.startAt) || '').slice(0, 16) ===
                 initSlotStartAt.slice(0, 16) && (

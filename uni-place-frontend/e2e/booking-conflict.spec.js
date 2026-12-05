@@ -764,6 +764,30 @@ test('filters the full reservation history by status before paginating', async (
   await expect(next).toBeDisabled();
 });
 
+test('opens the exact tour link outside the building and room lists', async ({ page, request }) => {
+  const buildings = await request.get(origin + '/api/buildings', { params: { size: 50 } });
+  expect((await buildings.json()).data.content.some(building => building.buildingId === 8000)).toBe(false);
+  const rooms = await request.get(origin + '/api/tour-reservations/rooms', { params: { buildingId: 8000, size: 200 } });
+  const roomPage = (await rooms.json()).data;
+  expect(roomPage.totalElements).toBe(201);
+  expect(roomPage.content.some(room => room.roomId === 9201)).toBe(false);
+
+  const date = seoulDayAfter(7);
+  const link = origin + '/reservations/tour/create?buildingId=8000&roomId=';
+  const timing = '&startAt=' + date + 'T09:00&endAt=' + date + 'T10:00';
+  await page.goto(link + '9201' + timing);
+  const select = page.getByRole('combobox', { name: '방 선택' });
+  await expect(select).toHaveValue('9201');
+  await expect(page.getByLabel('날짜')).toHaveValue(date);
+  await expect(page.getByRole('button', { name: '09:00~10:00', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await page.goto(link + '9202' + timing);
+  await expect(page.getByRole('alert').filter({ hasText: '추천 방은 현재 예약할 수 없습니다.' })).toBeVisible();
+  await expect(select).toHaveValue('');
+  await select.selectOption('9001');
+  await expect(page.getByRole('button', { name: '09:00~10:00', exact: true })).toHaveAttribute('aria-pressed', 'false');
+});
+
 test('serializes concurrent tour booking and cancellation and releases the time for another guest', async ({ request }) => {
   const tourUrl = origin + '/api/tour-reservations';
   const rooms = await request.get(tourUrl + '/rooms', { params: { buildingId: 1 } });
@@ -773,10 +797,23 @@ test('serializes concurrent tour booking and cancellation and releases the time 
   const date = shiftDate(today, 23);
   const params = { buildingId, roomId, date };
   const lookup = async () => (await (await request.get(tourUrl + '/slots', { params })).json()).data.availableSlots;
+  const tool = async args => {
+    const response = await request.post(origin + '/api/v1/ai/tools/execute', {
+      headers: { 'X-Internal-Token': process.env.AI_INTERNAL_TOKEN }, data: { tool: 'get_tour_available_slots', args },
+    });
+    expect(response.status()).toBe(200);
+    return response.json();
+  };
   const past = await request.get(tourUrl + '/slots', { params: { ...params, date: shiftDate(today, -1) } });
   expect((await past.json()).data.availableSlots).toEqual([]);
 
-  const [{ startAt, endAt }] = await lookup();
+  const publicSchedule = await lookup();
+  const [{ startAt, endAt }] = publicSchedule;
+  const recommended = await tool({ room_id: roomId, date });
+  expect(recommended.success).toBe(true);
+  expect(recommended.data.filter(slot => slot.available).map(slot => slot.start_time.slice(0, 16)))
+    .toEqual(publicSchedule.map(slot => slot.startAt.slice(0, 16)));
+  expect((await tool({ date })).success).toBe(false);
   const guests = ['010-9990-0001', '010-9990-0002'].map(tourTel => ({
     buildingId, roomId, tourStartAt: startAt, tourEndAt: endAt, tourNm: '테스트 방문', tourTel, tourPwd: '9031',
   }));
@@ -792,6 +829,8 @@ test('serializes concurrent tour booking and cancellation and releases the time 
   const { tourId } = (await responses[winner].json()).data;
   expect((await responses[1 - winner].json()).errorCode).toBe('TOUR_RSV_409_1');
   expect((await lookup()).some(slot => slot.startAt === startAt)).toBe(false);
+  expect((await tool({ room_id: roomId, date })).data.find(slot => slot.start_time.slice(0, 16) === startAt.slice(0, 16)).available)
+    .toBe(false);
 
   const { tourTel, tourPwd } = guests[winner];
   const cancelled = await Promise.all(Array.from({ length: 2 }, () =>
