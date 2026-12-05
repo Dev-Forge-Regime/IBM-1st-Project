@@ -45,6 +45,7 @@ import org.myweb.uniplace.domain.property.domain.entity.Room;
 import org.myweb.uniplace.domain.property.repository.RoomRepository;
 import org.myweb.uniplace.domain.property.repository.SpaceRepository;
 import org.myweb.uniplace.domain.reservation.application.SpaceSlotAvailability;
+import org.myweb.uniplace.domain.reservation.application.TourCredentialAttempts;
 import org.myweb.uniplace.domain.reservation.domain.entity.TourReservationEntity;
 import org.myweb.uniplace.domain.reservation.domain.enums.SpaceReservationStatus;
 import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
@@ -71,6 +72,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -283,6 +285,7 @@ class AiWireContractTest {
     @Test
     void tourCredentialsStayInSpringWhenTheLookupCrossesTheWire() {
         var tours = mock(TourReservationRepository.class);
+        var attempts = mock(TourCredentialAttempts.class);
         var tour = mock(TourReservationEntity.class);
         when(tour.getTourSt()).thenReturn(TourStatus.requested);
         when(tour.getTourStartAt()).thenReturn(LocalDateTime.of(2040, 1, 3, 10, 0));
@@ -292,7 +295,7 @@ class AiWireContractTest {
         var useCase = new MyTourUseCase(enriched -> {
             outbound.set(enriched);
             return gateway.execute(enriched);
-        }, tours);
+        }, tours, attempts);
 
         var response = useCase.execute(request(MY_TOUR, Map.of("slots", Map.of(
             "tourTel", "01000000901", "tour_pwd", "synthetic-tour-code"
@@ -305,6 +308,15 @@ class AiWireContractTest {
 
         var missing = useCase.execute(request(MY_TOUR, Map.of("slots", Map.of("tourTel", "01000000901"))));
         assertThat(missing.getAnswer()).contains("전화번호와 비밀번호가 필요합니다");
+        assertThat(outbound.get().getSlots()).containsOnlyKeys("guide");
+        verify(attempts).check("01000000901");
+
+        doThrow(new BusinessException(ErrorCode.TOUR_CREDENTIAL_ATTEMPTS_EXCEEDED))
+            .when(attempts).check("01000000901");
+        assertThatThrownBy(() -> useCase.execute(request(MY_TOUR, Map.of(
+            "tourTel", "01000000901", "tourPwd", "synthetic-tour-code"
+        )))).isInstanceOfSatisfying(BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.TOUR_CREDENTIAL_ATTEMPTS_EXCEEDED));
         assertThat(outbound.get().getSlots()).containsOnlyKeys("guide");
     }
 

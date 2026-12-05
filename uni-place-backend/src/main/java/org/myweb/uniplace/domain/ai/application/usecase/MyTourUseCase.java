@@ -8,25 +8,26 @@ import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
+import org.myweb.uniplace.domain.reservation.application.TourCredentialAttempts;
 import org.myweb.uniplace.domain.reservation.domain.entity.TourReservationEntity;
-import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
 import org.myweb.uniplace.domain.reservation.repository.TourReservationRepository;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 @Component
 public class MyTourUseCase extends AbstractForwardUseCase {
 
     private final TourReservationRepository tourRepository;
+    private final TourCredentialAttempts credentialAttempts;
 
-    public MyTourUseCase(AiGateway aiGateway, TourReservationRepository tourRepository) {
+    public MyTourUseCase(AiGateway aiGateway, TourReservationRepository tourRepository,
+                         TourCredentialAttempts credentialAttempts) {
         super(aiGateway);
         this.tourRepository = tourRepository;
+        this.credentialAttempts = credentialAttempts;
     }
 
     @Override
-    @Transactional(readOnly = true)
     public AiGatewayResponse execute(AiGatewayRequest request) {
         Map<String, Object> slots = request.getSlots() == null ? Map.of() : request.getSlots();
         Map<?, ?> nested = slots.get("slots") instanceof Map<?, ?> values ? values : Map.of();
@@ -41,6 +42,7 @@ public class MyTourUseCase extends AbstractForwardUseCase {
             )).build());
         }
 
+        credentialAttempts.check(tourTel);
         List<TourReservationEntity> tours = tourRepository
             .findByTourTelAndTourPwd(tourTel, tourPwd, PageRequest.of(0, 10)).getContent();
 
