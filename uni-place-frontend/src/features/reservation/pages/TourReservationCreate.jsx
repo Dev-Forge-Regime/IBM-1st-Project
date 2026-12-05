@@ -28,17 +28,13 @@ function slotMinute(value) {
 }
 
 export default function TourReservationCreate({
-  inlineMode = false,
-  onSuccess,
-  onClose,
-  onGoList,
   initialBuildingId = null,
   initialRoomId: propRoomId = '',
   initialDate = null, // AI 추천: 자동 선택할 날짜 (YYYY-MM-DD)
   initialSlotStartAt = null, // AI 추천: 자동 선택할 시작 시간
   initialSlotEndAt = null, // AI 추천: 자동 선택할 종료 시간
+  ...props
 }) {
-  const nav = useNavigate();
   const [searchParams] = useSearchParams();
 
   const requestedRoom = positiveId(propRoomId || searchParams.get('roomId'));
@@ -47,6 +43,31 @@ export default function TourReservationCreate({
     initialSlotStartAt ?? searchParams.get('startAt') ?? null;
   const initSlotEndAt = initialSlotEndAt ?? searchParams.get('endAt') ?? null;
   const initDate = initialDate ?? searchParams.get('date') ?? (slotMinute(initSlotStartAt).slice(0, 10) || null);
+  const linkKey = JSON.stringify([requestedBuilding, requestedRoom, initDate, initSlotStartAt, initSlotEndAt]);
+
+  return <TourReservationForm
+    key={linkKey}
+    requestedBuilding={requestedBuilding}
+    requestedRoom={requestedRoom}
+    initDate={initDate}
+    initSlotStartAt={initSlotStartAt}
+    initSlotEndAt={initSlotEndAt}
+    {...props}
+  />;
+}
+
+function TourReservationForm({
+  inlineMode = false,
+  onSuccess,
+  onClose,
+  onGoList,
+  requestedBuilding,
+  requestedRoom,
+  initDate,
+  initSlotStartAt,
+  initSlotEndAt,
+}) {
+  const nav = useNavigate();
 
   // 빌딩 목록
   const [directory, setDirectory] = useState({ buildings: [], linkedBuildingId: null, linkedRoom: null });
