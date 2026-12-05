@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../../../../app/http/axiosInstance';
 import { newRequestId } from '../../../../shared/utils/requestId';
 import { downloadDocument } from '../../../chat/api/downloadDocument';
-import { orderFormRegenerationMessage, requestOrderForm } from '../../../chat/api/orderFormApi';
+import { orderFormRegenerationMessage, orderFormUnavailableMessage, requestOrderForm } from '../../../chat/api/orderFormApi';
 import { propertyApi } from '../../../property/api/propertyApi';
 import styles from './AdminRoomServiceHub.module.css';
 
@@ -140,10 +140,10 @@ export default function AdminOrderForm({ adminId }) {
     } catch (error) {
       if (signal.aborted) return;
       const regeneration = orderFormRegenerationMessage(error);
-      const missing = error?.response?.status === 404;
-      if (regeneration || missing) saveForm(null);
-      setNotice(regeneration || (missing
-        ? '발주서 파일을 찾을 수 없습니다. 품목을 다시 검토해 주세요.'
+      const status = error?.response?.status;
+      if (regeneration) saveForm(null);
+      setNotice(regeneration || (status === 404 || status === 503
+        ? orderFormUnavailableMessage
         : '발주서를 다운로드할 수 없습니다. 다시 시도해 주세요.'));
     }
   }
