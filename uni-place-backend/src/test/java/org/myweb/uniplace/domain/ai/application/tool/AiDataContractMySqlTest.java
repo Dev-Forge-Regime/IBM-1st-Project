@@ -241,6 +241,8 @@ class AiDataContractMySqlTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> AiDataContract.readFor("tour_credential_attempts", Audience.ADMIN, user))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AiDataContract.readFor("tour_reservation_requests", Audience.ADMIN, user))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

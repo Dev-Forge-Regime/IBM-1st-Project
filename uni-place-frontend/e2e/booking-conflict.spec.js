@@ -891,6 +891,62 @@ test('serializes concurrent tour booking and cancellation and releases the time 
   expect((await changeStatus(replacementId, 'confirmed')).status()).toBe(200);
 });
 
+test('recovers a tour after losing the create response and serializes a concurrent retry', async ({ page, request }) => {
+  const tourUrl = origin + '/api/tour-reservations';
+  const date = seoulDayAfter(24);
+  const start = `${date}T09:00`;
+  const end = `${date}T10:00`;
+  const submitted = [];
+  const attempts = [];
+  await page.route(tourUrl, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    submitted.push(route.request().postDataJSON());
+    const reply = await route.fetch();
+    attempts.push({ status: reply.status(), tourId: (await reply.json()).data?.tourId });
+    if (attempts.length === 1) await route.abort();
+    else await route.fulfill({ response: reply });
+  });
+  await page.goto(`${origin}/reservations/tour/create?buildingId=8000&roomId=9201&startAt=${start}&endAt=${end}`);
+  await expect(page.getByRole('button', { name: '09:00~10:00', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByPlaceholder('방문자 이름').fill('재시도 방문자');
+  await page.getByPlaceholder('010-0000-0000').fill('01099908014');
+  await page.getByPlaceholder('조회·취소 시 사용').fill('8174');
+  async function submitTour() {
+    await page.getByRole('button', { name: /예약 신청/ }).click();
+    await page.getByRole('button', { name: '예', exact: true }).click();
+  }
+  await submitTour();
+  await expect(page.getByRole('alert').filter({ hasText: '예약 결과를 확인하지 못했습니다.' })).toBeVisible();
+  expect(attempts[0]).toMatchObject({ status: 200, tourId: expect.any(Number) });
+  await submitTour();
+  await expect(page).toHaveURL(`${origin}/reservations/tour/list`);
+  expect(attempts).toEqual([attempts[0], attempts[0]]);
+  expect(submitted[1]).toEqual(submitted[0]);
+  expect(submitted[0].idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
+
+  const rejected = await request.post(tourUrl, { data: { ...submitted[0], tourPwd: '7085' } });
+  expect(rejected.status()).toBe(409);
+  const conflict = await rejected.json();
+  expect(conflict.errorCode).toBe('TOUR_RSV_409_REQUEST_KEY');
+  expect(conflict.data ?? null).toBeNull();
+
+  const { tourTel, tourPwd } = submitted[0];
+  expect((await request.put(`${tourUrl}/cancel/${attempts[0].tourId}`, { data: { tourTel, tourPwd } })).status()).toBe(200);
+  const replay = await request.post(tourUrl, { data: submitted[0] });
+  expect(replay.status()).toBe(200);
+  expect((await replay.json()).data).toMatchObject({ tourId: attempts[0].tourId, tourSt: 'cancelled' });
+
+  const concurrent = {
+    ...submitted[0], idempotencyKey: '2'.repeat(32),
+    tourStartAt: `${seoulDayAfter(25)}T09:00`, tourEndAt: `${seoulDayAfter(25)}T10:00`,
+  };
+  const results = await Promise.all([concurrent, concurrent].map(data => request.post(tourUrl, { data })));
+  expect(results.map(result => result.status())).toEqual([200, 200]);
+  const [first, second] = await Promise.all(results.map(result => result.json()));
+  expect(first.data.tourId).toBe(second.data.tourId);
+  expect(first.data.tourId).not.toBe(attempts[0].tourId);
+});
+
 test('shares the tour credential attempt limit between lookup and cancellation', async ({ request }) => {
   const tourUrl = origin + '/api/tour-reservations';
   const credentials = { tourTel: '010-7000-0001', tourPwd: '1234' };
