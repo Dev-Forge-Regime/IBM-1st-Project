@@ -105,11 +105,19 @@ public interface TourReservationRepository extends JpaRepository<TourReservation
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     TourReservationEntity findByTourIdAndTourTelAndTourPwd(Integer tourId, String tourTel, String tourPwd);
     
-    boolean existsByTourTelAndTourStartAtAndTourEndAtAndTourStNotIn(
-            String tourTel,
-            LocalDateTime tourStartAt,
-            LocalDateTime tourEndAt,
-            Collection<TourStatus> inactive
-    );
+    @Modifying
+    @Query(value = """
+            INSERT INTO tour_contact_booking_locks (contact_key) VALUES (UNHEX(SHA2(:phone, 256)))
+            ON DUPLICATE KEY UPDATE contact_key = contact_key
+            """, nativeQuery = true)
+    void lockContactForBooking(@Param("phone") String normalizedPhone);
+
+    @Query(value = """
+            SELECT EXISTS (SELECT 1 FROM room_reservation
+                WHERE tour_contact_normalized = :phone AND tour_st IN ('requested', 'confirmed')
+                  AND tour_start_at < :endAt AND tour_end_at > :startAt)
+            """, nativeQuery = true)
+    int existsContactTimeConflict(@Param("phone") String normalizedPhone,
+            @Param("startAt") LocalDateTime startAt, @Param("endAt") LocalDateTime endAt);
     
 }

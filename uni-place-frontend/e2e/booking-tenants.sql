@@ -106,6 +106,12 @@ SELECT 96002 + offset_days, 1, 1, TIMESTAMP(CURDATE() - INTERVAL offset_days DAY
        TIMESTAMP(CURDATE() - INTERVAL offset_days DAY, '10:00:00'), '테스트 방문자', '010-9990-8011', 'ended', '7152'
 FROM completed_tours;
 
+-- This historical duration overlaps a modern slot for the same contact in another room.
+INSERT INTO room_reservation (building_id, room_id, tour_start_at, tour_end_at, tour_nm, tour_tel, tour_st, tour_pwd)
+VALUES (8000, 9003, TIMESTAMP(DATE(UTC_TIMESTAMP() + INTERVAL 9 HOUR) + INTERVAL 29 DAY, '09:30:00'),
+        TIMESTAMP(DATE(UTC_TIMESTAMP() + INTERVAL 9 HOUR) + INTERVAL 29 DAY, '10:00:00'),
+        '이전 방문 시간 검증', '010-9990-8017', 'confirmed', '3150');
+
 INSERT INTO space_reservations (building_id, space_id, user_id, sr_start_at, sr_end_at, sr_no_people, sr_st)
 WITH RECURSIVE fixture_days(days_ago) AS (
     SELECT 1 UNION ALL SELECT days_ago + 1 FROM fixture_days WHERE days_ago < 12
