@@ -18,7 +18,7 @@ public interface TourReservationService {
 
     TourReservationResponse create(CreateTourReservationRequest request);
 
-    Page<TourReservationResponse> lookup(LookupTourReservationRequest request, Pageable pageable);
+    Page<TourReservationResponse> lookup(LookupTourReservationRequest request, TourStatus status, Pageable pageable);
 
     TourReservationResponse cancel(Integer tourId, CancelTourReservationRequest request);
 

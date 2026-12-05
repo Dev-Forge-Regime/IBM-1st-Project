@@ -147,15 +147,15 @@ public class TourReservationServiceImpl implements TourReservationService {
 
     @Override
     @Transactional(readOnly = true)
-    public Page<TourReservationResponse> lookup(LookupTourReservationRequest request, Pageable pageable) {
+    public Page<TourReservationResponse> lookup(LookupTourReservationRequest request, TourStatus status,
+                                                Pageable pageable) {
+        String phone = request.getTourTel();
+        String password = request.getTourPwd();
+        var page = status == null
+                ? tourReservationRepository.findByTourTelAndTourPwd(phone, password, pageable)
+                : tourReservationRepository.findByTourTelAndTourPwdAndTourSt(phone, password, status, pageable);
 
-        Page<TourReservationEntity> page = tourReservationRepository.findByTourTelAndTourPwd(
-                request.getTourTel(),
-                request.getTourPwd(),
-                pageable
-        );
-
-        if (page.isEmpty()) {
+        if (page.isEmpty() && (status == null || !tourReservationRepository.existsByTourTelAndTourPwd(phone, password))) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 

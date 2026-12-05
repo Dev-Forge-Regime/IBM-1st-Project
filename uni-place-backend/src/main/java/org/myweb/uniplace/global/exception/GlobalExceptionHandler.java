@@ -2,6 +2,7 @@ package org.myweb.uniplace.global.exception;
 
 import org.myweb.uniplace.domain.ai.exception.AiServiceException;
 import org.myweb.uniplace.domain.payment.application.gateway.exception.PaymentGatewayException;
+import org.myweb.uniplace.domain.reservation.application.TourCredentialAttempts;
 import org.myweb.uniplace.global.response.ApiResponse;
 import org.myweb.uniplace.global.web.RequestIdFilter;
 import org.slf4j.Logger;
@@ -9,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
@@ -27,6 +29,9 @@ public class GlobalExceptionHandler {
         var response = ResponseEntity.status(ec.getStatus());
         if (ec == ErrorCode.AI_DOCUMENT_EXPIRED) {
             response.cacheControl(CacheControl.noStore());
+        }
+        if (ec == ErrorCode.TOUR_CREDENTIAL_ATTEMPTS_EXCEEDED) {
+            response.header(HttpHeaders.RETRY_AFTER, String.valueOf(TourCredentialAttempts.WINDOW_SECONDS));
         }
         return response.body(ApiResponse.error(ec));
     }
