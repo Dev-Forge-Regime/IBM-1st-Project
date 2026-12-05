@@ -709,6 +709,29 @@ test.describe('narrow mobile booking', () => {
     expect(booked.status()).toBe(200);
     expect((await booked.json()).data).toMatchObject({ spaceId, srStartAt: `${bookingDate}T08:00:00` });
   });
+
+  test('removes a selected slot as it starts in Seoul without reloading the timetable', async ({ page }) => {
+    await login(page, 'booking-chat-other');
+    const bookingDate = shiftDate(new Date().toISOString().slice(0, 10), 19);
+    const boundary = Date.parse(`${bookingDate}T08:00:00+09:00`);
+    await page.clock.install({ time: new Date(boundary - 10_000) });
+    await page.clock.pauseAt(new Date(boundary - 1_000));
+    await page.goto(origin + '/reservations/space/create');
+    await expect(page.getByLabel('날짜', { exact: true })).toHaveValue(bookingDate);
+    await page.getByRole('group', { name: '건물 선택' }).getByRole('button').click();
+
+    const first = page.getByRole('button', { name: '08:00~10:00', exact: true });
+    const next = page.getByRole('button', { name: '10:00~12:00', exact: true });
+    await first.click();
+    await expect(confirm(page)).toBeEnabled();
+
+    await page.clock.runFor(1000);
+    await expect(first).toHaveCount(0);
+    await expect(page.getByRole('status').filter({ hasText: '선택한 시간이 시작되었습니다.' })).toBeVisible();
+    await expect(confirm(page)).toBeDisabled();
+    await next.click();
+    await expect(confirm(page)).toBeEnabled();
+  });
 });
 
 test('masks landlord identifiers in property responses and in the contract form', async ({ page, request }) => {

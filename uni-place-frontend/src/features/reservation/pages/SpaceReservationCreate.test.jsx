@@ -1,7 +1,7 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import SpaceReservationCreate from './SpaceReservationCreate';
 import { contractApi } from '../../contract/api/contractApi';
 import { reservationApi } from '../api/reservationApi';
@@ -19,8 +19,44 @@ vi.mock('../api/reservationApi', () => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2027-01-04T00:00:00Z'));
   auth.user = { userId: 'tenant-test' };
   sessionStorage.clear();
+});
+
+afterEach(() => vi.useRealTimers());
+
+it('expires a selected Seoul slot while the form is open and leaves the next slot selectable', async () => {
+  vi.useRealTimers();
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date('2027-01-05T00:59:59.800Z'));
+  contractApi.myContracts.mockResolvedValue([{ contractStatus: 'active', buildingId: 1, buildingNm: 'A' }]);
+  const alreadyStarted = { label: '08~10', startAt: '2027-01-05T08:00:00+09:00', endAt: '2027-01-05T10:00:00+09:00' };
+  const selected = { label: '10~12', startAt: '2027-01-05T10:00:00', endAt: '2027-01-05T12:00:00' };
+  const next = { label: '12~14', startAt: '2027-01-05T03:00:00Z', endAt: '2027-01-05T05:00:00Z' };
+  reservationApi.reservableSpaces.mockResolvedValue({
+    content: [{ spaceId: 3, spaceNm: '회의실', availableSlots: [alreadyStarted, selected, next] }],
+  });
+  await act(async () => {
+    render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initDate="2027-01-05" /></MemoryRouter>);
+  });
+  expect(screen.queryByRole('button', { name: alreadyStarted.label })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: selected.label }));
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeEnabled();
+
+  act(() => vi.advanceTimersByTime(200));
+  expect(screen.queryByRole('button', { name: selected.label })).not.toBeInTheDocument();
+  expect(screen.getByText(/선택한 시간이 시작되었습니다/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  expect(reservationApi.createSpaceReservation).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: next.label }));
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeEnabled();
+  vi.setSystemTime(new Date('2027-01-05T03:00:00Z'));
+  fireEvent.focus(window);
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: next.label })).not.toBeInTheDocument();
 });
 
 it.each(['SPACE_RSV_409', 'SPACE_RSV_409_STARTED'])('refreshes stale availability for %s and permits reselection', async errorCode => {
