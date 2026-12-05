@@ -65,6 +65,16 @@ public class TourReservationServiceImpl implements TourReservationService {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
+        String requestKey = request.getIdempotencyKey();
+        if (requestKey != null) {
+            // Keep the request row locked until the booking and its notification commit.
+            tourReservationRepository.claimRequest(requestKey);
+            Integer previousId = tourReservationRepository.findClaimedTourId(requestKey);
+            if (previousId != null) {
+                return replayTour(previousId, request);
+            }
+        }
+
         reservationValidator.validateTourTime(request.getTourStartAt(), request.getTourEndAt());
         reservationValidator.validateTourFixedSlot(request.getTourStartAt(), request.getTourEndAt());
         requireUpcoming(request.getTourStartAt());
@@ -120,6 +130,10 @@ public class TourReservationServiceImpl implements TourReservationService {
                         .build()
         );
 
+        if (requestKey != null) {
+            tourReservationRepository.recordCreatedTour(requestKey, saved.getTourId());
+        }
+
         String timeMsg = saved.getTourStartAt() + " ~ " + saved.getTourEndAt();
 
         notificationService.notifyAdmins(
@@ -143,6 +157,20 @@ public class TourReservationServiceImpl implements TourReservationService {
         	);
 
         return TourReservationResponse.fromEntity(saved);
+    }
+
+    private TourReservationResponse replayTour(Integer tourId, CreateTourReservationRequest request) {
+        TourReservationEntity tour = tourReservationRepository.findById(tourId).orElseThrow();
+        if (!Objects.equals(tour.getBuilding().getBuildingId(), request.getBuildingId())
+                || !Objects.equals(tour.getRoom().getRoomId(), request.getRoomId())
+                || !Objects.equals(tour.getTourStartAt(), request.getTourStartAt())
+                || !Objects.equals(tour.getTourEndAt(), request.getTourEndAt())
+                || !Objects.equals(tour.getTourNm(), request.getTourNm())
+                || !Objects.equals(tour.getTourTel(), request.getTourTel())
+                || !Objects.equals(tour.getTourPwd(), request.getTourPwd())) {
+            throw new BusinessException(ErrorCode.TOUR_RESERVATION_REQUEST_KEY_CONFLICT);
+        }
+        return TourReservationResponse.fromEntity(tour);
     }
 
     @Override

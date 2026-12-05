@@ -20,6 +20,24 @@ import org.springframework.stereotype.Repository;
 @Repository
 public interface TourReservationRepository extends JpaRepository<TourReservationEntity, Integer> {
 
+    @Modifying
+    @Query(value = """
+            INSERT INTO tour_reservation_requests (idempotency_key) VALUES (:key)
+            ON DUPLICATE KEY UPDATE idempotency_key = idempotency_key
+            """, nativeQuery = true)
+    void claimRequest(@Param("key") String key);
+
+    @Query(value = """
+            SELECT tour_id FROM tour_reservation_requests WHERE idempotency_key = :key FOR UPDATE
+            """, nativeQuery = true)
+    Integer findClaimedTourId(@Param("key") String key);
+
+    @Modifying
+    @Query(value = """
+            UPDATE tour_reservation_requests SET tour_id = :tourId WHERE idempotency_key = :key
+            """, nativeQuery = true)
+    void recordCreatedTour(@Param("key") String key, @Param("tourId") Integer tourId);
+
     @Query("select t.room.roomId from TourReservationEntity t where t.tourId = :tourId")
     Optional<Integer> findRoomIdForStatusChange(@Param("tourId") Integer tourId);
 

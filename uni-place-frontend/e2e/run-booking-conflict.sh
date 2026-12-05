@@ -112,3 +112,14 @@ admin_count=$(db -e "SELECT COUNT(*) FROM users WHERE user_role = 'admin' AND de
     echo "Unexpected tour cancellation notification counts: $tour_notices"; exit 1;
 }
 echo "MySQL verified that the cancelled tour released its slot and sent one cancellation notice per recipient."
+
+tour_retries=$(db -e "SELECT COUNT(*), COUNT(req.idempotency_key), SUM(t.tour_st = 'cancelled')
+    FROM room_reservation t LEFT JOIN tour_reservation_requests req ON req.tour_id = t.tour_id
+    WHERE REPLACE(t.tour_tel, '-', '') = '01099908014'")
+[[ $tour_retries == $'2\t2\t1' ]] || { echo "Unexpected tour retry counts: $tour_retries"; exit 1; }
+tour_retry_notices=$(db -e "SELECT COUNT(*) FROM notification n JOIN room_reservation t ON n.target_id = t.tour_id
+    WHERE n.target = 'tour' AND n.code = 'TOUR_REQ' AND REPLACE(t.tour_tel, '-', '') = '01099908014'")
+[[ $tour_retry_notices == $((2 * admin_count)) ]] || {
+    echo "Unexpected number of tour notices after retry: $tour_retry_notices"; exit 1;
+}
+echo "MySQL verified one tour and one request notice per administrator for each retried booking."
