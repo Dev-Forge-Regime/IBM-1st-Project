@@ -28,69 +28,106 @@ function StatusBadge({ status }) {
 }
 
 export default function AdminTourReservationList() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [totalElements, setTotalElements] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
+  const [listVersion, setListVersion] = useState(0);
 
   const [query, setQuery] = useState({
     page: 1,
     size: 15,
     sort: 'tourId',
     direct: 'DESC',
+    status: '',
   });
 
   const [statusModal, setStatusModal] = useState(null);
   const [statusValue, setStatusValue] = useState('');
   const [statusLoading, setStatusLoading] = useState(false);
-  const searchKey = searchParams.toString();
+  const [detailError, setDetailError] = useState('');
+  const [statusError, setStatusError] = useState('');
+  const linkedTourId = searchParams.get('tourId');
 
-  const fetchList = useCallback(async () => {
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
     setError('');
-    try {
-      const res = await adminApi.tourReservations(query);
+    adminApi.tourReservations(query, { signal }).then(res => {
+      if (signal.aborted) return;
+      const lastPage = Math.max(1, res?.totalPages ?? 1);
+      if (query.page > lastPage) {
+        setQuery(current => ({ ...current, page: lastPage }));
+        return;
+      }
       setItems(res?.content ?? []);
       setTotalElements(res?.totalElements ?? 0);
-      setTotalPages(res?.totalPages ?? 1);
-    } catch (e) {
+      setTotalPages(lastPage);
+    }).catch(e => {
+      if (signal.aborted) return;
+      setItems([]);
+      setTotalElements(0);
+      setTotalPages(1);
       setError(e?.message || '투어예약 목록 조회 실패');
-    } finally {
-      setLoading(false);
-    }
-  }, [query]);
+    }).finally(() => {
+      if (!signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [query, listVersion]);
+
+  const openStatusModal = useCallback((item) => {
+    setStatusError('');
+    setStatusModal(item);
+    setStatusValue(item.tourSt ?? 'requested');
+  }, []);
 
   useEffect(() => {
-    fetchList();
-  }, [fetchList]);
+    setDetailError('');
+    if (linkedTourId === null) {
+      setStatusModal(current => current?.linked ? null : current);
+      return;
+    }
 
-  const openStatusModal = (item) => {
-    setStatusModal({ tourId: item.tourId });
-    setStatusValue(item.tourSt ?? 'requested');
+    setStatusModal(null);
+    if (!/^[1-9][0-9]{0,9}$/.test(linkedTourId) || Number(linkedTourId) > 2147483647) {
+      setDetailError('방문 예약 번호가 올바르지 않습니다.');
+      return;
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    adminApi.getTourReservationById(linkedTourId, { signal }).then(tour => {
+      if (signal.aborted) return;
+      if (String(tour?.tourId) === linkedTourId) openStatusModal({ ...tour, linked: true });
+      else setDetailError('방문 예약을 찾을 수 없습니다.');
+    }).catch(error => {
+      if (!signal.aborted) setDetailError(error?.message || '방문 예약을 불러오지 못했습니다.');
+    });
+    return () => controller.abort();
+  }, [linkedTourId, openStatusModal]);
+
+  const closeStatusModal = () => {
+    setStatusModal(null);
+    if (linkedTourId !== null) {
+      const params = new URLSearchParams(searchParams);
+      params.delete('tourId');
+      setSearchParams(params, { replace: true });
+    }
   };
 
-  useEffect(() => {
-    const params = new URLSearchParams(searchKey);
-    const raw = params.get('tourId');
-    const tourId = Number(raw);
-    if (!Number.isFinite(tourId) || tourId <= 0) return;
-    const found = items.find(
-      (item) => Number(item.tourId) === Math.trunc(tourId)
-    );
-    if (found) openStatusModal(found);
-  }, [items, searchKey]);
-
   const handleStatusChange = async () => {
-    if (!statusModal || !statusValue) return;
+    if (!statusModal || !statusValue || statusLoading) return;
     setStatusLoading(true);
+    setStatusError('');
     try {
       await adminApi.changeTourStatus(statusModal.tourId, statusValue);
-      setStatusModal(null);
-      fetchList();
+      closeStatusModal();
+      setListVersion(version => version + 1);
     } catch (e) {
-      alert(e?.message || '상태 변경 실패');
+      setStatusError(e?.message || '상태 변경 실패');
     } finally {
       setStatusLoading(false);
     }
@@ -113,7 +150,7 @@ export default function AdminTourReservationList() {
           <button
             type="button"
             className={styles.refreshBtn}
-            onClick={fetchList}
+            onClick={() => setListVersion(version => version + 1)}
             disabled={loading}
           >
             새로고침
@@ -121,10 +158,19 @@ export default function AdminTourReservationList() {
         </div>
       </div>
 
-      {error && <div className={styles.errorBox}>{error}</div>}
+      {(detailError || error) && <div className={styles.errorBox} role="alert">{detailError || error}</div>}
 
       {/* 필터 */}
       <div className={styles.filterBar}>
+        <select
+          className={styles.filterSelect}
+          aria-label="예약 상태"
+          value={query.status}
+          onChange={(e) => setQuery((q) => ({ ...q, status: e.target.value, page: 1 }))}
+        >
+          <option value="">전체 상태</option>
+          {TOUR_STATUS_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
         <select
           className={styles.filterSelect}
           value={query.size}
@@ -240,14 +286,19 @@ export default function AdminTourReservationList() {
         createPortal(
           <div
             className={styles.modalOverlay}
-            onClick={() => setStatusModal(null)}
+            onClick={() => { if (!statusLoading) closeStatusModal(); }}
           >
-            <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+            <div className={styles.modal} role="dialog" aria-modal="true" aria-label="투어예약 상태 변경"
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => { if (e.key === 'Escape' && !statusLoading) closeStatusModal(); }}>
               <div className={styles.modalHeader}>
                 <h2 className={styles.modalTitle}>투어예약 상태 변경</h2>
                 <button
                   className={styles.modalClose}
-                  onClick={() => setStatusModal(null)}
+                  aria-label="닫기"
+                  autoFocus
+                  disabled={statusLoading}
+                  onClick={closeStatusModal}
                 >
                   ×
                 </button>
@@ -257,6 +308,10 @@ export default function AdminTourReservationList() {
                   예약 <strong>#{statusModal.tourId}</strong>의 상태를
                   변경합니다.
                 </p>
+                <p className={styles.modalDesc}>
+                  {statusModal.buildingNm || `건물 #${statusModal.buildingId}`} · {statusModal.roomNo ? `${statusModal.roomNo}호` : `방 #${statusModal.roomId}`}
+                  {' · '}{fmtDt(statusModal.tourStartAt)}
+                </p>
                 <div className={styles.modalField}>
                   <label className={styles.modalLabel}>변경할 상태</label>
                   <div className={styles.statusBtnGroup}>
@@ -265,6 +320,8 @@ export default function AdminTourReservationList() {
                         key={o.value}
                         type="button"
                         className={`${styles.statusPickBtn} ${statusValue === o.value ? styles.statusPickBtnActive : ''}`}
+                        aria-pressed={statusValue === o.value}
+                        disabled={statusLoading}
                         onClick={() => setStatusValue(o.value)}
                       >
                         {o.label}
@@ -272,12 +329,14 @@ export default function AdminTourReservationList() {
                     ))}
                   </div>
                 </div>
+                {statusError && <div className={styles.errorBox} role="alert">{statusError}</div>}
               </div>
               <div className={styles.modalFooter}>
                 <button
                   type="button"
                   className={styles.modalCancelBtn}
-                  onClick={() => setStatusModal(null)}
+                  disabled={statusLoading}
+                  onClick={closeStatusModal}
                 >
                   취소
                 </button>
