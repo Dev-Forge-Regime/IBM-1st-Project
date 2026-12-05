@@ -341,13 +341,12 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
 
     @Override
     @Transactional(readOnly = true)
-    public Page<SpaceReservationResponse> myReservations(AuthUser me, Pageable pageable) {
+    public Page<SpaceReservationResponse> myReservations(AuthUser me, SpaceReservationStatus status, Pageable pageable) {
 
         User owner = requireActiveAccount(me);
-        Page<SpaceReservationEntity> page = spaceReservationRepository.findByUser_UserId(
-                owner.getUserId(),
-                pageable
-        );
+        Page<SpaceReservationEntity> page = status == null
+                ? spaceReservationRepository.findByUser_UserId(owner.getUserId(), pageable)
+                : spaceReservationRepository.findByUser_UserIdAndSrSt(owner.getUserId(), status, pageable);
 
         return page.map(SpaceReservationResponse::fromEntity);
     }

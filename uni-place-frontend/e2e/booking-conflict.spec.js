@@ -734,6 +734,36 @@ test.describe('narrow mobile booking', () => {
   });
 });
 
+test('filters the full reservation history by status before paginating', async ({ page, request }) => {
+  const token = await login(page, 'booking-filter');
+  const filterApi = origin + '/api/space-reservations/me';
+  const headers = { Authorization: 'Bearer ' + token };
+  const firstPage = await request.get(filterApi, { headers });
+  expect((await firstPage.json()).data).toMatchObject({ page: 1, totalElements: 14, totalPages: 2 });
+  const filtered = await request.get(filterApi, { headers, params: { status: 'confirmed', size: 1, page: 2 } });
+  const result = (await filtered.json()).data;
+  expect(result).toMatchObject({ page: 2, totalElements: 2, totalPages: 2 });
+  expect(result.content).toEqual([expect.objectContaining({ srSt: 'confirmed', userId: 'booking-filter' })]);
+  expect((await request.get(filterApi, { headers, params: { status: 'invalid' } })).status()).toBe(400);
+  expect((await request.get(filterApi, { params: { status: 'confirmed' } })).status()).toBe(401);
+
+  await page.goto(origin + '/reservations/space/list');
+  const next = page.getByRole('button', { name: '다음', exact: true });
+  await next.click();
+  await expect(page.getByText('2페이지', { exact: true })).toBeVisible();
+  const confirmed = page.getByRole('button', { name: '확정', exact: true });
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => reply.url().includes('/space-reservations/me?') &&
+      new URL(reply.url()).searchParams.get('status') === 'confirmed'),
+    confirmed.click(),
+  ]);
+  expect(new URL(response.url()).searchParams.get('page')).toBe('1');
+  await expect(confirmed).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('1페이지', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '예약 취소' })).toHaveCount(2);
+  await expect(next).toBeDisabled();
+});
+
 test('masks landlord identifiers in property responses and in the contract form', async ({ page, request }) => {
   const token = await login(page, 'booking-a');
   const contracts = await page.request.get(origin + '/api/contracts/me', {
