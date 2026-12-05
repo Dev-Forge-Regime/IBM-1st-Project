@@ -117,18 +117,35 @@ test('restores the approved request for the same administrator and building afte
   expect(screen.queryByRole('button', { name: '발주서 생성 다시 시도' })).not.toBeInTheDocument();
   another.unmount();
 
-  api.get.mockResolvedValueOnce(result({ status: 'ready', metadata: { file_name: fileName } }));
+  api.get.mockResolvedValueOnce(result({ status: 'unavailable' }))
+    .mockResolvedValueOnce(result({ status: 'ready', metadata: { file_name: fileName } }));
   downloadDocument.mockResolvedValueOnce(undefined);
   render(<AdminOrderForm adminId="admin-a" />);
   await selectBuilding(1);
   expect(screen.queryByRole('button', { name: '발주서 생성 다시 시도' })).not.toBeInTheDocument();
   await selectBuilding();
   fireEvent.click(screen.getByRole('button', { name: '발주서 생성 다시 시도' }));
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('같은 요청으로 다시 시도해 주세요.'));
+  expect(screen.getByRole('button', { name: '발주서 생성 다시 시도' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: '발주서 생성 다시 시도' }));
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('다운로드를 시작했습니다.'));
   const statusPath = `${formPath}/requests/${payload.requestId}`;
-  expect(api.get.mock.calls.map(([path]) => path)).toEqual([statusPath, statusPath]);
+  expect(api.get.mock.calls.map(([path]) => path)).toEqual([statusPath, statusPath, statusPath]);
   expect(downloadDocument).toHaveBeenCalledWith(`${formPath}/download/${fileName}`, expect.any(AbortSignal));
   expect(api.post).toHaveBeenCalledTimes(2);
+});
+
+test.each([404, 503])('keeps an existing download link across a storage error %s', async (status) => {
+  sessionStorage.setItem('roomservice-order-forms:admin-a', JSON.stringify({ 2: { fileName } }));
+  downloadDocument.mockRejectedValueOnce({ response: { status } }).mockResolvedValueOnce(undefined);
+  render(<AdminOrderForm adminId="admin-a" />);
+  await selectBuilding();
+  fireEvent.click(screen.getByRole('button', { name: '기존 발주서 다운로드' }));
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('보관 중인 발주서를 불러올 수 없습니다.'));
+  fireEvent.click(screen.getByRole('button', { name: '기존 발주서 다운로드' }));
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('다운로드를 시작했습니다.'));
+  expect(downloadDocument.mock.calls.map(([path]) => path)).toEqual(Array(2).fill(`${formPath}/download/${fileName}`));
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test('offers a fresh review after the server rejects an approval', async () => {

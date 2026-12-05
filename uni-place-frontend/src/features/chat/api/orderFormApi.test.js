@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from '../../../app/http/axiosInstance';
-import { orderFormRegenerationMessage, requestOrderForm } from './orderFormApi';
+import { orderFormRegenerationMessage, orderFormUnavailableMessage, requestOrderForm } from './orderFormApi';
 
 vi.mock('../../../app/http/axiosInstance', () => ({ api: { get: vi.fn(), post: vi.fn() } }));
 
@@ -39,13 +39,18 @@ it.each(['missing', 'retryable', 'older API'])('retries the same payload when st
   expect(api.post.mock.calls).toEqual([[path, payload, {}]]);
 });
 
-it.each([
-  ['unavailable', '보관 중인 발주서 파일을 찾을 수 없습니다. 새로 생성해 주세요.'],
-  ['expired', '문서 보관 기간이 끝났습니다. 새로 생성해 주세요.'],
-])('requires a fresh request after the saved workbook is %s', async (status, message) => {
-  api.get.mockResolvedValueOnce({ data: { data: { status } } });
+it('requires a fresh request after the saved workbook expires', async () => {
+  api.get.mockResolvedValueOnce({ data: { data: { status: 'expired' } } });
   const result = await requestOrderForm(payload, { recoverFirst: true }).catch(orderFormRegenerationMessage);
-  expect(result).toBe(message);
+  expect(result).toBe('문서 보관 기간이 끝났습니다. 새로 생성해 주세요.');
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it('keeps the existing request when the workbook is temporarily unavailable', async () => {
+  api.get.mockResolvedValueOnce({ data: { data: { status: 'unavailable' } } });
+  const error = await requestOrderForm(payload, { recoverFirst: true }).catch(e => e);
+  expect(error.message).toBe(orderFormUnavailableMessage);
+  expect(orderFormRegenerationMessage(error)).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
 

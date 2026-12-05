@@ -35,6 +35,7 @@ import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
+import org.myweb.uniplace.domain.file.application.AiDocumentAccess;
 import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentResponse;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
@@ -65,10 +66,12 @@ import org.myweb.uniplace.global.web.RequestIdFilter;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestClient;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -234,15 +237,24 @@ class AiWireContractTest {
                 assertThat(fileName).matches("purchase_order_[0-9a-f]{64}\\.xlsx");
                 Path directory = Path.of(fixtureDirectory);
                 Path workbook = directory.resolve(fileName);
+                var documents = new AiDocumentAccess(users, mock(JdbcTemplate.class), 30);
+                var downloads = new AiOrderFormClient(client, properties, documents);
+                ReflectionTestUtils.setField(downloads, "internalToken", System.getenv("UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN"));
+                var principal = (AuthUser) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
                 Path staged = Files.createTempFile(directory, "wire-order-", ".backup");
                 Files.move(workbook, staged, StandardCopyOption.REPLACE_EXISTING);
                 try {
                     assertThatThrownBy(() -> gateway.execute(form)).isInstanceOfSatisfying(BusinessException.class,
                         error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.AI_DOCUMENT_UNAVAILABLE));
+                    assertThatThrownBy(() -> downloads.download(fileName, principal))
+                        .isInstanceOfSatisfying(BusinessException.class,
+                            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.AI_DOCUMENT_UNAVAILABLE));
                 } finally {
                     Files.move(staged, workbook);
                 }
                 assertThat(gateway.execute(form).getMetadata()).isEqualTo(created);
+                assertThat(downloads.download(fileName, principal).getBody().getByteArray())
+                    .isEqualTo(Files.readAllBytes(workbook));
             }
 
             var otherOwner = AiGatewayRequest.builder().intent(PAYMENT_ORDER_FORM_CREATE).userId("another-admin")
