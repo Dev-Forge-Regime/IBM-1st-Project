@@ -29,6 +29,15 @@ WITH RECURSIVE directory_ids(building_id) AS (
 SELECT building_id, CONCAT('Directory fixture ', building_id), '테스트 주소'
 FROM directory_ids;
 
+-- Tour links must work outside both the 50-building and 200-room list pages.
+INSERT INTO rooms (room_id, building_id, room_no, floor, room_size, rent_price, room_st)
+WITH RECURSIVE tour_room_numbers(room_no) AS (
+    SELECT 1 UNION ALL SELECT room_no + 1 FROM tour_room_numbers WHERE room_no < 202
+)
+SELECT 9000 + room_no, 8000, room_no, 1, 20.00, 100000,
+       IF(room_no = 202, 'contracted', 'available')
+FROM tour_room_numbers;
+
 INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price, payment_day,
                       contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
 SELECT u.user_id, r.room_id, CURDATE() - INTERVAL 1 DAY, CURDATE() + INTERVAL 1 MONTH,

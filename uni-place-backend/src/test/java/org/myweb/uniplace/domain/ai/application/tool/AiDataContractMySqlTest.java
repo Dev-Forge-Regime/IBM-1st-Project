@@ -69,7 +69,7 @@ class AiDataContractMySqlTest {
                     (930001, 930001, 0), (930002, 930001, 4), (930003, 930001, 5), (930001, 930002, 0)
                 """);
         }
-        var executor = new AiToolExecutor(null, publicReads(), null, null);
+        var executor = new AiToolExecutor(null, publicReads(), null, null, null, null);
         var endpoint = new AiToolController(executor);
         var request = new ObjectMapper().convertValue(Map.of("tool", "list_low_stock_alerts"), AiToolRequest.class);
         assertThat(endpoint.execute(null, request).getStatusCode().value()).isEqualTo(503);
@@ -132,7 +132,7 @@ class AiDataContractMySqlTest {
         when(users.findById("billing-admin")).thenReturn(Optional.of(admin));
         when(users.findById(OTHER_USER)).thenReturn(Optional.of(User.builder()
             .userRole(UserRole.tenant).userSt(UserStatus.active).build()));
-        var endpoint = new AiToolController(new AiToolExecutor(jdbc, null, null, users));
+        var endpoint = new AiToolController(new AiToolExecutor(jdbc, null, null, null, users, null));
         ReflectionTestUtils.setField(endpoint, "internalToken", "billing-report-token");
         var request = billingRequest("billing-admin", Map.of("month", "2031-02"));
         assertThat(endpoint.execute(null, request).getStatusCode().value()).isEqualTo(401);

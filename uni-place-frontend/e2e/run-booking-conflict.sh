@@ -7,6 +7,7 @@ backend=$frontend/../uni-place-backend
 results=$(mktemp -d "${TMPDIR:-/tmp}/uniplace-booking.XXXXXX")
 echo "Test logs: $results"
 export AI_FASTAPI_BASE_URL=${AI_FASTAPI_BASE_URL:-http://127.0.0.1:3107}
+export AI_INTERNAL_TOKEN=booking-fixture-internal-token
 ai_filter=(--grep-invert @ai-offline)
 if [[ ${BOOKING_E2E_AI_OFFLINE:-0} == 1 ]]; then
     ai_filter=(--grep @ai-offline)

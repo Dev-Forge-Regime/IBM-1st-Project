@@ -72,7 +72,7 @@ class AiLogPrivacyTest {
         var jdbc = mock(JdbcTemplate.class);
         when(jdbc.queryForList(anyString())).thenThrow(
             new DataAccessResourceFailureException("synthetic-sql-error"));
-        var tools = new AiToolExecutor(jdbc, null, null, null);
+        var tools = new AiToolExecutor(jdbc, null, null, null, null, null);
         var request = new ObjectMapper().convertValue(Map.of(
             "tool", "query_database", "userId", "synthetic-account",
             "args", Map.of("sql", "SELECT building_nm FROM building WHERE building_nm = 'synthetic-sql-value'")
