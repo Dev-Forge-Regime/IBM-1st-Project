@@ -15,6 +15,7 @@ import org.myweb.uniplace.domain.property.repository.RoomRepository;
 import org.myweb.uniplace.domain.reservation.api.dto.request.CancelTourReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.request.CreateTourReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.request.LookupTourReservationRequest;
+import org.myweb.uniplace.domain.reservation.api.dto.request.RecoverTourReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.response.TourReservableResponse;
 import org.myweb.uniplace.domain.reservation.api.dto.response.TourReservationResponse;
 import org.myweb.uniplace.domain.reservation.domain.entity.TourReservationEntity;
@@ -188,6 +189,15 @@ public class TourReservationServiceImpl implements TourReservationService {
         }
 
         return page.map(TourReservationResponse::fromEntity);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TourReservationResponse recover(RecoverTourReservationRequest request) {
+        return tourReservationRepository.findTourByRequestAndCredentials(
+                request.getIdempotencyKey(), request.getTourTel(), request.getTourPwd())
+                .map(TourReservationResponse::fromEntity)
+                .orElseThrow(() -> new BusinessException(ErrorCode.TOUR_RESERVATION_NOT_FOUND));
     }
 
     @Override

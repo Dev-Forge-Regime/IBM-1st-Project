@@ -12,6 +12,7 @@ import org.myweb.uniplace.domain.property.domain.enums.RoomStatus;
 import org.myweb.uniplace.domain.reservation.api.dto.request.CancelTourReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.request.CreateTourReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.request.LookupTourReservationRequest;
+import org.myweb.uniplace.domain.reservation.api.dto.request.RecoverTourReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.response.TourReservableResponse;
 import org.myweb.uniplace.domain.reservation.api.dto.response.TourReservationResponse;
 import org.myweb.uniplace.domain.reservation.application.TourCredentialAttempts;
@@ -24,6 +25,8 @@ import org.myweb.uniplace.global.response.PageResponse;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
@@ -103,6 +106,15 @@ public class TourReservationController {
 
         credentialAttempts.check(request.getTourTel());
         return ApiResponse.ok(PageResponse.of(tourReservationService.lookup(request, filter, pageable)));
+    }
+
+    @PostMapping("/recover")
+    public ResponseEntity<ApiResponse<TourReservationResponse>> recover(
+            @Validated @RequestBody RecoverTourReservationRequest request
+    ) {
+        credentialAttempts.check(request.getTourTel());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(ApiResponse.ok(tourReservationService.recover(request)));
     }
 
     @PutMapping("/cancel/{tourId}")

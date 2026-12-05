@@ -152,6 +152,9 @@ export const reservationApi = {
     return request(`/tour-reservations/lookup${q}`, { method: 'POST', body });
   },
 
+  recoverTourReservation: (body) =>
+    request('/tour-reservations/recover', { method: 'POST', body }),
+
   cancelTourReservation: (tourId, body) =>
     request(`/tour-reservations/cancel/${tourId}`, { method: 'PUT', body }),
 };

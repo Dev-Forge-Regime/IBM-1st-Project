@@ -38,6 +38,14 @@ public interface TourReservationRepository extends JpaRepository<TourReservation
             """, nativeQuery = true)
     void recordCreatedTour(@Param("key") String key, @Param("tourId") Integer tourId);
 
+    @Query(value = """
+            SELECT t.* FROM tour_reservation_requests req
+            JOIN room_reservation t ON t.tour_id = req.tour_id
+            WHERE req.idempotency_key = :key AND t.tour_tel = :phone AND t.tour_pwd = :password
+            """, nativeQuery = true)
+    Optional<TourReservationEntity> findTourByRequestAndCredentials(@Param("key") String key,
+            @Param("phone") String phone, @Param("password") String password);
+
     @Query("select t.room.roomId from TourReservationEntity t where t.tourId = :tourId")
     Optional<Integer> findRoomIdForStatusChange(@Param("tourId") Integer tourId);
 

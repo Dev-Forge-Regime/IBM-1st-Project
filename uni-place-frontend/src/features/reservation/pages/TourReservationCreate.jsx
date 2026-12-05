@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { propertyApi } from '../../property/api/propertyApi';
 import { reservationApi } from '../api/reservationApi';
+import { clearPendingTourRequest, readPendingTourRequest, rememberPendingTourRequest } from '../api/pendingTourRequest';
 import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
 
@@ -263,6 +264,7 @@ function TourReservationForm({
   const [submitLoading, setSubmitLoading] = useState(false);
   const submitRef = useRef(false);
   const submittedTour = useRef(null);
+  const hasPendingTour = Boolean(readPendingTourRequest());
 
   const doCreateTourReservation = async () => {
     if (submitRef.current || !canSubmit) return;
@@ -283,7 +285,10 @@ function TourReservationForm({
       if (submittedTour.current?.signature !== signature) {
         submittedTour.current = { signature, key: newRequestId() };
       }
-      await reservationApi.createTourReservation({ ...booking, idempotencyKey: submittedTour.current.key });
+      const idempotencyKey = submittedTour.current.key;
+      rememberPendingTourRequest(idempotencyKey);
+      await reservationApi.createTourReservation({ ...booking, idempotencyKey });
+      clearPendingTourRequest(idempotencyKey);
       submittedTour.current = null;
       if (inlineMode && onSuccess) {
         onSuccess();
@@ -291,6 +296,7 @@ function TourReservationForm({
         nav('/reservations/tour/list');
       }
     } catch (e) {
+      if (e?.status === 400 || e?.status === 409) clearPendingTourRequest(submittedTour.current?.key);
       setSubmitError(!e?.status || e.status >= 500
         ? '예약 결과를 확인하지 못했습니다. 같은 내용으로 다시 신청하면 기존 접수 결과를 확인할 수 있습니다.'
         : toKoreanMessage(e));
@@ -333,9 +339,9 @@ function TourReservationForm({
             <button
               type="button"
               className={styles.listLink}
-              onClick={() => onGoList?.()}
+              onClick={() => onGoList ? onGoList() : nav('/reservations/tour/list')}
             >
-              📋 예약 조회
+              {hasPendingTour ? '이전 신청 확인' : '📋 예약 조회'}
             </button>
           </div>
         )}
@@ -643,7 +649,7 @@ function TourReservationForm({
           type="button"
           onClick={() => nav('/reservations/tour/list')}
         >
-          내 예약 조회
+          {hasPendingTour ? '이전 신청 확인' : '내 예약 조회'}
         </button>
       </div>
 

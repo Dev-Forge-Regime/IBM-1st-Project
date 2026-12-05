@@ -81,7 +81,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/tour-reservations/rooms").permitAll()
                 .requestMatchers(HttpMethod.GET, "/tour-reservations/slots").permitAll()
                 .requestMatchers(HttpMethod.POST, "/tour-reservations").permitAll()
-                .requestMatchers(HttpMethod.POST, "/tour-reservations/lookup").permitAll()
+                .requestMatchers(HttpMethod.POST, "/tour-reservations/lookup", "/tour-reservations/recover").permitAll()
                 .requestMatchers(HttpMethod.PUT, "/tour-reservations/cancel/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/buildings/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/buildings").permitAll()

@@ -71,12 +71,11 @@ export default function useTourReservations() {
     setLookupError('');
   };
 
-  const lookup = useCallback(async (body, pageOpt) => {
+  const loadLookup = useCallback(async (fetchPage) => {
     setLookupLoading(true);
     setLookupError('');
     try {
-      // ✅ 네 API: reservationApi.lookupTourReservations
-      const page = await reservationApi.lookupTourReservations(body, pageOpt);
+      const page = await fetchPage();
       setLookupPage(page);
       return page;
     } catch (e) {
@@ -87,6 +86,18 @@ export default function useTourReservations() {
       setLookupLoading(false);
     }
   }, []);
+
+  const lookup = useCallback((body, pageOpt) => loadLookup(() => reservationApi.lookupTourReservations(body, pageOpt)),
+    [loadLookup]);
+
+  const recover = useCallback((body) => loadLookup(async () => {
+    const tour = await reservationApi.recoverTourReservation(body);
+    return { content: [tour], page: 1, totalElements: 1, totalPages: 1, recovered: true };
+  }), [loadLookup]);
+
+  const updateRecoveredTour = (tour) => {
+    setLookupPage(previous => previous?.recovered ? { ...previous, content: [tour] } : previous);
+  };
 
   const create = useCallback(
     async (body) => reservationApi.createTourReservation(body),
@@ -114,6 +125,8 @@ export default function useTourReservations() {
     create,
 
     lookup,
+    recover,
+    updateRecoveredTour,
     clearLookup,
     lookupPage,
     lookupLoading,
