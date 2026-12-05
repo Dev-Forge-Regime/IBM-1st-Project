@@ -12,6 +12,7 @@ import TimeSlotButtons from '../components/TimeSlotButtons';
 import styles from './TourReservationCreate.module.css';
 import { toKoreanMessage } from '../../../app/http/errorMapper';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
+import { newRequestId } from '../../../shared/utils/requestId';
 import {
   validatePhone,
   validateTourName,
@@ -261,6 +262,7 @@ function TourReservationForm({
 
   const [submitLoading, setSubmitLoading] = useState(false);
   const submitRef = useRef(false);
+  const submittedTour = useRef(null);
 
   const doCreateTourReservation = async () => {
     if (submitRef.current || !canSubmit) return;
@@ -268,7 +270,7 @@ function TourReservationForm({
     setSubmitLoading(true);
     setSubmitError('');
     try {
-      await reservationApi.createTourReservation({
+      const booking = {
         buildingId: Number(selectedBuilding.buildingId),
         roomId: Number(roomId),
         tourStartAt: selectedSlot.startAt,
@@ -276,14 +278,22 @@ function TourReservationForm({
         tourNm: form.tourNm,
         tourTel: form.tourTel,
         tourPwd: form.tourPwd,
-      });
+      };
+      const signature = JSON.stringify(booking);
+      if (submittedTour.current?.signature !== signature) {
+        submittedTour.current = { signature, key: newRequestId() };
+      }
+      await reservationApi.createTourReservation({ ...booking, idempotencyKey: submittedTour.current.key });
+      submittedTour.current = null;
       if (inlineMode && onSuccess) {
         onSuccess();
       } else {
         nav('/reservations/tour/list');
       }
     } catch (e) {
-      setSubmitError(toKoreanMessage(e));
+      setSubmitError(!e?.status || e.status >= 500
+        ? '예약 결과를 확인하지 못했습니다. 같은 내용으로 다시 신청하면 기존 접수 결과를 확인할 수 있습니다.'
+        : toKoreanMessage(e));
       if (['TOUR_RSV_409_1', 'TOUR_RSV_409_STARTED'].includes(e?.errorCode)) {
         aiSlotAppliedRef.current = true;
         setSelectedSlot(null);
