@@ -2,6 +2,7 @@ import { api } from '../../../app/http/axiosInstance';
 import { expiredDocumentMessage } from './downloadDocument';
 
 const formPath = '/ai/payment/order-form';
+export const orderFormUnavailableMessage = '보관 중인 발주서를 불러올 수 없습니다. 같은 발주서를 잠시 후 다시 확인해 주세요.';
 
 function unwrap(response) {
   return response?.data?.data ?? response?.data ?? {};
@@ -29,7 +30,7 @@ async function recoverOrderForm(requestId, signal) {
     case 'expired':
       throw new OrderFormNeedsRegeneration(expiredDocumentMessage);
     case 'unavailable':
-      throw new OrderFormNeedsRegeneration('보관 중인 발주서 파일을 찾을 수 없습니다. 새로 생성해 주세요.');
+      throw new Error(orderFormUnavailableMessage);
     default:
       return null;
   }
