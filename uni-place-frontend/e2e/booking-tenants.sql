@@ -9,7 +9,9 @@ FROM (SELECT 'booking-a' id, '01000000001' tel UNION ALL SELECT 'booking-b', '01
       UNION ALL SELECT 'booking-dates', '01000000003'
       UNION ALL SELECT 'booking-chat', '01000000004'
       UNION ALL SELECT 'booking-chat-other', '01000000005'
-      UNION ALL SELECT 'booking-deep', '01000000006') tenants;
+      UNION ALL SELECT 'booking-deep', '01000000006'
+      UNION ALL SELECT 'booking-filter', '01000000008'
+      UNION ALL SELECT 'booking-filter-other', '01000000009') tenants;
 
 INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role, first_sign)
 VALUES ('booking-admin', 'Booking admin', 'booking-admin@example.invalid',
@@ -68,3 +70,24 @@ CROSS JOIN (SELECT 8 AS start_hour UNION ALL SELECT 10 UNION ALL SELECT 12
             UNION ALL SELECT 14 UNION ALL SELECT 16 UNION ALL SELECT 18) hours
 JOIN contract c ON c.user_id = 'booking-deep'
 WHERE s.space_id BETWEEN 6001 AND 6021;
+
+-- Older confirmed reservations fall behind the first page of newer completed reservations.
+INSERT INTO space_reservations (building_id, space_id, user_id, sr_start_at, sr_end_at, sr_no_people, sr_st)
+SELECT s.building_id, s.space_id, owners.user_id, TIMESTAMP(CURDATE() - INTERVAL owners.days_ago DAY, '08:00:00'),
+       TIMESTAMP(CURDATE() - INTERVAL owners.days_ago DAY, '10:00:00'), 1, 'confirmed'
+FROM common_space s
+CROSS JOIN (
+    SELECT 'booking-filter' user_id, 20 days_ago UNION ALL SELECT 'booking-filter', 19
+    UNION ALL SELECT 'booking-filter-other', 18
+) owners
+WHERE s.space_id = 1;
+
+INSERT INTO space_reservations (building_id, space_id, user_id, sr_start_at, sr_end_at, sr_no_people, sr_st)
+WITH RECURSIVE fixture_days(days_ago) AS (
+    SELECT 1 UNION ALL SELECT days_ago + 1 FROM fixture_days WHERE days_ago < 12
+)
+SELECT s.building_id, s.space_id, 'booking-filter',
+       TIMESTAMP(CURDATE() - INTERVAL fixture_days.days_ago DAY, '08:00:00'),
+       TIMESTAMP(CURDATE() - INTERVAL fixture_days.days_ago DAY, '10:00:00'), 1, 'ended'
+FROM common_space s CROSS JOIN fixture_days
+WHERE s.space_id = 1;

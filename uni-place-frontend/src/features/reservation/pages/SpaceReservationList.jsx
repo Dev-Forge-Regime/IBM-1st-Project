@@ -75,12 +75,8 @@ export default function SpaceReservationList({
   const nav = useNavigate();
   const { myQuery, setMyQuery, myPage, myLoading, myError, reloadMy, cancel } =
     useSpaceReservations();
-  const [statusFilter, setStatusFilter] = useState('all');
   const [cancellingIds, setCancellingIds] = useState([]);
-  const allItems = myPage?.content ?? [];
-  const items = statusFilter === 'all'
-    ? allItems
-    : allItems.filter((it) => (it.srSt ?? it.status) === statusFilter);
+  const items = myPage?.content ?? [];
 
   const onCancel = async (reservationId) => {
     if (cancellingIds.includes(reservationId) || !window.confirm('예약을 취소하시겠습니까?')) return;
@@ -91,7 +87,7 @@ export default function SpaceReservationList({
     } catch (e) {
       alert(toKoreanMessage(e, '취소 처리 중 오류가 발생했습니다.'));
     } finally {
-      await reloadMy();
+      reloadMy();
       setCancellingIds(ids => ids.filter(id => id !== reservationId));
     }
   };
@@ -102,7 +98,7 @@ export default function SpaceReservationList({
       <div className={styles.topRow}>
         <div className={styles.filterChips}>
           {[
-            { value: 'all', label: '전체' },
+            { value: '', label: '전체' },
             { value: 'requested', label: '대기' },
             { value: 'confirmed', label: '확정' },
             { value: 'cancelled', label: '취소' },
@@ -111,8 +107,9 @@ export default function SpaceReservationList({
             <button
               key={f.value}
               type="button"
-              className={`${styles.filterChip} ${statusFilter === f.value ? styles.filterChipActive : ''}`}
-              onClick={() => setStatusFilter(f.value)}
+              className={`${styles.filterChip} ${myQuery.status === f.value ? styles.filterChipActive : ''}`}
+              aria-pressed={myQuery.status === f.value}
+              onClick={() => setMyQuery(query => query.status === f.value ? query : { ...query, status: f.value, page: 1 })}
             >
               {f.label}
             </button>
@@ -140,13 +137,13 @@ export default function SpaceReservationList({
       </div>
 
       {myLoading && (
-        <div className={styles.centerBox}>
-          <span className={styles.spinner} />
+        <div className={styles.centerBox} role="status" aria-label="예약 내역 불러오는 중">
+          <span className={styles.spinner} aria-hidden="true" />
         </div>
       )}
-      {myError && <p className={styles.errMsg}>{myError}</p>}
+      {myError && <p className={styles.errMsg} role="alert">{myError}</p>}
 
-      {!myLoading && items.length === 0 && (
+      {!myLoading && !myError && items.length === 0 && (
         <div className={styles.empty}>
           <span className={styles.emptyIcon}>🛋️</span>
           <p>예약 내역이 없습니다.</p>
@@ -180,7 +177,7 @@ export default function SpaceReservationList({
         <button
           className={styles.pageBtn}
           type="button"
-          disabled={(myQuery.page ?? 1) <= 1}
+          disabled={myLoading || myQuery.page <= 1}
           onClick={() =>
             setMyQuery((p) => ({ ...p, page: Math.max(1, p.page - 1) }))
           }
@@ -191,7 +188,7 @@ export default function SpaceReservationList({
         <button
           className={styles.pageBtn}
           type="button"
-          disabled={items.length < (myQuery.size ?? 10)}
+          disabled={myLoading || myQuery.page >= (myPage?.totalPages ?? 0)}
           onClick={() => setMyQuery((p) => ({ ...p, page: p.page + 1 }))}
         >
           다음

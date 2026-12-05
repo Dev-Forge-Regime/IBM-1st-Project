@@ -530,7 +530,7 @@ class SpaceBookingMySqlTest {
         var original = reservations.create(TENANT, request());
         jdbc.update("UPDATE contract SET contract_st='ended' WHERE user_id=?", TENANT.getUserId());
 
-        assertThat(reservations.myReservations(TENANT, Pageable.unpaged()).getContent())
+        assertThat(reservations.myReservations(TENANT, null, Pageable.unpaged()).getContent())
                 .extracting(booking -> booking.getReservationId()).containsExactly(original.getReservationId());
         assertThatThrownBy(this::available).isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SPACE_RESERVATION_BUILDING_MISMATCH));
@@ -544,7 +544,10 @@ class SpaceBookingMySqlTest {
         jdbc.update("UPDATE users SET user_st='inactive' WHERE user_id=?", TENANT.getUserId());
         entityManager.clear();
 
-        assertThatThrownBy(() -> reservations.myReservations(TENANT, Pageable.unpaged()))
+        assertThatThrownBy(() -> reservations.myReservations(TENANT, null, Pageable.unpaged()))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SPACE_RESERVATION_USER_INACTIVE));
+        assertThatThrownBy(() -> reservations.myReservations(TENANT, SpaceReservationStatus.requested, Pageable.unpaged()))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SPACE_RESERVATION_USER_INACTIVE));
         assertThatThrownBy(() -> reservations.cancel(TENANT, original.getReservationId()))

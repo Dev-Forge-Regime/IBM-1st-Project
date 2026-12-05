@@ -111,9 +111,10 @@ export const reservationApi = {
     size = 10,
     sort = 'reservationId',
     direct = 'DESC',
-  } = {}) => {
-    const q = buildQuery({ page, size, sort, direct });
-    return request(`/space-reservations/me${q}`, { auth: true });
+    status,
+  } = {}, signal) => {
+    const q = buildQuery({ page, size, sort, direct, status });
+    return request(`/space-reservations/me${q}`, { auth: true, signal });
   },
 
   cancelSpaceReservation: (reservationId) =>
