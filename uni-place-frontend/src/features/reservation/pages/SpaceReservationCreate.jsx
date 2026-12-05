@@ -21,6 +21,12 @@ function slotMinute(value) {
   return typeof value === 'string' ? value.replace(' ', 'T').slice(0, 16) : '';
 }
 
+function slotStartTime(slot) {
+  if (typeof slot?.startAt !== 'string' || !slot.startAt) return NaN;
+  const start = slot.startAt.replace(' ', 'T');
+  return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(start) ? start : start + '+09:00');
+}
+
 /**
  * inlineMode=true  → Header/Footer/topBar 없이 컨텐츠만 렌더 (마이페이지 탭 용)
  * inlineMode=false → 기존 독립 페이지로 렌더 (직접 URL 접근 시)
@@ -96,7 +102,8 @@ function SpaceReservationForm({
   const [spaceId, setSpaceId] = useState(
     initSpaceId ? String(initSpaceId) : ''
   );
-  const [selectedSlot, setSelectedSlot] = useState(null);
+  const [chosenSlot, setSelectedSlot] = useState(null);
+  const [slotClock, setSlotClock] = useState(Date.now);
   const [recommendation, setRecommendation] = useState(null);
   const [recommendationMessage, setRecommendationMessage] = useState('');
   const [recommendationLoading, setRecommendationLoading] = useState(false);
@@ -203,7 +210,26 @@ function SpaceReservationForm({
     () => spaces.find((s) => String(s.spaceId) === String(spaceId)),
     [spaces, spaceId]
   );
-  const availableSlots = currentSpace?.availableSlots ?? [];
+  const availableSlots = (currentSpace?.availableSlots ?? []).filter(slot => slotStartTime(slot) > slotClock);
+  const selectedSlot = availableSlots.includes(chosenSlot) ? chosenSlot : null;
+  const expiredSelection = chosenSlot && slotStartTime(chosenSlot) <= slotClock;
+  const nextSlotStart = availableSlots.reduce((first, slot) => Math.min(first, slotStartTime(slot)), Infinity);
+  const recommendedSlot = availableSlots.includes(recommendation) ? recommendation : null;
+
+  useEffect(() => {
+    if (!Number.isFinite(nextSlotStart)) return;
+    const refreshClock = () => setSlotClock(Date.now());
+    const delay = Math.max(0, nextSlotStart - Date.now());
+    const timer = setTimeout(refreshClock, Math.min(delay, 2_147_483_647));
+    window.addEventListener('focus', refreshClock);
+    document.addEventListener('visibilitychange', refreshClock);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('focus', refreshClock);
+      document.removeEventListener('visibilitychange', refreshClock);
+    };
+  }, [nextSlotStart, slotClock]);
+
   const capacity = currentSpace?.spaceCapacity;
   const people = Number(srNoPeople);
   const exceedsCapacity = capacity != null && people > capacity;
@@ -215,6 +241,7 @@ function SpaceReservationForm({
     ? spaces.find(space => space.spaceId === initSpaceId)
     : currentSpace;
   const suggestedSlot = matchingRecommendationDate && suggestedSpace?.availableSlots?.find(slot =>
+    slotStartTime(slot) > slotClock &&
     slotMinute(slot.startAt) === slotMinute(initStartAt) && slotMinute(slot.endAt) === slotMinute(initEndAt));
   const recommendationUnavailable = matchingRecommendationDate && !suggestedSlot && !selectedSlot;
 
@@ -252,7 +279,8 @@ function SpaceReservationForm({
       }, request.signal);
       if (request.signal.aborted) return;
       const results = result?.metadata?.recommendations;
-      const match = Array.isArray(results) && availableSlots.find(slot => results.some(result =>
+      const now = Date.now();
+      const match = Array.isArray(results) && availableSlots.find(slot => slotStartTime(slot) > now && results.some(result =>
         Number(result.space_id) === Number(spaceId) &&
         Number(result.building_id) === Number(buildingId) &&
         slotMinute(result.start_at) === slotMinute(slot.startAt) &&
@@ -289,9 +317,21 @@ function SpaceReservationForm({
     : null;
   const canSubmit = booking && (!pending || JSON.stringify(booking) === JSON.stringify(pending.body));
 
+  const selectSlot = (slot) => {
+    const now = Date.now();
+    if (slotStartTime(slot) > now) setSelectedSlot(slot);
+    else setSlotClock(now);
+  };
+
   const onSubmit = async (e) => {
     e.preventDefault();
-    if (canSubmit) await submission.submit(booking, currentSpace.spaceNm);
+    if (!canSubmit) return;
+    const now = Date.now();
+    if (slotStartTime(selectedSlot) <= now) {
+      setSlotClock(now);
+      return;
+    }
+    await submission.submit(booking, currentSpace.spaceNm);
   };
 
   const changeSpacePage = (page) => {
@@ -529,20 +569,25 @@ function SpaceReservationForm({
           {recommendationMessage && (
             <p role="status" className={styles.mutedMsg}>{recommendationMessage}</p>
           )}
-          {recommendation && (
+          {recommendedSlot && (
             <button
               type="button"
               className={styles.refreshBtn}
-              onClick={() => setSelectedSlot(recommendation)}
+              onClick={() => selectSlot(recommendedSlot)}
             >
-              추천 시간 선택 · {recommendation.label}
+              추천 시간 선택 · {recommendedSlot.label}
             </button>
+          )}
+          {expiredSelection && (
+            <p role="status" className={styles.mutedMsg}>
+              선택한 시간이 시작되었습니다. 다른 시간을 선택해 주세요.
+            </p>
           )}
           <TimeSlotButtons
             slots={availableSlots}
             labelledBy={timeLabelId}
             selectedKey={selectedSlot ? String(selectedSlot.startAt) : ''}
-            onSelect={setSelectedSlot}
+            onSelect={selectSlot}
           />
         </div>
       </section>
