@@ -891,6 +891,46 @@ test('serializes concurrent tour booking and cancellation and releases the time 
   expect((await changeStatus(replacementId, 'confirmed')).status()).toBe(200);
 });
 
+test('serializes overlapping tours for the same contact across different rooms', async ({ request }) => {
+  const tourUrl = origin + '/api/tour-reservations';
+  const date = seoulDayAfter(28);
+  const visitors = ['010-9990-8017', '01099908017'].map((tourTel, index) => ({
+    buildingId: 8000, roomId: 9001 + index, tourNm: '방문 시간 중복 검증', tourTel, tourPwd: '3150',
+    tourStartAt: `${date}T09:00`, tourEndAt: `${date}T10:00`, idempotencyKey: String(index + 4).repeat(32),
+  }));
+  const submit = data => request.post(tourUrl, { data });
+  const started = await Promise.all(visitors.map(submit));
+  expect(started.map(response => response.status()).sort()).toEqual([200, 409]);
+  const winner = started.findIndex(response => response.ok());
+  const { tourId } = (await started[winner].json()).data;
+  expect((await started[1 - winner].json()).errorCode).toBe('TOUR_RSV_409_2');
+  const { tourTel, tourPwd } = visitors[winner];
+  expect((await request.put(`${tourUrl}/cancel/${tourId}`, { data: { tourTel, tourPwd } })).status()).toBe(200);
+  expect((await submit(visitors[1 - winner])).status()).toBe(200);
+
+  const login = await request.post(origin + '/api/auth/login', {
+    data: { userEmail: 'booking-admin@example.invalid', userPwd: 'BookingTest2026!' },
+  });
+  expect(login.status()).toBe(200);
+  const reactivation = await request.put(`${origin}/api/admin/tour-reservations/status/${tourId}`, {
+    params: { status: 'confirmed' }, headers: { Authorization: 'Bearer ' + (await login.json()).data.accessToken },
+  });
+  expect(reactivation.status()).toBe(409);
+  expect((await reactivation.json()).errorCode).toBe('TOUR_RSV_409_2');
+
+  const legacyDate = seoulDayAfter(29);
+  const legacyOverlap = await submit({
+    ...visitors[0], tourTel: '010 9990 8017', idempotencyKey: '6'.repeat(32),
+    tourStartAt: `${legacyDate}T09:00`, tourEndAt: `${legacyDate}T10:00`,
+  });
+  expect(legacyOverlap.status()).toBe(409);
+  expect((await legacyOverlap.json()).errorCode).toBe('TOUR_RSV_409_2');
+  const adjacent = await submit({
+    ...visitors[0], idempotencyKey: '6'.repeat(32), tourStartAt: `${date}T10:00`, tourEndAt: `${date}T11:00`,
+  });
+  expect(adjacent.status()).toBe(200);
+});
+
 test('recovers a tour after losing the create response and serializes a concurrent retry', async ({ page, request }) => {
   const tourUrl = origin + '/api/tour-reservations';
   const date = seoulDayAfter(24);

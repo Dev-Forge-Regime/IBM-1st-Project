@@ -123,3 +123,10 @@ tour_retry_notices=$(db -e "SELECT COUNT(*) FROM notification n JOIN room_reserv
     echo "Unexpected number of tour notices after retry: $tour_retry_notices"; exit 1;
 }
 echo "MySQL verified one tour and one request notice per administrator for each retried booking."
+
+contact_bookings=$(db -e "SELECT COUNT(*), SUM(tour_st IN ('requested','confirmed')), SUM(tour_st = 'cancelled')
+    FROM room_reservation WHERE tour_contact_normalized = '01099908017'")
+[[ $contact_bookings == $'4\t3\t1' ]] || { echo "Unexpected contact booking counts: $contact_bookings"; exit 1; }
+contact_lock=$(db -e "SELECT COUNT(*) FROM tour_contact_booking_locks WHERE contact_key = UNHEX(SHA2('01099908017', 256))")
+[[ $contact_lock == 1 ]] || { echo "Unexpected contact lock count: $contact_lock"; exit 1; }
+echo "MySQL verified one lock for all booking formats of the same tour contact."
