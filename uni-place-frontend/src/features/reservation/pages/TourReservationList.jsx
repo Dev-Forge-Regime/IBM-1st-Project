@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import useTourReservations from '../hooks/useTourReservations';
+import { clearPendingTourRequest, readPendingTourRequest } from '../api/pendingTourRequest';
 import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
 import { toKoreanMessage } from '../../../app/http/errorMapper';
@@ -77,11 +78,12 @@ export default function TourReservationList({
   onClose,
 }) {
   const nav = useNavigate();
-  const { lookup, clearLookup, lookupPage, lookupLoading, lookupError, cancel } =
+  const { lookup, recover, updateRecoveredTour, clearLookup, lookupPage, lookupLoading, lookupError, cancel } =
     useTourReservations();
 
   const [tourTel, setTourTel] = useState('');
   const [tourPwd, setTourPwd] = useState('');
+  const [pendingKey, setPendingKey] = useState(readPendingTourRequest);
 
   const [statusFilter, setStatusFilter] = useState('all');
   const [cancelPending, setCancelPending] = useState(false);
@@ -90,16 +92,37 @@ export default function TourReservationList({
   const currentPage = lookupPage?.page ?? 1;
   const totalPages = lookupPage?.totalPages ?? 0;
 
+  const credentials = () => {
+    if (!tourTel.trim()) {
+      alert('연락처를 입력해주세요.');
+      return null;
+    }
+    if (!/^[0-9]{4}$/.test(tourPwd)) {
+      alert('비밀번호는 숫자 4자리입니다.');
+      return null;
+    }
+    return { tourTel: tourTel.trim(), tourPwd };
+  };
+
   const onLookup = async (page = 1, status = statusFilter) => {
-    if (!tourTel.trim()) return alert('연락처를 입력해주세요.');
-    if (!/^[0-9]{4}$/.test(tourPwd))
-      return alert('비밀번호는 숫자 4자리입니다.');
+    const body = credentials();
+    if (!body) return;
     try {
-      await lookup(
-        { tourTel: tourTel.trim(), tourPwd },
-        { page, status: status === 'all' ? undefined : status }
-      );
+      await lookup(body, { page, status: status === 'all' ? undefined : status });
       setStatusFilter(status);
+    } catch {
+      /* lookupError via hook */
+    }
+  };
+
+  const onRecover = async () => {
+    const body = credentials();
+    if (!body || !pendingKey) return;
+    try {
+      await recover({ ...body, idempotencyKey: pendingKey });
+      clearPendingTourRequest(pendingKey);
+      setPendingKey(null);
+      setStatusFilter('all');
     } catch {
       /* lookupError via hook */
     }
@@ -109,10 +132,14 @@ export default function TourReservationList({
     if (!window.confirm('예약을 취소하시겠습니까?')) return;
     setCancelPending(true);
     try {
-      await cancel(tourId, { tourTel: tourTel.trim(), tourPwd });
+      const cancelled = await cancel(tourId, { tourTel: tourTel.trim(), tourPwd });
       alert('취소 완료');
-      const page = statusFilter !== 'all' && items.length === 1 ? Math.max(1, currentPage - 1) : currentPage;
-      await onLookup(page);
+      if (lookupPage?.recovered) {
+        updateRecoveredTour(cancelled);
+      } else {
+        const page = statusFilter !== 'all' && items.length === 1 ? Math.max(1, currentPage - 1) : currentPage;
+        await onLookup(page);
+      }
     } catch (e) {
       alert(toKoreanMessage(e, '취소 처리 중 오류가 발생했습니다.'));
     } finally {
@@ -127,7 +154,9 @@ export default function TourReservationList({
   };
 
   const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && !busy) onLookup(1);
+    if (e.key !== 'Enter' || busy) return;
+    if (pendingKey) onRecover();
+    else onLookup(1);
   };
 
   const mainContent = (
@@ -181,6 +210,11 @@ export default function TourReservationList({
           >
             {lookupLoading ? '조회 중…' : '🔍 조회'}
           </button>
+          {pendingKey && (
+            <button className={styles.lookupBtn} type="button" onClick={onRecover} disabled={busy}>
+              이전 신청 확인
+            </button>
+          )}
         </div>
         {lookupError && <p className={styles.errMsg} role="alert">{lookupError}</p>}
       </div>
@@ -188,7 +222,7 @@ export default function TourReservationList({
       {/* 결과 */}
       {lookupPage && (
         <>
-          <div className={styles.filterRow}>
+          {!lookupPage.recovered && <div className={styles.filterRow}>
             {[
               { value: 'all', label: '전체' },
               { value: 'requested', label: '대기' },
@@ -207,12 +241,12 @@ export default function TourReservationList({
                 {f.label}
               </button>
             ))}
-          </div>
+          </div>}
           <div className={styles.resultHeader}>
             <span className={styles.resultCount}>
-              총 <strong>{lookupPage.totalElements ?? items.length}</strong>건
+              {lookupPage.recovered ? '이전 신청 결과' : <>총 <strong>{lookupPage.totalElements ?? items.length}</strong>건</>}
             </span>
-            <div className={styles.paging}>
+            {!lookupPage.recovered && <div className={styles.paging}>
               <button
                 className={styles.pageBtn}
                 type="button"
@@ -232,7 +266,7 @@ export default function TourReservationList({
               >
                 다음
               </button>
-            </div>
+            </div>}
           </div>
           {items.length === 0 ? (
             <div className={styles.empty}>
