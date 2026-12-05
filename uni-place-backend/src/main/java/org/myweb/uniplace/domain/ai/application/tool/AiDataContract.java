@@ -31,7 +31,7 @@ public final class AiDataContract {
     /** Credentials, biometrics, login tokens and internal request receipts. */
     static final Set<String> SECRET_TABLES = Set.of(
         "face_descriptor", "face_match_token", "refresh_tokens", "password_reset_tokens", "social_accounts",
-        "space_reservation_requests", "tour_reservation_requests", "tour_credential_attempts"
+        "space_reservation_requests", "tour_reservation_requests", "tour_credential_attempts", "tour_contact_booking_locks"
     );
 
     /** Public listings without personal columns, read as stored by public and signed-in queries. */

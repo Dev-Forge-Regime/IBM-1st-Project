@@ -232,14 +232,17 @@ class AiDataContractMySqlTest {
         assertThat(columns(Audience.PUBLIC, "SELECT * FROM building"))
             .doesNotContain("building_lessor_rrn", "building_lessor_tel", "building_lessor_addr", "building_lessor_nm");
         assertThat(columns(Audience.PUBLIC, "SELECT * FROM room_reservation"))
-            .doesNotContain("tour_nm", "tour_tel", "tour_pwd");
+            .doesNotContain("tour_nm", "tour_tel", "tour_pwd", "tour_contact_normalized");
         assertThat(columns(Audience.ADMIN, "SELECT * FROM room_reservation"))
-            .contains("tour_start_at", "tour_end_at", "tour_st").doesNotContain("tour_nm", "tour_tel", "tour_pwd");
+            .contains("tour_start_at", "tour_end_at", "tour_st")
+            .doesNotContain("tour_nm", "tour_tel", "tour_pwd", "tour_contact_normalized");
         assertThat(columns(Audience.ADMIN, "SELECT * FROM users")).contains("user_email").doesNotContain("user_pwd");
         assertThat(columns(Audience.ADMIN, "SELECT * FROM contract")).doesNotContain("lessor_rrn");
         assertThatThrownBy(() -> AiDataContract.readFor("space_reservation_requests", Audience.ADMIN, user))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> AiDataContract.readFor("tour_credential_attempts", Audience.ADMIN, user))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AiDataContract.readFor("tour_contact_booking_locks", Audience.ADMIN, user))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> AiDataContract.readFor("tour_reservation_requests", Audience.ADMIN, user))
                 .isInstanceOf(IllegalArgumentException.class);

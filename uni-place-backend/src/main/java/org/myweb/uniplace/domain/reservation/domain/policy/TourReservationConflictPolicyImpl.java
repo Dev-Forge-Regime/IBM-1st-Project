@@ -30,10 +30,10 @@ public class TourReservationConflictPolicyImpl implements TourReservationConflic
 
     @Override
     public void validateDuplicateTelTime(String tourTel, LocalDateTime startAt, LocalDateTime endAt) {
-        boolean exists = tourReservationRepository.existsByTourTelAndTourStartAtAndTourEndAtAndTourStNotIn(
-                tourTel, startAt, endAt, INACTIVE
-        );
-        if (exists) {
+        String normalizedPhone = tourTel.replace("-", "").replace(" ", "");
+        // The booking transaction holds the contact lock across rooms until it commits.
+        tourReservationRepository.lockContactForBooking(normalizedPhone);
+        if (tourReservationRepository.existsContactTimeConflict(normalizedPhone, startAt, endAt) != 0) {
             throw new BusinessException(ErrorCode.TOUR_RESERVATION_DUPLICATE);
         }
     }
