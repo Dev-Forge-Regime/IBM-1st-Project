@@ -2,14 +2,14 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../../../app/http/axiosInstance';
 import styles from './PolicySources.module.css';
 
-function PolicySource({ source }) {
+function PolicySource({ source, showEntry }) {
   const { path, title, version, revision, entry } = source;
   const panelId = useId();
   const request = useRef(null);
   const [panel, setPanel] = useState(null);
   useEffect(() => () => request.current?.abort(), []);
 
-  const label = <>{title} <span className={styles.version}>버전 {version}</span></>;
+  const label = <>{title} <span className={styles.version}>버전 {version}{showEntry && ` · 항목 ${entry + 1}`}</span></>;
   if (typeof path !== 'string' || typeof revision !== 'string' || !Number.isInteger(entry)) return label;
 
   async function toggle() {
@@ -70,7 +70,10 @@ export default function PolicySources({ sources }) {
       <ul>
         {documents.map((source) => (
           <li key={JSON.stringify([source.path, source.revision, source.entry, source.version])}>
-            <PolicySource source={source} />
+            <PolicySource source={source} showEntry={Number.isInteger(source.entry) && documents.some(other =>
+              other.path === source.path && other.title === source.title &&
+              other.version === source.version && Number.isInteger(other.entry) && other.entry !== source.entry
+            )} />
           </li>
         ))}
       </ul>

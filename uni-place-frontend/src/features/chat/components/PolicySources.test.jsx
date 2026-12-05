@@ -17,6 +17,17 @@ it('omits the source section when there are no documents', () => {
   expect(container).toBeEmptyDOMElement();
 });
 
+it('labels entries with the same title and opens the requested entry from the cited revision', async () => {
+  const source = { path: 'tenant/시설.json', title: '시설 이용', version: '1', revision: 'b'.repeat(64) };
+  api.post.mockResolvedValueOnce({ data: { data: { answer: '두 번째 항목 원문' } } });
+  render(<PolicySources sources={[{ ...source, entry: 0 }, { ...source, entry: 1 }]} />);
+  expect(screen.getByRole('button', { name: /시설 이용.*항목 1/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /시설 이용.*항목 2/ }));
+  expect(await screen.findByText('두 번째 항목 원문')).toBeInTheDocument();
+  expect(api.post).toHaveBeenLastCalledWith('/ai/policies/source',
+    { path: source.path, revision: source.revision, entry: 1 }, { signal: expect.any(AbortSignal) });
+});
+
 it('opens the cited revision as text and checks again when reopened', async () => {
   const source = { path: 'tenant/안내.json', title: '입주 안내', version: '1', revision: 'a'.repeat(64), entry: 1 };
   api.post.mockResolvedValueOnce({ data: { data: { answer: '문서 원문 <b>표시</b>' } } })
