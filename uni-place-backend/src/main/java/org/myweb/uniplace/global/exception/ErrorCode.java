@@ -120,6 +120,7 @@ public enum ErrorCode {
     TOUR_RESERVATION_ROOM_UNAVAILABLE(HttpStatus.BAD_REQUEST, "TOUR_RSV_400_3", "예약 불가능한 방 상태입니다."),
     TOUR_RESERVATION_TIME_CONFLICT(HttpStatus.CONFLICT, "TOUR_RSV_409_1", "이미 예약된 시간대와 겹칩니다."),
     TOUR_RESERVATION_DUPLICATE(HttpStatus.CONFLICT, "TOUR_RSV_409_2", "동일한 연락처로 중복 예약이 존재합니다."),
+    TOUR_RESERVATION_STARTED(HttpStatus.CONFLICT, "TOUR_RSV_409_STARTED", "이미 시작된 방문 시간입니다. 다른 시간을 선택해 주세요."),
     TOUR_RESERVATION_ALREADY_CANCELLED(HttpStatus.BAD_REQUEST, "TOUR_RSV_400_4", "이미 취소된 예약입니다."),
     TOUR_RESERVATION_CANNOT_CANCEL(HttpStatus.BAD_REQUEST, "TOUR_RSV_400_5", "취소할 수 없는 예약 상태입니다."),
     TOUR_RESERVATION_BUILDING_ROOM_MISMATCH(HttpStatus.BAD_REQUEST, "TOUR_RSV_400_6", "방이 해당 빌딩에 속하지 않습니다."),

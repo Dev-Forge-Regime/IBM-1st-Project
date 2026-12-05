@@ -1,8 +1,10 @@
 // 경로: org/myweb/uniplace/domain/property/repository/RoomRepository.java
 package org.myweb.uniplace.domain.property.repository;
 
+import jakarta.persistence.LockModeType;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Optional;
 
 import org.myweb.uniplace.domain.property.domain.entity.Room;
 import org.myweb.uniplace.domain.property.domain.enums.PetAllowedYn;
@@ -19,6 +21,10 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public interface RoomRepository extends JpaRepository<Room, Integer> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from Room r where r.roomId = :roomId")
+    Optional<Room> findByIdForTourBooking(@Param("roomId") Integer roomId);
 
     @Query("""
         select r
