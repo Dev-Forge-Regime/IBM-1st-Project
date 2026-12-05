@@ -66,6 +66,11 @@ export default function useTourReservations() {
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState('');
 
+  const clearLookup = () => {
+    setLookupPage(null);
+    setLookupError('');
+  };
+
   const lookup = useCallback(async (body, pageOpt) => {
     setLookupLoading(true);
     setLookupError('');
@@ -109,6 +114,7 @@ export default function useTourReservations() {
     create,
 
     lookup,
+    clearLookup,
     lookupPage,
     lookupLoading,
     lookupError,

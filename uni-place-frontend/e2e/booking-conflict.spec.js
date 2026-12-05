@@ -891,6 +891,63 @@ test('serializes concurrent tour booking and cancellation and releases the time 
   expect((await changeStatus(replacementId, 'confirmed')).status()).toBe(200);
 });
 
+test('shares the tour credential attempt limit between lookup and cancellation', async ({ request }) => {
+  const tourUrl = origin + '/api/tour-reservations';
+  const credentials = { tourTel: '010-7000-0001', tourPwd: '1234' };
+  const lookup = data => request.post(tourUrl + '/lookup', { data });
+  const valid = await lookup(credentials);
+  expect(valid.status()).toBe(200);
+  const [{ tourId }] = (await valid.json()).data.content;
+  const cancel = data => request.put(tourUrl + '/cancel/' + tourId, { data });
+
+  const rejected = await Promise.all(Array.from({ length: 9 }, (_, i) => {
+    const data = { tourTel: i % 2 ? credentials.tourTel : '０１０７００００００１', tourPwd: '9025' };
+    return i % 2 ? cancel(data) : lookup(data);
+  }));
+  expect(rejected.map(response => response.status())).toEqual(Array(9).fill(400));
+
+  const blocked = await Promise.all([lookup(credentials), cancel(credentials)]);
+  for (const response of blocked) {
+    expect(response.status()).toBe(429);
+    expect(response.headers()['retry-after']).toBe('900');
+    expect((await response.json()).errorCode).toBe('TOUR_RSV_429');
+  }
+  const anotherGuest = await lookup({ tourTel: '010-7000-0002', tourPwd: '2345' });
+  expect(anotherGuest.status()).toBe(200);
+});
+
+test('filters the verified visitor’s full tour history and refreshes the selected status after cancellation', async ({ page, request }) => {
+  const url = origin + '/api/tour-reservations/lookup';
+  const unauthenticated = await request.post(url, {
+    params: { status: 'requested' }, data: { tourTel: '010-9990-8011', tourPwd: '9033' },
+  });
+  expect(unauthenticated.status()).toBe(400);
+
+  await page.goto(origin + '/reservations/tour/list');
+  const phone = page.getByPlaceholder('연락처 (예: 010-0000-0000)');
+  await phone.fill('010-9990-8011');
+  await page.getByPlaceholder('비밀번호 4자리').fill('7152');
+  await page.getByRole('button', { name: /조회/ }).click();
+  await expect(page.getByText('총 13건', { exact: true })).toBeVisible();
+  await expect(page.getByText('예약 #96001', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '다음', exact: true })).toBeEnabled();
+
+  await page.getByRole('button', { name: '대기', exact: true }).click();
+  await expect(page.getByText('총 1건', { exact: true })).toBeVisible();
+  await expect(page.getByText('예약 #96001', { exact: true })).toBeVisible();
+  await expect(page.getByText('예약 #96002', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '다음', exact: true })).toBeDisabled();
+
+  page.on('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: '예약 취소', exact: true }).click();
+  await expect(page.getByText('조회된 예약이 없습니다.')).toBeVisible();
+  await expect(page.getByRole('button', { name: '대기', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '취소', exact: true }).click();
+  await expect(page.getByText('예약 #96001', { exact: true })).toBeVisible();
+  await phone.fill('010-9990-8012');
+  await expect(page.getByText('예약 #96001', { exact: true })).toHaveCount(0);
+});
+
 test('masks landlord identifiers in property responses and in the contract form', async ({ page, request }) => {
   const token = await login(page, 'booking-a');
   const contracts = await page.request.get(origin + '/api/contracts/me', {

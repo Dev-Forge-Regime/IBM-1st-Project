@@ -91,6 +91,21 @@ CROSS JOIN (
 ) owners
 WHERE s.space_id = 1;
 
+-- One guest's pending tour sorts behind 12 completed rows. The other guest reuses the test PIN.
+INSERT INTO room_reservation (tour_id, building_id, room_id, tour_start_at, tour_end_at, tour_nm, tour_tel, tour_st, tour_pwd)
+VALUES (96001, 1, 1, TIMESTAMP(CURDATE() + INTERVAL 41 DAY, '09:00:00'),
+        TIMESTAMP(CURDATE() + INTERVAL 41 DAY, '10:00:00'), '테스트 방문자', '010-9990-8011', 'requested', '7152'),
+       (96002, 1, 1, TIMESTAMP(CURDATE() + INTERVAL 42 DAY, '09:00:00'),
+        TIMESTAMP(CURDATE() + INTERVAL 42 DAY, '10:00:00'), '다른 테스트 방문자', '010-9990-8012', 'requested', '7152');
+
+INSERT INTO room_reservation (tour_id, building_id, room_id, tour_start_at, tour_end_at, tour_nm, tour_tel, tour_st, tour_pwd)
+WITH RECURSIVE completed_tours(offset_days) AS (
+    SELECT 1 UNION ALL SELECT offset_days + 1 FROM completed_tours WHERE offset_days < 12
+)
+SELECT 96002 + offset_days, 1, 1, TIMESTAMP(CURDATE() - INTERVAL offset_days DAY, '09:00:00'),
+       TIMESTAMP(CURDATE() - INTERVAL offset_days DAY, '10:00:00'), '테스트 방문자', '010-9990-8011', 'ended', '7152'
+FROM completed_tours;
+
 INSERT INTO space_reservations (building_id, space_id, user_id, sr_start_at, sr_end_at, sr_no_people, sr_st)
 WITH RECURSIVE fixture_days(days_ago) AS (
     SELECT 1 UNION ALL SELECT days_ago + 1 FROM fixture_days WHERE days_ago < 12

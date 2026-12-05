@@ -56,14 +56,14 @@ public interface TourReservationRepository extends JpaRepository<TourReservation
             @Param("dayEnd") LocalDateTime dayEnd
     );
 
-    Page<TourReservationEntity> findByTourTelAndTourPwdAndTourStNotIn(
-            String tourTel,
-            String tourPwd,
-            Collection<TourStatus> inactive,
-            Pageable pageable
-    );
+    @EntityGraph(attributePaths = {"building", "room"})
+    Page<TourReservationEntity> findByTourTelAndTourPwdAndTourSt(
+            String tourTel, String tourPwd, TourStatus status, Pageable pageable);
+
+    boolean existsByTourTelAndTourPwd(String tourTel, String tourPwd);
 
     // 전체 상태 조회 (취소/완료 포함)
+    @EntityGraph(attributePaths = {"building", "room"})
     Page<TourReservationEntity> findByTourTelAndTourPwd(
             String tourTel,
             String tourPwd,

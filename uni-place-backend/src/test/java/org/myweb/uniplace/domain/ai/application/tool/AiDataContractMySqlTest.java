@@ -233,10 +233,36 @@ class AiDataContractMySqlTest {
             .doesNotContain("building_lessor_rrn", "building_lessor_tel", "building_lessor_addr", "building_lessor_nm");
         assertThat(columns(Audience.PUBLIC, "SELECT * FROM room_reservation"))
             .doesNotContain("tour_nm", "tour_tel", "tour_pwd");
+        assertThat(columns(Audience.ADMIN, "SELECT * FROM room_reservation"))
+            .contains("tour_start_at", "tour_end_at", "tour_st").doesNotContain("tour_nm", "tour_tel", "tour_pwd");
         assertThat(columns(Audience.ADMIN, "SELECT * FROM users")).contains("user_email").doesNotContain("user_pwd");
         assertThat(columns(Audience.ADMIN, "SELECT * FROM contract")).doesNotContain("lessor_rrn");
         assertThatThrownBy(() -> AiDataContract.readFor("space_reservation_requests", Audience.ADMIN, user))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AiDataContract.readFor("tour_credential_attempts", Audience.ADMIN, user))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void administratorTourNotificationsExcludeOnlyTheirContactMessages() throws SQLException {
+        try (Connection connection = connection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("""
+                INSERT INTO notification (receiver_id, code, message, target, target_id)
+                SELECT user_id, 'TOUR_REQ', 'synthetic visitor contact', 'tour', 930801 FROM users LIMIT 1
+                """);
+            statement.executeUpdate("""
+                INSERT INTO notification (receiver_id, code, message, target, target_id)
+                SELECT user_id, 'TOUR_REQ', 'synthetic notice', 'notice', 930802 FROM users LIMIT 1
+                """);
+            var rewritten = AiSqlRewriter.rewrite("SELECT message FROM notification WHERE target_id IN (930801, 930802)"
+                + " ORDER BY target_id", Audience.ADMIN, user);
+            try (ResultSet rows = statement.executeQuery(rewritten)) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString("message")).isNull();
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString("message")).isEqualTo("synthetic notice");
+            }
+        }
     }
 
     @Test
