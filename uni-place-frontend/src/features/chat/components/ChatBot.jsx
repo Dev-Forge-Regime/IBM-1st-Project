@@ -47,13 +47,13 @@ function buildTourCreateUrl(params) {
   return qs ? '/reservations/tour/create?' + qs : '/reservations/tour/create';
 }
 
-function extractLatestTourPrefill(allMessages) {
+function extractLatestTourPrefill(allMessages, buttonMessage) {
   function toTwoDigits(value) {
     return String(value).padStart(2, '0');
   }
 
   if (!Array.isArray(allMessages)) return {};
-  for (var i = allMessages.length - 1; i >= 0; i--) {
+  for (var i = allMessages.lastIndexOf(buttonMessage); i >= 0; i--) {
     var msg = allMessages[i];
     if (!msg || msg.role !== 'assistant') continue;
     var metadata = msg.metadata || {};
@@ -102,7 +102,7 @@ function extractLatestTourPrefill(allMessages) {
   return {};
 }
 
-function ActionButtons({ buttons, onAction, allMessages }) {
+function ActionButtons({ buttons, onAction, allMessages, buttonMessage }) {
   var navigate = useNavigate();
   const [downloadError, setDownloadError] = React.useState('');
   if (!buttons || buttons.length === 0) return null;
@@ -128,7 +128,7 @@ function ActionButtons({ buttons, onAction, allMessages }) {
               );
 
               if (pathOnly === '/reservations/tour/create') {
-                var suggested = extractLatestTourPrefill(allMessages);
+                var suggested = extractLatestTourPrefill(allMessages, buttonMessage);
                 navigate(
                   buildTourCreateUrl({
                     buildingId:
@@ -274,6 +274,7 @@ function MessageBubble({ msg, onSpeak, onAction, allMessages }) {
                   buttons={msg.buttons}
                   onAction={onAction}
                   allMessages={allMessages}
+                  buttonMessage={msg}
                 />
               )}
             </div>

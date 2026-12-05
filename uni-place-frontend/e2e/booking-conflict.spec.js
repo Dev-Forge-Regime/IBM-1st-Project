@@ -773,8 +773,25 @@ test('opens the exact tour link outside the building and room lists', async ({ p
   expect(roomPage.content.some(room => room.roomId === 9201)).toBe(false);
 
   const date = seoulDayAfter(7);
+  const nextDate = seoulDayAfter(8);
   const link = origin + '/reservations/tour/create?buildingId=8000&roomId=';
   const timing = '&startAt=' + date + 'T09:00&endAt=' + date + 'T10:00';
+  await page.addInitScript(({ firstDay, secondDay }) => {
+    const messages = [
+      { roomId: 9201, date: firstDay, start: '09:00', end: '10:00', label: '첫 번째 투어 예약' },
+      { roomId: 9001, date: secondDay, start: '10:00', end: '11:00', label: '두 번째 투어 예약' },
+    ].map((tour, index) => ({
+      role: 'assistant',
+      ts: Date.now() - 2000 + index * 1000,
+      content: tour.label + ' 안내',
+      buttons: [{ url: '/reservations/tour/create', label: tour.label }],
+      metadata: {
+        recommend_type: 'tour_reserve', building_id: 8000, room_id: tour.roomId, date: tour.date,
+        start_at: `${tour.date}T${tour.start}`, end_at: `${tour.date}T${tour.end}`,
+      },
+    }));
+    localStorage.setItem('uniplace_chat_history', JSON.stringify({ guest: { role: 'guest', messages } }));
+  }, { firstDay: date, secondDay: nextDate });
   await page.goto(link + '9201' + timing);
   const select = page.getByRole('combobox', { name: '방 선택' });
   await expect(select).toHaveValue('9201');
@@ -786,6 +803,17 @@ test('opens the exact tour link outside the building and room lists', async ({ p
   await expect(select).toHaveValue('');
   await select.selectOption('9001');
   await expect(page.getByRole('button', { name: '09:00~10:00', exact: true })).toHaveAttribute('aria-pressed', 'false');
+
+  await page.getByRole('button', { name: 'AI 챗봇 열기' }).click();
+  await page.getByRole('button', { name: '첫 번째 투어 예약' }).click();
+  await expect(select).toHaveValue('9201');
+  await expect(page.getByLabel('날짜')).toHaveValue(date);
+  await expect(page.getByRole('button', { name: '09:00~10:00', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await page.getByRole('button', { name: '두 번째 투어 예약' }).click();
+  await expect(select).toHaveValue('9001');
+  await expect(page.getByLabel('날짜')).toHaveValue(nextDate);
+  await expect(page.getByRole('button', { name: '10:00~11:00', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('serializes concurrent tour booking and cancellation and releases the time for another guest', async ({ request }) => {
