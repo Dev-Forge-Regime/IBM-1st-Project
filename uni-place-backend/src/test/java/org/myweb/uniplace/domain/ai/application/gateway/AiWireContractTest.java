@@ -3,6 +3,7 @@ package org.myweb.uniplace.domain.ai.application.gateway;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.text.Normalizer;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -138,6 +139,33 @@ class AiWireContractTest {
         assertThat(searchPolicy("wire-admin", "admin", "운영정책검증").getAnswer()).doesNotContain("제한된 운영 기준");
         when(tenant.canLogin()).thenReturn(false);
         assertThat(searchPolicy("wire-tenant", "tenant", "입주정책검증").getAnswer()).doesNotContain("입주자 전용 기준");
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN", matches = ".+")
+    void opensEachPolicyEntryFromTheSameSourceRevision() {
+        var tenant = mock(User.class);
+        when(tenant.canLogin()).thenReturn(true);
+        when(tenant.getUserRole()).thenReturn(UserRole.tenant);
+        when(users.findById("wire-tenant")).thenReturn(Optional.of(tenant));
+
+        var query = Normalizer.normalize("항목연동검증", Normalizer.Form.NFD);
+        var reply = searchPolicy("wire-tenant", "tenant", query);
+        var sources = json.valueToTree(reply.getMetadata()).path("policy_sources");
+        assertThat(sources.size()).isEqualTo(2);
+        assertThat(sources.get(0).path("path").asText()).isEqualTo("tenant/시설.jsonl");
+        assertThat(sources.get(1).path("path").asText()).isEqualTo("tenant/시설.jsonl");
+        assertThat(sources.get(0).path("entry").intValue()).isZero();
+        assertThat(sources.get(1).path("entry").intValue()).isEqualTo(1);
+        String revision = sources.get(0).path("revision").asText();
+        assertThat(sources.get(1).path("revision").asText()).isEqualTo(revision);
+        assertThat(openPolicy("wire-tenant", "tenant", sources.get(0), revision).getAnswer())
+            .contains("회의실 운영 기준");
+        assertThat(openPolicy("wire-tenant", "tenant", sources.get(1), revision).getAnswer())
+            .contains("세탁실 운영 기준");
+        assertThatThrownBy(() -> openPolicy("wire-guest", "guest", sources.get(1), revision))
+            .isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.AI_POLICY_SOURCE_NOT_FOUND));
     }
 
     private AiGatewayResponse searchPolicy(String userId, String role, String prompt) {
