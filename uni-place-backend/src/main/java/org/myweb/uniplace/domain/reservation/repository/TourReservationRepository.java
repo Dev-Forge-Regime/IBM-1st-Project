@@ -20,6 +20,12 @@ import org.springframework.stereotype.Repository;
 @Repository
 public interface TourReservationRepository extends JpaRepository<TourReservationEntity, Integer> {
 
+    @EntityGraph(attributePaths = {"building", "room"})
+    Optional<TourReservationEntity> findByTourId(Integer tourId);
+
+    @EntityGraph(attributePaths = {"building", "room"})
+    Page<TourReservationEntity> findByTourSt(TourStatus status, Pageable pageable);
+
     @Modifying
     @Query(value = """
             INSERT INTO tour_reservation_requests (idempotency_key) VALUES (:key)

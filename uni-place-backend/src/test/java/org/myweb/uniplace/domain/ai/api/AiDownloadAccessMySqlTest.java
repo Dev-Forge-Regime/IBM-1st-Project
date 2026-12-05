@@ -29,6 +29,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest(properties = {
@@ -190,6 +191,29 @@ class AiDownloadAccessMySqlTest {
         jdbc.update("UPDATE users SET user_role = 'tenant' WHERE user_id = ?", ADMIN);
         entityManager.clear();
         mvc.perform(get(link).header("Authorization", adminToken)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void onlyTheCurrentAdministratorCanReadAndChangeAnExactTour() throws Exception {
+        String base = "/admin/tour-reservations";
+        String detail = base + "/1";
+        String adminToken = bearer(ADMIN, "admin");
+        mvc.perform(get(detail)).andExpect(status().isUnauthorized());
+        mvc.perform(get(detail).header("Authorization", bearer(OWNER, "tenant")))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(detail).header("Authorization", adminToken)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.tourId").value(1))
+                .andExpect(jsonPath("$.data.tourPwd").doesNotExist());
+        mvc.perform(get(base + "/2147483647").header("Authorization", adminToken))
+                .andExpect(status().isNotFound());
+
+        jdbc.update("UPDATE users SET user_role = 'tenant' WHERE user_id = ?", ADMIN);
+        entityManager.clear();
+        mvc.perform(get(base).header("Authorization", adminToken)).andExpect(status().isForbidden());
+        mvc.perform(get(detail).header("Authorization", adminToken)).andExpect(status().isForbidden());
+        mvc.perform(put(base + "/status/1").param("status", "cancelled").header("Authorization", adminToken))
+                .andExpect(status().isForbidden());
     }
 
     @Test

@@ -147,7 +147,7 @@ public class TourReservationServiceImpl implements TourReservationService {
                 null,
                 TargetType.tour,
                 saved.getTourId(),
-                "/admin/tour-reservations"
+                "/admin/reservations/tours?tourId=" + saved.getTourId()
         );
         
         slackNotificationService.sendTourReservationAlert(
@@ -233,7 +233,7 @@ public class TourReservationServiceImpl implements TourReservationService {
                 null,
                 TargetType.tour,
                 resv.getTourId(),
-                "/admin/tour-reservations"
+                "/admin/reservations/tours?tourId=" + resv.getTourId()
         );
 
         return TourReservationResponse.fromEntity(resv);

@@ -1067,6 +1067,39 @@ test('filters the verified visitor’s full tour history and refreshes the selec
   await expect(page.getByText('예약 #96001', { exact: true })).toHaveCount(0);
 });
 
+test('opens older tours from admin links and filters the complete list by status', async ({ page }) => {
+  await login(page, 'booking-admin');
+  const listUrl = `${origin}/admin/reservations/tours`;
+  await page.goto(listUrl);
+  const table = page.getByRole('table');
+  await expect(table.getByRole('row').nth(1)).toBeVisible();
+  await expect(table.getByRole('cell', { name: '#1', exact: true })).toHaveCount(0);
+
+  const detailResponse = page.waitForResponse(response => response.url().endsWith('/api/admin/tour-reservations/1'));
+  await page.goto(`${listUrl}?tourId=1`);
+  expect((await detailResponse).status()).toBe(200);
+  const dialog = page.getByRole('dialog', { name: '투어예약 상태 변경' });
+  await expect(dialog.getByText('#1', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(listUrl);
+
+  const filter = page.getByRole('combobox', { name: '예약 상태' });
+  await filter.selectOption('requested');
+  const oldTour = table.getByRole('row').filter({ has: page.getByRole('cell', { name: '#1', exact: true }) });
+  await expect(oldTour).toBeVisible();
+  await oldTour.getByRole('button', { name: '변경', exact: true }).click();
+  await dialog.getByRole('button', { name: '취소됨' }).click();
+  await dialog.getByRole('button', { name: '저장' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(oldTour).toHaveCount(0);
+  await filter.selectOption('cancelled');
+  await expect(oldTour).toBeVisible();
+
+  await page.goto(`${listUrl}?tourId=2147483647`);
+  await expect(page.getByRole('alert')).toContainText('방문 예약을 찾을 수 없습니다.');
+});
+
 test('masks landlord identifiers in property responses and in the contract form', async ({ page, request }) => {
   const token = await login(page, 'booking-a');
   const contracts = await page.request.get(origin + '/api/contracts/me', {
