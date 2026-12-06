@@ -18,6 +18,7 @@ import org.myweb.uniplace.domain.reservation.api.dto.request.LookupTourReservati
 import org.myweb.uniplace.domain.reservation.api.dto.request.RecoverTourReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.response.TourReservableResponse;
 import org.myweb.uniplace.domain.reservation.api.dto.response.TourReservationResponse;
+import org.myweb.uniplace.domain.reservation.domain.TourContact;
 import org.myweb.uniplace.domain.reservation.domain.entity.TourReservationEntity;
 import org.myweb.uniplace.domain.reservation.domain.enums.TourFixedSlot;
 import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
@@ -156,7 +157,7 @@ public class TourReservationServiceImpl implements TourReservationService {
                 || !Objects.equals(tour.getTourStartAt(), request.getTourStartAt())
                 || !Objects.equals(tour.getTourEndAt(), request.getTourEndAt())
                 || !Objects.equals(tour.getTourNm(), request.getTourNm())
-                || !Objects.equals(tour.getTourTel(), request.getTourTel())
+                || !Objects.equals(TourContact.normalize(tour.getTourTel()), TourContact.normalize(request.getTourTel()))
                 || !Objects.equals(tour.getTourPwd(), request.getTourPwd())) {
             throw new BusinessException(ErrorCode.TOUR_RESERVATION_REQUEST_KEY_CONFLICT);
         }
@@ -167,13 +168,14 @@ public class TourReservationServiceImpl implements TourReservationService {
     @Transactional(readOnly = true)
     public Page<TourReservationResponse> lookup(LookupTourReservationRequest request, TourStatus status,
                                                 Pageable pageable) {
-        String phone = request.getTourTel();
+        String phone = TourContact.normalize(request.getTourTel());
         String password = request.getTourPwd();
         var page = status == null
-                ? tourReservationRepository.findByTourTelAndTourPwd(phone, password, pageable)
-                : tourReservationRepository.findByTourTelAndTourPwdAndTourSt(phone, password, status, pageable);
+                ? tourReservationRepository.findByTourContactNormalizedAndTourPwd(phone, password, pageable)
+                : tourReservationRepository.findByTourContactNormalizedAndTourPwdAndTourSt(phone, password, status, pageable);
 
-        if (page.isEmpty() && (status == null || !tourReservationRepository.existsByTourTelAndTourPwd(phone, password))) {
+        if (page.isEmpty()
+                && (status == null || !tourReservationRepository.existsByTourContactNormalizedAndTourPwd(phone, password))) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
@@ -184,7 +186,7 @@ public class TourReservationServiceImpl implements TourReservationService {
     @Transactional(readOnly = true)
     public TourReservationResponse recover(RecoverTourReservationRequest request) {
         return tourReservationRepository.findTourByRequestAndCredentials(
-                request.getIdempotencyKey(), request.getTourTel(), request.getTourPwd())
+                request.getIdempotencyKey(), TourContact.normalize(request.getTourTel()), request.getTourPwd())
                 .map(TourReservationResponse::fromEntity)
                 .orElseThrow(() -> new BusinessException(ErrorCode.TOUR_RESERVATION_NOT_FOUND));
     }
@@ -192,9 +194,9 @@ public class TourReservationServiceImpl implements TourReservationService {
     @Override
     public TourReservationResponse cancel(Integer tourId, CancelTourReservationRequest request) {
 
-        TourReservationEntity resv = tourReservationRepository.findByTourIdAndTourTelAndTourPwd(
+        TourReservationEntity resv = tourReservationRepository.findByTourIdAndTourContactNormalizedAndTourPwd(
                 tourId,
-                request.getTourTel(),
+                TourContact.normalize(request.getTourTel()),
                 request.getTourPwd()
         );
 

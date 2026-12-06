@@ -60,6 +60,9 @@ public class TourReservationEntity {
     @Column(name = "tour_tel", nullable = false, length = 20)
     private String tourTel;
 
+    @Column(name = "tour_contact_normalized", insertable = false, updatable = false, length = 20)
+    private String tourContactNormalized;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "tour_st", nullable = false, length = 20)
     private TourStatus tourSt;

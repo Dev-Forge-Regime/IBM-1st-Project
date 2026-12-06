@@ -47,7 +47,7 @@ public interface TourReservationRepository extends JpaRepository<TourReservation
     @Query(value = """
             SELECT t.* FROM tour_reservation_requests req
             JOIN room_reservation t ON t.tour_id = req.tour_id
-            WHERE req.idempotency_key = :key AND t.tour_tel = :phone AND t.tour_pwd = :password
+            WHERE req.idempotency_key = :key AND t.tour_contact_normalized = :phone AND t.tour_pwd = :password
             """, nativeQuery = true)
     Optional<TourReservationEntity> findTourByRequestAndCredentials(@Param("key") String key,
             @Param("phone") String phone, @Param("password") String password);
@@ -89,21 +89,22 @@ public interface TourReservationRepository extends JpaRepository<TourReservation
     );
 
     @EntityGraph(attributePaths = {"building", "room"})
-    Page<TourReservationEntity> findByTourTelAndTourPwdAndTourSt(
-            String tourTel, String tourPwd, TourStatus status, Pageable pageable);
+    Page<TourReservationEntity> findByTourContactNormalizedAndTourPwdAndTourSt(
+            String normalizedPhone, String tourPwd, TourStatus status, Pageable pageable);
 
-    boolean existsByTourTelAndTourPwd(String tourTel, String tourPwd);
+    boolean existsByTourContactNormalizedAndTourPwd(String normalizedPhone, String tourPwd);
 
     // 전체 상태 조회 (취소/완료 포함)
     @EntityGraph(attributePaths = {"building", "room"})
-    Page<TourReservationEntity> findByTourTelAndTourPwd(
-            String tourTel,
+    Page<TourReservationEntity> findByTourContactNormalizedAndTourPwd(
+            String normalizedPhone,
             String tourPwd,
             Pageable pageable
     );
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    TourReservationEntity findByTourIdAndTourTelAndTourPwd(Integer tourId, String tourTel, String tourPwd);
+    TourReservationEntity findByTourIdAndTourContactNormalizedAndTourPwd(
+            Integer tourId, String normalizedPhone, String tourPwd);
     
     @Modifying
     @Query(value = """
