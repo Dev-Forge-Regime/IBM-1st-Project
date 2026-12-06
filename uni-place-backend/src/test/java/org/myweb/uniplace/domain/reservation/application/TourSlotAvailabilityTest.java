@@ -25,6 +25,7 @@ import org.myweb.uniplace.global.slack.SlackNotificationService;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -66,5 +67,35 @@ class TourSlotAvailabilityTest {
         assertThatThrownBy(() -> service.create(request)).isInstanceOfSatisfying(BusinessException.class,
                 error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.TOUR_RESERVATION_STARTED));
         verifyNoInteractions(rooms, tours);
+    }
+
+    @Test void rejectsCreationIfTheStartTimeArrivesWhileCheckingConflicts() {
+        var adjustableClock = mock(Clock.class);
+        when(adjustableClock.getZone()).thenReturn(clock.getZone());
+        when(adjustableClock.instant()).thenReturn(clock.instant().minusSeconds(1));
+        var building = mock(Building.class);
+        var room = mock(Room.class);
+        when(building.getBuildingId()).thenReturn(1);
+        when(buildings.findById(1)).thenReturn(Optional.of(building));
+        when(rooms.findByIdForTourBooking(2)).thenReturn(Optional.of(room));
+        when(room.getRoomId()).thenReturn(2);
+        when(room.getBuilding()).thenReturn(building);
+        when(room.getRoomSt()).thenReturn(RoomStatus.available);
+        var conflicts = mock(TourReservationConflictPolicy.class);
+        var startAt = date.atTime(9, 0);
+        var endAt = startAt.plusHours(1);
+        doAnswer(invocation -> {
+            when(adjustableClock.instant()).thenReturn(clock.instant());
+            return null;
+        }).when(conflicts).validateDuplicateTelTime("01099908210", startAt, endAt);
+        var booking = new TourReservationServiceImpl(
+                tours, buildings, rooms, new ReservationValidator(), conflicts, adjustableClock,
+                mock(NotificationService.class), mock(SlackNotificationService.class));
+        var request = CreateTourReservationRequest.builder().buildingId(1).roomId(2)
+                .tourStartAt(startAt).tourEndAt(endAt).tourTel("01099908210").build();
+
+        assertThatThrownBy(() -> booking.create(request)).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.TOUR_RESERVATION_STARTED));
+        verifyNoInteractions(tours);
     }
 }
