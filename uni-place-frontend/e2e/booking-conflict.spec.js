@@ -732,6 +732,44 @@ test.describe('narrow mobile booking', () => {
     await next.click();
     await expect(confirm(page)).toBeEnabled();
   });
+
+  test('closes confirmation when a selected visit starts and books the next time', async ({ page }) => {
+    const visitDate = seoulDayAfter(35);
+    const boundary = Date.parse(visitDate + 'T09:00:00+09:00');
+    await page.clock.install({ time: new Date(boundary - 10_000) });
+    await page.clock.pauseAt(new Date(boundary - 1_000));
+    let timetableRequests = 0;
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === '/api/tour-reservations/slots') timetableRequests++;
+    });
+    await page.goto(origin + '/reservations/tour/create?buildingId=8000&roomId=9001&date=' + visitDate);
+    const first = page.getByRole('button', { name: '09:00~10:00', exact: true });
+    const next = page.getByRole('button', { name: '10:00~11:00', exact: true });
+    const apply = page.getByRole('button', { name: /예약 신청/ });
+    const accept = page.getByRole('button', { name: '예', exact: true });
+    await first.click();
+    await page.getByPlaceholder('방문자 이름').fill('방문 시간 경계');
+    await page.getByPlaceholder('010-0000-0000').fill('01099908203');
+    await page.getByPlaceholder('조회·취소 시 사용').fill('5203');
+    await apply.click();
+    await expect(accept).toBeVisible();
+
+    await page.clock.runFor(1000);
+    await expect(accept).toHaveCount(0);
+    await expect(first).toHaveCount(0);
+    await expect(apply).toBeDisabled();
+    await expect(page.getByRole('alert')).toContainText('선택한 방문 시간이 시작되었습니다.');
+    expect(timetableRequests).toBe(1);
+
+    await next.click();
+    await apply.click();
+    const [booked] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/tour-reservations') && response.request().method() === 'POST'),
+      accept.click(),
+    ]);
+    expect(booked.status()).toBe(200);
+    expect((await booked.json()).data).toMatchObject({ roomId: 9001, tourStartAt: visitDate + 'T10:00:00' });
+  });
 });
 
 test('filters the full reservation history by status before paginating', async ({ page, request }) => {
