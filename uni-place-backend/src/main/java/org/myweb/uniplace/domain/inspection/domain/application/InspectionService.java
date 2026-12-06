@@ -21,6 +21,8 @@ public interface InspectionService {
     /** 점검 상세 조회 */
     InspectionDetailResponse getInspection(Integer inspectionId);
 
+    InspectionDetailResponse retryAnalysis(Integer inspectionId);
+
     /** 특정 공간의 점검 목록 조회 (페이징) */
     Page<InspectionSummaryResponse> getInspectionsBySpace(
             String spaceType, Integer spaceId, Pageable pageable

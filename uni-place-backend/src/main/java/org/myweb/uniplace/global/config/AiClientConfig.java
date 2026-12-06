@@ -61,4 +61,15 @@ public class AiClientConfig {
         requestFactory.setReadTimeout(properties.getRecommendationReadTimeoutMillis());
         return aiRestClient.mutate().requestFactory(requestFactory).build();
     }
+
+    @Bean
+    @Qualifier("aiInspectionRestClient")
+    public RestClient aiInspectionRestClient(
+        @Qualifier("aiRestClient") RestClient aiRestClient
+    ) {
+        var requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(2000);
+        requestFactory.setReadTimeout(25000);
+        return aiRestClient.mutate().requestFactory(requestFactory).build();
+    }
 }
