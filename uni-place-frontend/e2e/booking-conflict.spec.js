@@ -770,6 +770,42 @@ test.describe('narrow mobile booking', () => {
     expect(booked.status()).toBe(200);
     expect((await booked.json()).data).toMatchObject({ roomId: 9001, tourStartAt: visitDate + 'T10:00:00' });
   });
+
+  test('browses to a later page of visit rooms and books a room there', async ({ page }) => {
+    const visitDate = seoulDayAfter(36);
+    await page.goto(origin + '/reservations/tour/create?buildingId=8000&date=' + visitDate);
+    const rooms = page.getByRole('combobox', { name: '방 선택' });
+    await expect(rooms).toHaveValue('9001');
+    await expect(rooms.locator('option[value="9201"]')).toHaveCount(0);
+    const morning = page.getByRole('button', { name: '09:00~10:00', exact: true });
+    await morning.click();
+    await page.getByPlaceholder('방문자 이름').fill('방 목록 방문자');
+    await page.getByPlaceholder('010-0000-0000').fill('01099908204');
+    await page.getByPlaceholder('조회·취소 시 사용').fill('5204');
+    const apply = page.getByRole('button', { name: /예약 신청/ });
+    await expect(apply).toBeEnabled();
+
+    const pages = page.getByRole('navigation', { name: '방 목록 페이지' });
+    const next = pages.getByRole('button', { name: '다음 방 목록' });
+    await expect(pages.getByRole('button', { name: '이전 방 목록' })).toBeDisabled();
+    await next.focus();
+    await page.keyboard.press('Enter');
+    await expect(rooms).toHaveValue('9201');
+    await expect(rooms.locator('option[value="9001"]')).toHaveCount(0);
+    await expect(next).toBeDisabled();
+    await expect(page.getByLabel('날짜')).toHaveValue(visitDate);
+    await expect(morning).toHaveAttribute('aria-pressed', 'false');
+    await expect(apply).toBeDisabled();
+
+    await morning.click();
+    await apply.click();
+    const [booked] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/tour-reservations') && response.request().method() === 'POST'),
+      page.getByRole('button', { name: '예', exact: true }).click(),
+    ]);
+    expect(booked.status()).toBe(200);
+    expect((await booked.json()).data).toMatchObject({ roomId: 9201, tourStartAt: visitDate + 'T09:00:00' });
+  });
 });
 
 test('filters the full reservation history by status before paginating', async ({ page, request }) => {

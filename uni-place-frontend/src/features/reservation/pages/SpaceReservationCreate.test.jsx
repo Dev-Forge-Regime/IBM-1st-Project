@@ -169,6 +169,7 @@ it('uses active contract buildings and clears a selection when its building is d
   expect(screen.queryByRole('button', { name: '삭제 건물' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '종료 계약' })).not.toBeInTheDocument();
   fireEvent.click(buildingButton);
+  await waitFor(() => expect(screen.getByRole('combobox', { name: '공용공간 선택' })).toBeEnabled());
   fireEvent.click(await screen.findByRole('button', { name: '10~12' }));
   expect(screen.getByRole('button', { name: /예약 확정/ })).toBeEnabled();
   fireEvent.click(screen.getByRole('button', { name: '새로고침' }));

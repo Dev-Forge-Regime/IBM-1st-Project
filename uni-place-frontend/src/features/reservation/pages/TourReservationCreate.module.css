@@ -161,6 +161,14 @@
   grid-template-columns: 1fr 1fr;
   gap: 16px;
 }
+.roomPages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
 .formGroup {
   display: flex;
   flex-direction: column;
