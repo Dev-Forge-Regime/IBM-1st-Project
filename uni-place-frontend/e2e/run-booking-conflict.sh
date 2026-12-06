@@ -104,6 +104,13 @@ tour_state=$(db -e "SELECT COUNT(*), COUNT(DISTINCT room_id,tour_start_at,tour_e
     SUM(tour_st = 'cancelled'), SUM(tour_st = 'confirmed')
     FROM room_reservation WHERE tour_tel IN ('010-9990-0001','010-9990-0002')")
 [[ $tour_state == $'2\t1\t1\t1' ]] || { echo "Unexpected tour booking counts: $tour_state"; exit 1; }
+if [[ -n ${TOUR_PIN_WRITE_KEY:-} ]]; then
+    protected_tours=$(db -e "SELECT COUNT(*) FROM room_reservation
+        WHERE tour_tel IN ('010-9990-0001','010-9990-0002')
+          AND tour_pwd IS NULL AND tour_pin_token IS NOT NULL")
+    [[ $protected_tours == 2 ]] || { echo "The new tour bookings did not use protected PINs"; exit 1; }
+    echo "MySQL verified that both new tour bookings stored a verification token and no plaintext PIN."
+fi
 tour_notices=$(db -e "SELECT COUNT(*), COUNT(DISTINCT n.receiver_id)
     FROM notification n JOIN room_reservation t ON n.target_id = t.tour_id
     WHERE n.target = 'tour' AND n.code = 'TOUR_CAN' AND t.tour_tel IN ('010-9990-0001','010-9990-0002')")

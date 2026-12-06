@@ -37,7 +37,7 @@ class TourSlotAvailabilityTest {
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-05T00:00:00Z"), ZoneId.of("Asia/Seoul"));
     private final TourReservationServiceImpl service = new TourReservationServiceImpl(
             tours, buildings, rooms, new ReservationValidator(), mock(TourReservationConflictPolicy.class),
-            clock, mock(NotificationService.class), mock(SlackNotificationService.class));
+            clock, new TourPinProtection("", ""), mock(NotificationService.class), mock(SlackNotificationService.class));
     private final LocalDate date = LocalDate.of(2026, 12, 5);
 
     @Test void excludesStartedTimesAndTheSlotsOverlappingLegacyBookings() {
@@ -89,7 +89,7 @@ class TourSlotAvailabilityTest {
             return null;
         }).when(conflicts).validateDuplicateTelTime("01099908210", startAt, endAt);
         var booking = new TourReservationServiceImpl(
-                tours, buildings, rooms, new ReservationValidator(), conflicts, adjustableClock,
+                tours, buildings, rooms, new ReservationValidator(), conflicts, adjustableClock, new TourPinProtection("", ""),
                 mock(NotificationService.class), mock(SlackNotificationService.class));
         var request = CreateTourReservationRequest.builder().buildingId(1).roomId(2)
                 .tourStartAt(startAt).tourEndAt(endAt).tourTel("01099908210").build();

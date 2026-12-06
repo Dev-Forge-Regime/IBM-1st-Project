@@ -9,6 +9,7 @@ import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.reservation.application.TourCredentialAttempts;
+import org.myweb.uniplace.domain.reservation.application.TourPinProtection;
 import org.myweb.uniplace.domain.reservation.domain.TourContact;
 import org.myweb.uniplace.domain.reservation.domain.entity.TourReservationEntity;
 import org.myweb.uniplace.domain.reservation.repository.TourReservationRepository;
@@ -20,12 +21,14 @@ public class MyTourUseCase extends AbstractForwardUseCase {
 
     private final TourReservationRepository tourRepository;
     private final TourCredentialAttempts credentialAttempts;
+    private final TourPinProtection pinProtection;
 
     public MyTourUseCase(AiGateway aiGateway, TourReservationRepository tourRepository,
-                         TourCredentialAttempts credentialAttempts) {
+                         TourCredentialAttempts credentialAttempts, TourPinProtection pinProtection) {
         super(aiGateway);
         this.tourRepository = tourRepository;
         this.credentialAttempts = credentialAttempts;
+        this.pinProtection = pinProtection;
     }
 
     @Override
@@ -44,8 +47,9 @@ public class MyTourUseCase extends AbstractForwardUseCase {
         }
 
         credentialAttempts.check(tourTel);
+        String phone = TourContact.normalize(tourTel);
         List<TourReservationEntity> tours = tourRepository
-            .findByTourContactNormalizedAndTourPwd(TourContact.normalize(tourTel), tourPwd, PageRequest.of(0, 10))
+            .findByCredentials(phone, tourPwd, pinProtection.lookupTokens(phone, tourPwd), null, PageRequest.of(0, 10))
             .getContent();
 
         var items = tours.stream().map(t -> {

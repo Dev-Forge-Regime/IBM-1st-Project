@@ -126,6 +126,7 @@ public enum ErrorCode {
     TOUR_RESERVATION_CANNOT_CANCEL(HttpStatus.BAD_REQUEST, "TOUR_RSV_400_5", "취소할 수 없는 예약 상태입니다."),
     TOUR_RESERVATION_BUILDING_ROOM_MISMATCH(HttpStatus.BAD_REQUEST, "TOUR_RSV_400_6", "방이 해당 빌딩에 속하지 않습니다."),
     TOUR_CREDENTIAL_ATTEMPTS_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "TOUR_RSV_429", "예약 인증 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."),
+    TOUR_PIN_STORAGE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "TOUR_RSV_503", "방문 예약을 일시적으로 저장할 수 없습니다."),
 
     // ===== Space Reservation =====
     SPACE_RESERVATION_NOT_FOUND(HttpStatus.NOT_FOUND, "SPACE_RSV_404", "공용공간 예약을 찾을 수 없습니다."),
