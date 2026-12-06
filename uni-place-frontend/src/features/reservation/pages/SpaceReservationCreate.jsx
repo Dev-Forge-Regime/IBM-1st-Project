@@ -14,17 +14,12 @@ import styles from './SpaceReservationCreate.module.css';
 import { toKoreanMessage } from '../../../app/http/errorMapper';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import useSpaceReservationSubmission from '../hooks/useSpaceReservationSubmission';
+import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
 
 const SPACES_PER_PAGE = 50;
 
 function slotMinute(value) {
   return typeof value === 'string' ? value.replace(' ', 'T').slice(0, 16) : '';
-}
-
-function slotStartTime(slot) {
-  if (typeof slot?.startAt !== 'string' || !slot.startAt) return NaN;
-  const start = slot.startAt.replace(' ', 'T');
-  return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(start) ? start : start + '+09:00');
 }
 
 /**
@@ -103,7 +98,6 @@ function SpaceReservationForm({
     initSpaceId ? String(initSpaceId) : ''
   );
   const [chosenSlot, setSelectedSlot] = useState(null);
-  const [slotClock, setSlotClock] = useState(Date.now);
   const [recommendation, setRecommendation] = useState(null);
   const [recommendationMessage, setRecommendationMessage] = useState('');
   const [recommendationLoading, setRecommendationLoading] = useState(false);
@@ -210,25 +204,12 @@ function SpaceReservationForm({
     () => spaces.find((s) => String(s.spaceId) === String(spaceId)),
     [spaces, spaceId]
   );
-  const availableSlots = (currentSpace?.availableSlots ?? []).filter(slot => slotStartTime(slot) > slotClock);
+  const slots = currentSpace?.availableSlots ?? [];
+  const [slotClock, setSlotClock] = useReservationSlotClock(slots);
+  const availableSlots = slots.filter(slot => slotStartTime(slot) > slotClock);
   const selectedSlot = availableSlots.includes(chosenSlot) ? chosenSlot : null;
   const expiredSelection = chosenSlot && slotStartTime(chosenSlot) <= slotClock;
-  const nextSlotStart = availableSlots.reduce((first, slot) => Math.min(first, slotStartTime(slot)), Infinity);
   const recommendedSlot = availableSlots.includes(recommendation) ? recommendation : null;
-
-  useEffect(() => {
-    if (!Number.isFinite(nextSlotStart)) return;
-    const refreshClock = () => setSlotClock(Date.now());
-    const delay = Math.max(0, nextSlotStart - Date.now());
-    const timer = setTimeout(refreshClock, Math.min(delay, 2_147_483_647));
-    window.addEventListener('focus', refreshClock);
-    document.addEventListener('visibilitychange', refreshClock);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('focus', refreshClock);
-      document.removeEventListener('visibilitychange', refreshClock);
-    };
-  }, [nextSlotStart, slotClock]);
 
   const capacity = currentSpace?.spaceCapacity;
   const people = Number(srNoPeople);

@@ -14,6 +14,7 @@ import styles from './TourReservationCreate.module.css';
 import { toKoreanMessage } from '../../../app/http/errorMapper';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import { newRequestId } from '../../../shared/utils/requestId';
+import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
 import {
   validatePhone,
   validateTourName,
@@ -96,7 +97,11 @@ function TourReservationForm({
   const [slots, setSlots] = useState([]);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotsError, setSlotsError] = useState('');
-  const [selectedSlot, setSelectedSlot] = useState(null);
+  const [chosenSlot, setSelectedSlot] = useState(null);
+  const [slotClock, setSlotClock] = useReservationSlotClock(slots);
+  const availableSlots = useMemo(() => slots.filter(slot => slotStartTime(slot) > slotClock), [slots, slotClock]);
+  const selectedSlot = availableSlots.includes(chosenSlot) ? chosenSlot : null;
+  const expiredSelection = chosenSlot && slotStartTime(chosenSlot) <= slotClock;
   const [availabilityVersion, setAvailabilityVersion] = useState(0);
 
   const [form, setForm] = useState({ tourNm: '', tourTel: '', tourPwd: '' });
@@ -218,38 +223,45 @@ function TourReservationForm({
     reservationApi.reservableTourSlots({
       buildingId: Number(buildingId), roomId: Number(roomId), date,
     }, controller.signal).then(response => {
-      if (!controller.signal.aborted) setSlots(response?.availableSlots ?? []);
+      if (!controller.signal.aborted) {
+        setSlotClock(Date.now());
+        setSlots(response?.availableSlots ?? []);
+      }
     }).catch(error => {
       if (!controller.signal.aborted) setSlotsError(error?.message || '슬롯 조회 실패');
     }).finally(() => {
       if (!controller.signal.aborted) setSlotsLoading(false);
     });
     return () => controller.abort();
-  }, [buildingId, roomId, date, roomIsAvailable, availabilityVersion]);
+  }, [buildingId, roomId, date, roomIsAvailable, availabilityVersion, setSlotClock]);
 
   // 추천과 같은 방에서 조회한 시간표에 시작·종료 시각이 모두 일치할 때만 선택
   const isLinkedRoom = requestedRoom === positiveId(roomId) && requestedRoom !== null && buildingId === linkedBuildingId;
   useEffect(() => {
     if (!isLinkedRoom || !initSlotStartAt || aiSlotAppliedRef.current) return;
-    const match = slots.find(slot => slotMinute(slot.startAt) === slotMinute(initSlotStartAt)
+    const match = availableSlots.find(slot => slotMinute(slot.startAt) === slotMinute(initSlotStartAt)
       && (!initSlotEndAt || slotMinute(slot.endAt) === slotMinute(initSlotEndAt)));
     if (match) {
       setSelectedSlot(match);
       aiSlotAppliedRef.current = true;
     }
-  }, [slots, isLinkedRoom, initSlotStartAt, initSlotEndAt]);
+  }, [availableSlots, isLinkedRoom, initSlotStartAt, initSlotEndAt]);
+
+  useEffect(() => {
+    if (expiredSelection) setConfirmOpen(false);
+  }, [expiredSelection]);
 
   const canSubmit = useMemo(() => {
     if (!selectedBuilding?.buildingId) return false;
     if (!roomIsAvailable) return false;
-    if (slotsLoading || !selectedSlot || !slots.includes(selectedSlot)) return false;
+    if (slotsLoading || !selectedSlot) return false;
     if (!form.tourNm || !form.tourTel || !form.tourPwd) return false;
     if (form.tourNm.trim().length < 2) return false;
     if (!/^01[016789]\d{7,8}$/.test(form.tourTel.replace(/-/g, '')))
       return false;
     if (!/^[0-9]{4}$/.test(form.tourPwd)) return false;
     return true;
-  }, [selectedBuilding, roomIsAvailable, slotsLoading, slots, selectedSlot, form]);
+  }, [selectedBuilding, roomIsAvailable, slotsLoading, selectedSlot, form]);
 
   const getFormError = () => {
     if (!form.tourNm || form.tourNm.trim().length < 2)
@@ -268,6 +280,11 @@ function TourReservationForm({
 
   const doCreateTourReservation = async () => {
     if (submitRef.current || !canSubmit) return;
+    const now = Date.now();
+    if (slotStartTime(selectedSlot) <= now) {
+      setSlotClock(now);
+      return;
+    }
     submitRef.current = true;
     setSubmitLoading(true);
     setSubmitError('');
@@ -315,6 +332,11 @@ function TourReservationForm({
   const onSubmit = async (e) => {
     e.preventDefault();
     if (!canSubmit) return;
+    const now = Date.now();
+    if (slotStartTime(selectedSlot) <= now) {
+      setSlotClock(now);
+      return;
+    }
     const formErr = getFormError();
     if (formErr) {
       setSubmitError(formErr);
@@ -326,6 +348,7 @@ function TourReservationForm({
   const selectedRoomInfo = rooms.find(
     (r) => String(r.roomId) === String(roomId)
   );
+  const reservationMessage = submitError || (expiredSelection ? '선택한 방문 시간이 시작되었습니다. 다른 시간을 선택해 주세요.' : '');
 
   // ── 인라인 모드: 팝업 안에서 폼만 렌더 ───────────────────────
   if (inlineMode) {
@@ -434,7 +457,7 @@ function TourReservationForm({
               )}
             {slotsError && <p className={styles.errMsg}>{slotsError}</p>}
             <TimeSlotButtons
-              slots={slots}
+              slots={availableSlots}
               selectedKey={selectedSlot ? String(selectedSlot.startAt) : ''}
               onSelect={setSelectedSlot}
             />
@@ -511,8 +534,8 @@ function TourReservationForm({
           </div>
         )}
 
-        {submitError && (
-          <div className={styles.submitError} role="alert">⚠️ {submitError}</div>
+        {reservationMessage && (
+          <div className={styles.submitError} role="alert">⚠️ {reservationMessage}</div>
         )}
 
         <div className={styles.btnRow}>
@@ -533,7 +556,7 @@ function TourReservationForm({
         </div>
 
         {/* 예약 확인 다이얼로그 */}
-        {confirmOpen && (
+        {confirmOpen && selectedSlot && (
           <div
             style={{
               position: 'fixed',
@@ -743,7 +766,7 @@ function TourReservationForm({
               )}
             {slotsError && <p className={styles.errMsg}>{slotsError}</p>}
             <TimeSlotButtons
-              slots={slots}
+              slots={availableSlots}
               selectedKey={selectedSlot ? String(selectedSlot.startAt) : ''}
               onSelect={setSelectedSlot}
             />
@@ -820,8 +843,8 @@ function TourReservationForm({
           </div>
         )}
 
-        {submitError && (
-          <div className={styles.submitError} role="alert">⚠️ {submitError}</div>
+        {reservationMessage && (
+          <div className={styles.submitError} role="alert">⚠️ {reservationMessage}</div>
         )}
 
         <div className={styles.btnRow}>
@@ -842,7 +865,7 @@ function TourReservationForm({
         </div>
 
         {/* 예약 확인 다이얼로그 */}
-        {confirmOpen && (
+        {confirmOpen && selectedSlot && (
           <div
             style={{
               position: 'fixed',
