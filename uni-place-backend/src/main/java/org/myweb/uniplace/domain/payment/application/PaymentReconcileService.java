@@ -29,14 +29,18 @@ import org.myweb.uniplace.global.exception.ErrorCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Limit;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 @Service
@@ -48,18 +52,17 @@ public class PaymentReconcileService {
 
     private static final String ST_READY = "ready";
     private static final String ST_PENDING = "pending";
-    private static final String ST_PAID = "paid";
-    private static final String ST_CANCELLED = "cancelled";
-    private static final String ST_DISPUTED = "disputed";
 
     private static final String TARGET_TYPE_ORDER = "order";
     private static final String TARGET_TYPE_MONTHLY_CHARGE = "monthly_charge";
 
+    private final TransactionTemplate transactions;
     private final PaymentRepository paymentRepository;
     private final PaymentIntentRepository paymentIntentRepository;
     private final PaymentAttemptRepository paymentAttemptRepository;
     private final PaymentAttemptService paymentAttemptService;
     private final OrderRepository orderRepository;
+    private final PaymentOrderService paymentOrders;
     private final MonthlyChargeRepository monthlyChargeRepository;
     private final TossClient tossClient;
     private final KakaoPayClient kakaoPayClient;
@@ -81,50 +84,35 @@ public class PaymentReconcileService {
             return;
         }
 
-        Payment payment = paymentRepository.findById(paymentId).orElse(null);
-        if (payment == null || isTerminal(payment.getPaymentSt())) {
-            return;
-        }
-
-        if (ST_READY.equalsIgnoreCase(payment.getPaymentSt())) {
-            payment.markPending();
-            paymentRepository.save(payment);
-        }
-
-        reconcileOne(payment, true);
+        paymentRepository.findForUpdateById(paymentId).ifPresent(payment -> reconcileOne(payment, true));
     }
 
     @Scheduled(fixedDelayString = "${payment.reconcile.poll-fixed-delay-ms:60000}")
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void reconcilePendingPayments() {
         if (!reconcileEnabled) {
             return;
         }
 
-        List<Payment> candidates = paymentRepository.findTop200ByPaymentStInOrderByPaymentIdAsc(
-            List.of(ST_PENDING, ST_READY)
+        List<Integer> candidates = paymentRepository.findReconcileCandidateIds(
+            List.of(ST_PENDING, ST_READY), Limit.of(200)
         );
-
-        for (Payment payment : candidates) {
+        for (Integer paymentId : candidates) {
             try {
-                reconcileOne(payment, false);
+                transactions.executeWithoutResult(status -> paymentRepository.findForUpdateById(paymentId)
+                    .ifPresent(payment -> reconcileOne(payment, false)));
             } catch (Exception e) {
                 log.warn("[ALERT][PAYMENT_RECONCILE] reconcile failed paymentId={} reason={}",
-                    payment.getPaymentId(), trimMessageKor(e.getMessage()));
-                notifyAdmins(
-                    NotificationType.PAY_BATCH_FAIL.name(),
-                    "결제 배치(reconcile) 실패. paymentId=" + payment.getPaymentId()
-                        + ", provider=" + payment.getProvider()
-                        + ", reason=" + trimMessageKor(e.getMessage()),
-                    payment.getUserId(),
-                    payment.getPaymentId(),
-                    "/admin/payments/" + payment.getPaymentId()
-                );
+                    paymentId, trimMessageKor(e.getMessage()));
+                notifyAdmins(NotificationType.PAY_BATCH_FAIL.name(),
+                    "결제 대사 실패. paymentId=" + paymentId + ", reason=" + trimMessageKor(e.getMessage()),
+                    null, paymentId, "/admin/payments/" + paymentId);
             }
         }
     }
 
     private void reconcileOne(Payment payment, boolean force) {
-        if (payment == null || isTerminal(payment.getPaymentSt())) {
+        if (!payment.isAwaitingApproval()) {
             return;
         }
 
@@ -134,11 +122,7 @@ public class PaymentReconcileService {
         ));
 
         if (requestedCount >= maxAttempts) {
-            payment.markCanceled();
-            paymentRepository.save(payment);
-            cancelOrderByPayment(payment);
-            log.warn("[PAYMENT_RECONCILE] max retry reached, marking cancelled. paymentId={}",
-                payment.getPaymentId());
+            markDisputed(payment, "REQUERY_LIMIT");
             return;
         }
 
@@ -191,7 +175,12 @@ public class PaymentReconcileService {
             return;
         }
 
-        String normalized = status.trim().toUpperCase();
+        String normalized = status.trim().toUpperCase(Locale.ROOT);
+        if (isPartialCancellation(normalized)) {
+            markDisputed(payment, "PARTIAL_REFUND_MISMATCH");
+            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
+            return;
+        }
         if (isApprovedStatus(normalized)) {
             String orderId = firstNonBlank(text(payload, "orderNo"), text(payload, "orderId"));
             String paymentKey = firstNonBlank(text(payload, "payToken"), text(payload, "paymentKey"));
@@ -225,6 +214,7 @@ public class PaymentReconcileService {
         if (isCanceledStatus(normalized)) {
             payment.markCanceled();
             paymentRepository.save(payment);
+            paymentOrders.cancel(payment);
             paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
             return;
         }
@@ -258,9 +248,22 @@ public class PaymentReconcileService {
             return;
         }
 
-        NaverHistoryResponse.HistoryItem approval = findLatestHistory(payload, "01");
-        if (approval != null && "SUCCESS".equalsIgnoreCase(approval.getAdmissionState())) {
-            if (!matchesNaverApproval(payment, approval)) {
+        NaverHistoryResponse.HistoryItem cancel = findSuccessfulHistory(payload, "03", "04");
+        if (cancel != null) {
+            if (matchesNaverTransaction(payment, cancel)) {
+                payment.markCanceled();
+                paymentRepository.save(payment);
+                paymentOrders.cancel(payment);
+            } else {
+                markDisputed(payment, "NAVER_CANCEL_MISMATCH");
+            }
+            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
+            return;
+        }
+
+        NaverHistoryResponse.HistoryItem approval = findSuccessfulHistory(payload, "01");
+        if (approval != null) {
+            if (!matchesNaverTransaction(payment, approval)) {
                 markDisputed(payment, "NAVER_APPROVE_MISMATCH");
                 paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
                 return;
@@ -270,14 +273,6 @@ public class PaymentReconcileService {
             paymentRepository.save(payment);
             syncTargetPaid(payment);
             paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.approved);
-            return;
-        }
-
-        NaverHistoryResponse.HistoryItem cancel = findLatestHistory(payload, "03", "04");
-        if (cancel != null && "SUCCESS".equalsIgnoreCase(cancel.getAdmissionState())) {
-            payment.markCanceled();
-            paymentRepository.save(payment);
-            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
             return;
         }
 
@@ -310,7 +305,12 @@ public class PaymentReconcileService {
             return;
         }
 
-        String normalized = payload.getStatus().trim().toUpperCase();
+        String normalized = payload.getStatus().trim().toUpperCase(Locale.ROOT);
+        if (isPartialCancellation(normalized)) {
+            markDisputed(payment, "PARTIAL_REFUND_MISMATCH");
+            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
+            return;
+        }
         if (isKakaoApprovedStatus(normalized)) {
             if (!matchesKakaoApproval(payment, payload, tid)) {
                 markDisputed(payment, "KAKAO_APPROVE_MISMATCH");
@@ -332,6 +332,7 @@ public class PaymentReconcileService {
         if (isCanceledStatus(normalized)) {
             payment.markCanceled();
             paymentRepository.save(payment);
+            paymentOrders.cancel(payment);
             paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
             return;
         }
@@ -342,27 +343,11 @@ public class PaymentReconcileService {
     private void handleUnresolved(Payment payment, int requestedCount, String reason) {
         paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
         if (requestedCount >= maxAttempts) {
-            payment.markCanceled();
-            paymentRepository.save(payment);
-            cancelOrderByPayment(payment);
-            log.warn("[PAYMENT_RECONCILE] max retry reached, marking cancelled. paymentId={} reason={}",
-                payment.getPaymentId(), reason);
+            markDisputed(payment, reason);
             return;
         }
         payment.markPending();
         paymentRepository.save(payment);
-    }
-
-    private void cancelOrderByPayment(Payment payment) {
-        try {
-            if (payment.getTargetId() == null || !TARGET_TYPE_ORDER.equals(payment.getTargetType())) return;
-            Order order = orderRepository.findById(payment.getTargetId()).orElse(null);
-            if (order == null || order.getOrderSt() == OrderStatus.cancelled) return;
-            order.cancel();
-            orderRepository.save(order);
-        } catch (Exception e) {
-            log.warn("[PAYMENT_RECONCILE] cancelOrderByPayment failed paymentId={} reason={}", payment.getPaymentId(), e.getMessage());
-        }
     }
 
     private void syncTargetPaid(Payment payment) {
@@ -411,6 +396,10 @@ public class PaymentReconcileService {
                 payment.getPaymentId(),
                 "/admin/payments/" + payment.getPaymentId()
             );
+        } else {
+            notifyAdmins(NotificationType.PAY_BATCH_FAIL.name(),
+                "결제사 상태를 확인할 수 없어 대사를 중단했습니다. paymentId=" + payment.getPaymentId(),
+                payment.getUserId(), payment.getPaymentId(), "/admin/payments/" + payment.getPaymentId());
         }
     }
 
@@ -457,14 +446,6 @@ public class PaymentReconcileService {
         return result;
     }
 
-    private static boolean isTerminal(String paymentSt) {
-        if (!hasText(paymentSt)) {
-            return false;
-        }
-        String normalized = paymentSt.trim().toLowerCase();
-        return ST_PAID.equals(normalized) || ST_CANCELLED.equals(normalized) || ST_DISPUTED.equals(normalized);
-    }
-
     private static boolean isApprovedStatus(String normalizedStatus) {
         return "PAY_COMPLETE".equals(normalizedStatus)
             || "DONE".equals(normalizedStatus)
@@ -476,8 +457,11 @@ public class PaymentReconcileService {
     private static boolean isKakaoApprovedStatus(String normalizedStatus) {
         return isApprovedStatus(normalizedStatus)
             || "ACTIVE".equals(normalizedStatus)
-            || "SUCCESS_PAYMENT".equals(normalizedStatus)
-            || "PART_CANCEL_PAYMENT".equals(normalizedStatus);
+            || "SUCCESS_PAYMENT".equals(normalizedStatus);
+    }
+
+    private static boolean isPartialCancellation(String status) {
+        return "PARTIAL_CANCELED".equals(status) || "PART_CANCEL".equals(status) || "PART_CANCEL_PAYMENT".equals(status);
     }
 
     private static boolean isCanceledStatus(String normalizedStatus) {
@@ -485,7 +469,6 @@ public class PaymentReconcileService {
             || "REFUND_SUCCESS".equals(normalizedStatus)
             || "CANCELED".equals(normalizedStatus)
             || "CANCELLED".equals(normalizedStatus)
-            || "PARTIAL_CANCELED".equals(normalizedStatus)
             || "ABORTED".equals(normalizedStatus)
             || "EXPIRED".equals(normalizedStatus)
             // 카카오페이 취소 상태
@@ -493,15 +476,15 @@ public class PaymentReconcileService {
             || "USER_CANCEL".equals(normalizedStatus)
             || "QUIT_PAYMENT".equals(normalizedStatus)
             || "FAIL_PAYMENT".equals(normalizedStatus)
-            || "PART_CANCEL".equals(normalizedStatus);
+            || "CANCEL_PAYMENT".equals(normalizedStatus);
     }
 
-    private static NaverHistoryResponse.HistoryItem findLatestHistory(NaverHistoryResponse payload, String... typeCodes) {
+    private static NaverHistoryResponse.HistoryItem findSuccessfulHistory(NaverHistoryResponse payload, String... typeCodes) {
         if (payload == null || payload.getBody() == null || payload.getBody().getList() == null) {
             return null;
         }
         for (NaverHistoryResponse.HistoryItem item : payload.getBody().getList()) {
-            if (item == null || !hasText(item.getAdmissionTypeCode())) {
+            if (item == null || !"SUCCESS".equalsIgnoreCase(item.getAdmissionState())) {
                 continue;
             }
             for (String typeCode : typeCodes) {
@@ -513,7 +496,7 @@ public class PaymentReconcileService {
         return null;
     }
 
-    private static boolean matchesNaverApproval(Payment payment, NaverHistoryResponse.HistoryItem item) {
+    private static boolean matchesNaverTransaction(Payment payment, NaverHistoryResponse.HistoryItem item) {
         if (payment == null || item == null) {
             return false;
         }

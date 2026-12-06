@@ -54,7 +54,7 @@ public class RefundServiceImpl implements RefundService {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
-        Payment payment = paymentRepository.findById(request.getPaymentId())
+        Payment payment = paymentRepository.findForUpdateById(request.getPaymentId())
             .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_NOT_FOUND));
 
         if (!userId.equals(payment.getUserId())) {

@@ -1,12 +1,15 @@
 package org.myweb.uniplace.domain.payment.repository;
 
+import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -30,13 +33,30 @@ public interface PaymentRepository extends JpaRepository<Payment, Integer> {
                                    @Param("fromDate") LocalDateTime fromDate,
                                    @Param("untilDate") LocalDateTime untilDate, Pageable pageable);
 
+    List<Payment> findByUserIdAndTargetTypeAndPaymentSt(String userId, String targetType, String paymentSt);
+
     List<Payment> findAllByPaymentStOrderByPaymentIdDesc(String paymentSt);
 
     Optional<Payment> findByProviderAndProviderPaymentId(String provider, String providerPaymentId);
 
-    Optional<Payment> findByMerchantUid(String merchantUid);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Payment p where p.paymentId = :id")
+    Optional<Payment> findForUpdateById(@Param("id") Integer id);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Payment> findByMerchantUidAndProvider(String merchantUid, String provider);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<Payment> findTopByUserIdAndIdempotencyKeyOrderByPaymentIdDesc(String userId, String idempotencyKey);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+        select p from Payment p where p.userId = :userId and p.targetType = :type and p.targetId = :id
+        and p.paymentSt in ('ready', 'pending', 'disputed')
+        order by case when p.paymentSt = 'disputed' then 0 else 1 end, p.paymentId desc limit 1
+        """)
+    Optional<Payment> findOpenForPreparation(@Param("userId") String userId, @Param("type") String type,
+                                             @Param("id") Integer id);
 
     Optional<Payment> findTopByUserIdAndTargetTypeAndTargetIdAndPaymentStInOrderByPaymentIdDesc(
         String userId,
@@ -45,5 +65,12 @@ public interface PaymentRepository extends JpaRepository<Payment, Integer> {
         List<String> paymentSt
     );
 
-    List<Payment> findTop200ByPaymentStInOrderByPaymentIdAsc(List<String> paymentSt);
+    @Query("""
+        select count(p) > 0 from Payment p where p.targetType = 'order' and p.targetId = :orderId
+        and p.paymentId <> :paymentId and p.paymentSt in ('ready', 'pending', 'paid', 'disputed')
+        """)
+    boolean hasOtherPaymentForOrder(@Param("orderId") Integer orderId, @Param("paymentId") Integer paymentId);
+
+    @Query("select p.paymentId from Payment p where p.paymentSt in :states order by p.paymentId")
+    List<Integer> findReconcileCandidateIds(@Param("states") List<String> states, Limit limit);
 }
