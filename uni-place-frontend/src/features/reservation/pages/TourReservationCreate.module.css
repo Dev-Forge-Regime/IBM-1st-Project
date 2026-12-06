@@ -145,12 +145,13 @@
   cursor: pointer;
   transition: all 0.15s;
 }
-.refreshBtn:hover:not(:disabled) {
+.refreshBtn:hover:not(:disabled):not([aria-disabled="true"]) {
   background: #ba8037;
   color: #fff;
   border-color: #ba8037;
 }
-.refreshBtn:disabled {
+.refreshBtn:disabled,
+.refreshBtn[aria-disabled="true"] {
   opacity: 0.4;
   cursor: not-allowed;
 }
@@ -161,12 +162,16 @@
   grid-template-columns: 1fr 1fr;
   gap: 16px;
 }
-.roomPages {
+.pageControls {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   font-size: 13px;
+}
+
+.section > .pageControls {
+  margin-bottom: 12px;
 }
 
 .formGroup {

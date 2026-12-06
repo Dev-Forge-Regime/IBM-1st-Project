@@ -63,13 +63,14 @@ function extractLatestTourPrefill(allMessages, buttonMessage) {
     var startAt = metadata.start_at || null;
     var endAt = metadata.end_at || null;
 
-    // metadata에 시간이 없으면 답변 텍스트의 날짜/시간 범위를 파싱해 보완
+    // Older responses used the displayed text before Spring supplied verified prefill data.
+    var useAnswerTimes = metadata.tour_prefill_verified !== true;
     var content = msg.content || '';
-    if (!date) {
+    if (useAnswerTimes && !date) {
       var dateMatch = content.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
       if (dateMatch) date = dateMatch[1];
     }
-    if ((!startAt || !endAt) && date) {
+    if (useAnswerTimes && (!startAt || !endAt) && date) {
       var rangeMatch = content.match(
         /([01]?\d|2[0-3]):([0-5]\d)\s*[~-]\s*([01]?\d|2[0-3]):([0-5]\d)/
       );
@@ -129,6 +130,10 @@ function ActionButtons({ buttons, onAction, allMessages, buttonMessage }) {
 
               if (pathOnly === '/reservations/tour/create') {
                 var suggested = extractLatestTourPrefill(allMessages, buttonMessage);
+                if (buttonMessage?.metadata?.tour_prefill_verified === true) {
+                  navigate(buildTourCreateUrl(suggested));
+                  return;
+                }
                 navigate(
                   buildTourCreateUrl({
                     buildingId:
