@@ -77,6 +77,19 @@ jobs:
       - name: Install the FastAPI service dependencies
         working-directory: contract-ai
         run: python -m pip install -r requirements.txt
-      - name: Verify the Spring and FastAPI JSON contract
+      - name: Record the Spring and FastAPI revisions
+        run: |
+          {
+            echo "Spring revision: $(git rev-parse HEAD)"
+            echo "FastAPI revision: $(git -C contract-ai rev-parse HEAD)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify the Spring and FastAPI JSON contract with legacy execute enabled
         working-directory: contract-ai
-        run: python tests/run_spring_wire_contract.py "$GITHUB_WORKSPACE/uni-place-backend" --no-daemon
+        env:
+          LEGACY_EXECUTE_ENABLED: "true"
+        run: python tests/run_spring_wire_contract.py "$GITHUB_WORKSPACE/uni-place-backend" --no-daemon --max-workers=2
+      - name: Verify the Spring and FastAPI JSON contract with legacy execute disabled
+        working-directory: contract-ai
+        env:
+          LEGACY_EXECUTE_ENABLED: "false"
+        run: python tests/run_spring_wire_contract.py "$GITHUB_WORKSPACE/uni-place-backend" --no-daemon --max-workers=2
