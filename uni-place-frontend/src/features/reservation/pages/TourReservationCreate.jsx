@@ -1,5 +1,5 @@
 // features/reservation/pages/TourReservationCreate.jsx
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { propertyApi } from '../../property/api/propertyApi';
@@ -21,7 +21,9 @@ import {
   validateTourPwd,
 } from '../../../shared/utils/validators';
 
+const BUILDINGS_PER_PAGE = 50;
 const ROOMS_PER_PAGE = 200;
+const EMPTY_DIRECTORY = { buildings: [], linkedBuildingId: null, linkedRoom: null };
 
 function positiveId(value) {
   const parsed = Number(value);
@@ -75,13 +77,17 @@ function TourReservationForm({
   const nav = useNavigate();
 
   // 빌딩 목록
-  const [directory, setDirectory] = useState({ buildings: [], linkedBuildingId: null, linkedRoom: null });
+  const [directory, setDirectory] = useState(EMPTY_DIRECTORY);
+  const [buildingPage, setBuildingPage] = useState(1);
+  const [buildingPageCount, setBuildingPageCount] = useState(1);
   const [directoryVersion, setDirectoryVersion] = useState(0);
   const [bLoading, setBLoading] = useState(true);
   const [bError, setBError] = useState('');
-  const [pickedBuildingId, setPickedBuildingId] = useState(null);
+  const [pickedBuildingId, setPickedBuildingId] = useState(undefined);
   const { buildings, linkedBuildingId, linkedRoom } = directory;
-  const selectedBuilding = buildings.find(building => Number(building.buildingId) === (pickedBuildingId ?? linkedBuildingId));
+  const followLink = pickedBuildingId === undefined;
+  const selectedBuildingId = followLink ? linkedBuildingId : pickedBuildingId;
+  const selectedBuilding = buildings.find(building => Number(building.buildingId) === selectedBuildingId);
   const buildingId = positiveId(selectedBuilding?.buildingId);
 
   // rooms
@@ -116,13 +122,31 @@ function TourReservationForm({
   const aiSlotAppliedRef = React.useRef(false);
 
   const loadBuildings = () => setDirectoryVersion(version => version + 1);
-  const selectBuilding = building => {
-    const nextBuildingId = positiveId(building.buildingId);
-    if (nextBuildingId === buildingId) return;
+  const resetBuildingSelection = useCallback(nextBuildingId => {
     setPickedBuildingId(nextBuildingId);
     setRoomPage(1);
     setRoomPageCount(1);
     setRoomId('');
+    setRoomsPage(null);
+    setRoomsLoading(false);
+    setRoomsError('');
+    setSlots([]);
+    setSlotsLoading(false);
+    setSlotsError('');
+    setSelectedSlot(null);
+    setConfirmOpen(false);
+  }, []);
+  const selectBuilding = building => {
+    const nextBuildingId = positiveId(building.buildingId);
+    if (nextBuildingId !== buildingId) resetBuildingSelection(nextBuildingId);
+  };
+  const showBuildingPage = nextPage => {
+    if (bLoading || nextPage < 1 || nextPage > buildingPageCount) return;
+    resetBuildingSelection(null);
+    setDirectory(EMPTY_DIRECTORY);
+    setBLoading(true);
+    setBError('');
+    setBuildingPage(nextPage);
   };
   const selectRoom = event => {
     setRoomId(event.target.value);
@@ -136,16 +160,30 @@ function TourReservationForm({
     setBError('');
     async function load() {
       const [page, room] = await Promise.allSettled([
-        propertyApi.getBuildings({ page: 1, size: 50, sort: 'buildingId', direct: 'DESC' }, signal),
-        !requestedBuilding && requestedRoom ? propertyApi.getRoomDetail(requestedRoom, signal) : null,
+        propertyApi.getBuildings({
+          page: buildingPage, size: BUILDINGS_PER_PAGE, sort: 'buildingId', direct: 'DESC',
+        }, signal),
+        buildingPage === 1 && !requestedBuilding && requestedRoom
+          ? propertyApi.getRoomDetail(requestedRoom, signal) : null,
       ]);
       if (signal.aborted) return;
+      if (page.status === 'fulfilled') {
+        const lastPage = Math.max(1, page.value?.totalPages ?? 1);
+        setBuildingPageCount(lastPage);
+        if (buildingPage > lastPage) {
+          resetBuildingSelection(null);
+          setDirectory(EMPTY_DIRECTORY);
+          setBuildingPage(lastPage);
+          return;
+        }
+      }
       const options = page.value?.content ?? [];
       let message = page.status === 'rejected' ? toKoreanMessage(page.reason, '건물 조회 실패') : '';
-      const targetId = requestedBuilding ?? positiveId(room.value?.buildingId);
+      const targetId = buildingPage === 1 ? requestedBuilding ?? positiveId(room.value?.buildingId) : null;
       if (targetId && !options.some(item => Number(item.buildingId) === targetId)) {
         try {
           const target = await propertyApi.getBuildingDetail(targetId, signal);
+          if (signal.aborted) return;
           if (positiveId(target?.buildingId) === targetId) {
             setDirectory({ buildings: [target, ...options], linkedBuildingId: targetId, linkedRoom: room.value });
             setBError(message);
@@ -156,7 +194,7 @@ function TourReservationForm({
           if (signal.aborted) return;
           message = toKoreanMessage(error, '추천 건물을 불러오지 못했습니다.');
         }
-      } else if (requestedRoom && !targetId) {
+      } else if (buildingPage === 1 && requestedRoom && !targetId) {
         message = toKoreanMessage(room.reason, '추천 방을 찾을 수 없습니다. 목록에서 건물을 선택해 주세요.');
       }
       setDirectory({ buildings: options, linkedBuildingId: targetId, linkedRoom: room.value });
@@ -168,7 +206,7 @@ function TourReservationForm({
       if (!signal.aborted) setBLoading(false);
     });
     return () => controller.abort();
-  }, [requestedBuilding, requestedRoom, directoryVersion]);
+  }, [requestedBuilding, requestedRoom, directoryVersion, buildingPage, resetBuildingSelection]);
 
   // 빌딩 선택 → 방 목록 로드
   useEffect(() => {
@@ -179,7 +217,7 @@ function TourReservationForm({
     setRoomsPage(null);
     setSelectedSlot(null);
     setSlots([]);
-    const preferred = roomPage === 1 && buildingId === linkedBuildingId ? requestedRoom : null;
+    const preferred = roomPage === 1 && followLink && buildingId === linkedBuildingId ? requestedRoom : null;
     async function load() {
       const page = await reservationApi.reservableRooms({
         buildingId, page: roomPage, size: ROOMS_PER_PAGE, sort: 'roomNo', direct: 'ASC',
@@ -218,7 +256,7 @@ function TourReservationForm({
       if (!controller.signal.aborted) setRoomsLoading(false);
     });
     return () => controller.abort();
-  }, [buildingId, linkedBuildingId, requestedRoom, linkedRoom, directoryVersion, roomPage]);
+  }, [buildingId, linkedBuildingId, requestedRoom, linkedRoom, directoryVersion, roomPage, followLink]);
 
   // roomId/date/building 변경 → slots 조회
   useEffect(() => {
@@ -254,7 +292,8 @@ function TourReservationForm({
   }, [buildingId, roomId, date, roomIsAvailable, availabilityVersion, setSlotClock]);
 
   // 추천과 같은 방에서 조회한 시간표에 시작·종료 시각이 모두 일치할 때만 선택
-  const isLinkedRoom = requestedRoom === positiveId(roomId) && requestedRoom !== null && buildingId === linkedBuildingId;
+  const isLinkedRoom = followLink && requestedRoom === positiveId(roomId)
+    && requestedRoom !== null && buildingId === linkedBuildingId;
   useEffect(() => {
     if (!isLinkedRoom || !initSlotStartAt || aiSlotAppliedRef.current) return;
     const match = availableSlots.find(slot => slotMinute(slot.startAt) === slotMinute(initSlotStartAt)
@@ -368,6 +407,40 @@ function TourReservationForm({
   );
   const reservationMessage = submitError || (expiredSelection ? '선택한 방문 시간이 시작되었습니다. 다른 시간을 선택해 주세요.' : '');
 
+  const buildingPicker = (
+    <section className={styles.section} aria-busy={bLoading}>
+      <div className={styles.sectionHead}>
+        <h2 className={styles.sectionTitle}>1. 건물 선택</h2>
+        <button className={styles.refreshBtn} type="button" onClick={loadBuildings} disabled={bLoading}>
+          {bLoading ? '조회중…' : '새로고침'}
+        </button>
+      </div>
+      {bError && <p className={styles.errMsg} role="alert">{bError}</p>}
+      {buildingPageCount > 1 && (
+        <nav className={styles.pageControls} aria-label="건물 목록 페이지">
+          <button className={styles.refreshBtn} type="button"
+            aria-disabled={bLoading || buildingPage <= 1} onClick={() => showBuildingPage(buildingPage - 1)}>
+            이전 건물 목록
+          </button>
+          <span aria-live="polite">{buildingPage} / {buildingPageCount}</span>
+          <button className={styles.refreshBtn} type="button"
+            aria-disabled={bLoading || buildingPage >= buildingPageCount} onClick={() => showBuildingPage(buildingPage + 1)}>
+            다음 건물 목록
+          </button>
+        </nav>
+      )}
+      {buildings.length > 0 && (
+        <BuildingSlotButtons buildings={buildings} selectedId={selectedBuilding?.buildingId} onSelect={selectBuilding} />
+      )}
+      {!buildings.length && !bLoading && !bError && <p className={styles.mutedMsg}>표시할 건물이 없습니다.</p>}
+      {selectedBuilding && (
+        <p className={styles.selectedHint}>
+          선택됨: <strong>{formatBuildingDisplay(selectedBuilding)}</strong>
+        </p>
+      )}
+    </section>
+  );
+
   const roomPicker = (
     <div className={styles.formGroup}>
       {roomsLoading && <p className={styles.mutedMsg}>방 목록 조회 중…</p>}
@@ -387,7 +460,7 @@ function TourReservationForm({
         {rooms.map(room => <option key={room.roomId} value={room.roomId}>{room.roomNo}호</option>)}
       </select>
       {roomPageCount > 1 && (
-        <nav className={styles.roomPages} aria-label="방 목록 페이지">
+        <nav className={styles.pageControls} aria-label="방 목록 페이지">
           <button
             className={styles.refreshBtn}
             type="button"
@@ -429,30 +502,7 @@ function TourReservationForm({
           </div>
         )}
         {/* ── 1. 건물 선택 ── */}
-        <section className={styles.section}>
-          <div className={styles.sectionHead}>
-            <h2 className={styles.sectionTitle}>1. 건물 선택</h2>
-            <button
-              className={styles.refreshBtn}
-              type="button"
-              onClick={loadBuildings}
-              disabled={bLoading}
-            >
-              {bLoading ? '조회중…' : '새로고침'}
-            </button>
-          </div>
-          {bError && <p className={styles.errMsg}>{bError}</p>}
-          <BuildingSlotButtons
-            buildings={buildings}
-            selectedId={selectedBuilding?.buildingId}
-            onSelect={selectBuilding}
-          />
-          {selectedBuilding && (
-            <p className={styles.selectedHint}>
-              선택됨: <strong>{formatBuildingDisplay(selectedBuilding)}</strong>
-            </p>
-          )}
-        </section>
+        {buildingPicker}
 
         {/* ── 2. 방 · 날짜 · 슬롯 ── */}
         <section className={styles.section}>
@@ -714,30 +764,7 @@ function TourReservationForm({
 
       <form className={styles.form} onSubmit={onSubmit}>
         {/* ── 1. 건물 선택 ── */}
-        <section className={styles.section}>
-          <div className={styles.sectionHead}>
-            <h2 className={styles.sectionTitle}>1. 건물 선택</h2>
-            <button
-              className={styles.refreshBtn}
-              type="button"
-              onClick={loadBuildings}
-              disabled={bLoading}
-            >
-              {bLoading ? '조회중…' : '새로고침'}
-            </button>
-          </div>
-          {bError && <p className={styles.errMsg}>{bError}</p>}
-          <BuildingSlotButtons
-            buildings={buildings}
-            selectedId={selectedBuilding?.buildingId}
-            onSelect={selectBuilding}
-          />
-          {selectedBuilding && (
-            <p className={styles.selectedHint}>
-              선택됨: <strong>{formatBuildingDisplay(selectedBuilding)}</strong>
-            </p>
-          )}
-        </section>
+        {buildingPicker}
 
         {/* ── 2. 방 · 날짜 · 슬롯 ── */}
         <section className={styles.section}>
