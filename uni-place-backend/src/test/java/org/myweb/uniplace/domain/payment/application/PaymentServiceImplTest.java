@@ -280,7 +280,7 @@ class PaymentServiceImplTest {
         request.setPaymentId(1);
         request.setPgToken("pg-token");
 
-        given(paymentRepository.findById(1)).willReturn(Optional.of(payment));
+        given(paymentRepository.findForUpdateById(1)).willReturn(Optional.of(payment));
         given(orderRepository.findById(10)).willReturn(Optional.of(order));
         given(paymentIntentRepository.findTopByPaymentIdOrderByPaymentIntentIdDesc(1)).willReturn(Optional.of(intent));
         given(paymentGatewayFactory.get("TOSS")).willReturn(paymentGateway);
@@ -351,7 +351,7 @@ class PaymentServiceImplTest {
         request.setPaymentId(2);
         request.setPgToken("pg-token");
 
-        given(paymentRepository.findById(2)).willReturn(Optional.of(payment));
+        given(paymentRepository.findForUpdateById(2)).willReturn(Optional.of(payment));
         given(monthlyChargeRepository.findById(20)).willReturn(Optional.of(charge));
         given(contractRepository.findById(300)).willReturn(Optional.of(contract(300, ContractStatus.active)));
         given(paymentIntentRepository.findTopByPaymentIdOrderByPaymentIntentIdDesc(2)).willReturn(Optional.of(intent));
@@ -401,7 +401,7 @@ class PaymentServiceImplTest {
         request.setPaymentId(22);
         request.setPgToken("pg-token");
 
-        given(paymentRepository.findById(22)).willReturn(Optional.of(payment));
+        given(paymentRepository.findForUpdateById(22)).willReturn(Optional.of(payment));
         given(monthlyChargeRepository.findById(220)).willReturn(Optional.of(charge));
         given(contractRepository.findById(330)).willReturn(Optional.of(contract(330, ContractStatus.active)));
 
@@ -446,7 +446,7 @@ class PaymentServiceImplTest {
         request.setPaymentId(23);
         request.setPgToken("pg-token");
 
-        given(paymentRepository.findById(23)).willReturn(Optional.of(payment));
+        given(paymentRepository.findForUpdateById(23)).willReturn(Optional.of(payment));
         given(monthlyChargeRepository.findById(230)).willReturn(Optional.of(charge));
         given(contractRepository.findById(331)).willReturn(Optional.of(contract(331, ContractStatus.requested)));
 
@@ -480,7 +480,7 @@ class PaymentServiceImplTest {
         request.setPaymentId(3);
         request.setPgToken("anything");
 
-        given(paymentRepository.findById(3)).willReturn(Optional.of(payment));
+        given(paymentRepository.findForUpdateById(3)).willReturn(Optional.of(payment));
 
         PaymentResponse response = paymentService.approve("user-1", request);
 
@@ -538,7 +538,7 @@ class PaymentServiceImplTest {
         request.setPaymentId(4);
         request.setPgToken("pg-token");
 
-        given(paymentRepository.findById(4)).willReturn(Optional.of(payment));
+        given(paymentRepository.findForUpdateById(4)).willReturn(Optional.of(payment));
         given(orderRepository.findById(40)).willReturn(Optional.of(order));
         given(paymentIntentRepository.findTopByPaymentIdOrderByPaymentIntentIdDesc(4)).willReturn(Optional.of(intent));
         given(paymentGatewayFactory.get("TOSS")).willReturn(paymentGateway);

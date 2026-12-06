@@ -9,17 +9,14 @@ import org.myweb.uniplace.domain.payment.domain.entity.PaymentIntent;
 import org.myweb.uniplace.domain.payment.domain.entity.PaymentIntentStatus;
 import org.myweb.uniplace.domain.payment.repository.PaymentIntentRepository;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
-@Transactional
+@Transactional(isolation = Isolation.READ_COMMITTED)
 public class PaymentWebhookServiceImpl implements PaymentWebhookService {
-
-    private static final Logger log = LoggerFactory.getLogger(PaymentWebhookServiceImpl.class);
 
     private final PaymentRepository paymentRepository;
     private final PaymentIntentRepository paymentIntentRepository;
@@ -37,7 +34,7 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         JsonNode data = root.path("data").isMissingNode() ? root : root.path("data");
         String merchantUid = firstText(data, "partner_order_id", "orderId", "merchant_uid");
         String providerRefId = firstText(data, "tid", "transaction_id", "providerRefId");
-        ingestWebhook("KAKAO", payload, merchantUid, providerRefId);
+        ingestWebhook("KAKAO", root, payload, merchantUid, providerRefId, false);
     }
 
     @Override
@@ -50,65 +47,41 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         JsonNode data = root.path("data").isMissingNode() ? root : root.path("data");
         String status = firstText(data, "status");
         String merchantUid = firstText(data, "orderNo", "orderId", "order_id", "merchantUid");
-        String providerRefId = firstText(data, "payToken", "checkoutPaymentId", "checkout_payment_id", "providerRefId");
-        attemptTossAutoApprove(status, merchantUid, providerRefId);
-        ingestWebhook("TOSS", payload, merchantUid, providerRefId);
+        String providerRefId = firstText(data, "payToken", "checkoutPaymentId", "checkout_payment_id", "providerRefId", "paymentKey");
+        ingestWebhook("TOSS", root, payload, merchantUid, providerRefId, "PAY_COMPLETE".equalsIgnoreCase(status));
     }
 
-    private void attemptTossAutoApprove(String status, String merchantUid, String payToken) {
-        if (!"PAY_COMPLETE".equalsIgnoreCase(blankToNull(status))) {
-            return;
-        }
-        if (!hasText(merchantUid)) {
-            return;
-        }
-        Payment payment = paymentRepository.findByMerchantUid(merchantUid).orElse(null);
-        if (payment == null || !"TOSS".equalsIgnoreCase(payment.getProvider())) {
-            return;
-        }
-        if ("paid".equalsIgnoreCase(payment.getPaymentSt())) {
-            return;
-        }
-        try {
-            PaymentApproveRequest request = new PaymentApproveRequest();
-            request.setPaymentId(payment.getPaymentId());
-            request.setMerchantUid(payment.getMerchantUid());
-            request.setPayToken(blankToNull(payToken));
-            paymentService.approveFromCallback(request);
-        } catch (Exception e) {
-            log.warn("[ALERT][WEBHOOK][TOSS_AUTO_APPROVE] failed paymentId={} reason={}",
-                payment.getPaymentId(), trimMessage(e.getMessage()));
-        }
-    }
-
-    private void ingestWebhook(String provider, String payload, String merchantUid, String providerRefId) {
+    private void ingestWebhook(String provider, JsonNode event, String payload, String merchantUid,
+                               String providerRefId, boolean autoApprove) {
         Payment payment = findPayment(provider, merchantUid, providerRefId);
         if (payment == null) {
             return;
         }
 
-        PaymentIntent intent = resolveIntent(payment.getPaymentId(), provider, providerRefId);
-        if (intent.getPaymentIntentId() == null) {
-            intent.recordReturnedParams(payload);
-            paymentIntentRepository.save(intent);
+        PaymentIntent latest = paymentIntentRepository.findTopByPaymentIdOrderByPaymentIntentIdDesc(payment.getPaymentId())
+            .orElse(null);
+        PaymentIntent intent = resolveIntent(payment.getPaymentId(), provider, providerRefId, latest);
+        if (event.equals(readJson(intent.getReturnedParamsJson()))) {
             return;
         }
 
-        if (canTransitionToReturned(intent.getIntentSt())) {
-            intent.markReturned(payload);
-        } else {
-            intent.recordReturnedParams(payload);
+        if (autoApprove && intent == latest && payment.isAwaitingApproval() && payment.getMerchantUid().equals(merchantUid)) {
+            PaymentApproveRequest request = new PaymentApproveRequest();
+            request.setPaymentId(payment.getPaymentId());
+            request.setMerchantUid(merchantUid);
+            request.setPayToken(blankToNull(providerRefId));
+            paymentService.approveFromCallback(request);
         }
+
+        intent.markReturned(payload);
         paymentIntentRepository.save(intent);
-        try {
-            paymentReconcileService.triggerFromWebhook(payment.getPaymentId());
-        } catch (Exception e) {
-            log.warn("[ALERT][WEBHOOK][RECONCILE] deferred reconcile failed paymentId={} reason={}",
-                payment.getPaymentId(), trimMessage(e.getMessage()));
-        }
+        paymentReconcileService.triggerFromWebhook(payment.getPaymentId());
     }
 
-    private PaymentIntent resolveIntent(Integer paymentId, String provider, String providerRefId) {
+    private PaymentIntent resolveIntent(Integer paymentId, String provider, String providerRefId, PaymentIntent latest) {
+        if (latest != null && (!hasText(providerRefId) || providerRefId.equals(latest.getProviderRefId()))) {
+            return latest;
+        }
         if (hasText(providerRefId)) {
             PaymentIntent existing = paymentIntentRepository
                 .findByPaymentIdAndProviderRefId(paymentId, providerRefId)
@@ -116,13 +89,6 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
             if (existing != null) {
                 return existing;
             }
-        }
-
-        PaymentIntent latest = paymentIntentRepository
-            .findTopByPaymentIdOrderByPaymentIntentIdDesc(paymentId)
-            .orElse(null);
-        if (latest != null && !hasText(providerRefId)) {
-            return latest;
         }
 
         return PaymentIntent.builder()
@@ -135,28 +101,16 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
     }
 
     private Payment findPayment(String provider, String merchantUid, String providerRefId) {
-        Payment payment = null;
-
         if (hasText(merchantUid)) {
-            payment = paymentRepository.findByMerchantUid(merchantUid).orElse(null);
+            return paymentRepository.findByMerchantUidAndProvider(merchantUid, provider).orElse(null);
         }
-
-        if (payment == null && hasText(providerRefId)) {
-            PaymentIntent intent = paymentIntentRepository
-                .findTopByProviderRefIdOrderByPaymentIntentIdDesc(providerRefId)
-                .orElse(null);
-            if (intent != null) {
-                payment = paymentRepository.findById(intent.getPaymentId()).orElse(null);
-            }
-        }
-
-        if (payment == null) {
+        if (!hasText(providerRefId)) {
             return null;
         }
-        if (!hasText(payment.getProvider()) || !provider.equalsIgnoreCase(payment.getProvider())) {
-            return null;
-        }
-        return payment;
+        return paymentIntentRepository.findPaymentIdByProviderReference(provider, providerRefId)
+            .flatMap(paymentRepository::findForUpdateById)
+            .filter(payment -> provider.equalsIgnoreCase(payment.getProvider()))
+            .orElse(null);
     }
 
     private JsonNode readJson(String payload) {
@@ -183,15 +137,6 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         return null;
     }
 
-    private static boolean canTransitionToReturned(PaymentIntentStatus status) {
-        if (status == null) {
-            return true;
-        }
-        return status != PaymentIntentStatus.APPROVE_OK
-            && status != PaymentIntentStatus.APPROVE_FAIL
-            && status != PaymentIntentStatus.CANCELED;
-    }
-
     private static String blankToNull(String value) {
         return hasText(value) ? value : null;
     }
@@ -200,10 +145,4 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         return value != null && !value.isBlank();
     }
 
-    private static String trimMessage(String message) {
-        if (!hasText(message)) {
-            return "unknown";
-        }
-        return message.length() > 255 ? message.substring(0, 255) : message;
-    }
 }
