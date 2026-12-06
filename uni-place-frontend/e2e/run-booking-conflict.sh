@@ -61,6 +61,9 @@ if [[ ${BOOKING_E2E_AI_OFFLINE:-0} == 1 ]]; then
     state=$(db -e "SELECT sr_st FROM space_reservations WHERE user_id = 'booking-dates'")
     [[ $state == cancelled ]] || { echo "Unexpected offline booking state: $state"; exit 1; }
     echo "MySQL verified booking and cancellation with the AI service offline."
+    tour=$(db -e "SELECT building_id, room_id, tour_st FROM room_reservation WHERE tour_contact_normalized = '01099908205'")
+    [[ $tour == $'8000\t9001\tcancelled' ]] || { echo "Unexpected visit booking state: $tour"; exit 1; }
+    echo "MySQL verified the visit booked and cancelled in the 51st building."
     exit 0
 fi
 # Both tenants booked the same slot across the cancellation, and only one reservation remains active.

@@ -806,6 +806,64 @@ test.describe('narrow mobile booking', () => {
     expect(booked.status()).toBe(200);
     expect((await booked.json()).data).toMatchObject({ roomId: 9201, tourStartAt: visitDate + 'T09:00:00' });
   });
+
+  test('books and cancels a visit in the 51st building by keyboard @ai-offline', async ({ page }) => {
+    await page.goto(origin + '/reservations/tour/create');
+    const pages = page.getByRole('navigation', { name: '건물 목록 페이지' });
+    const next = pages.getByRole('button', { name: '다음 건물 목록' });
+    const targetBuilding = page.getByRole('button', { name: /Directory fixture 8000/ });
+    await expect(targetBuilding).toHaveCount(0);
+    await expect(pages.getByRole('button', { name: '이전 건물 목록' })).toBeDisabled();
+    await page.getByRole('button', { name: /Directory fixture 8050/ }).click();
+    const rooms = page.getByRole('combobox', { name: '방 선택' });
+    await expect(rooms).toHaveValue('9250');
+    const visitDate = seoulDayAfter(38);
+    await page.getByLabel('날짜').fill(visitDate);
+    const time = page.getByRole('button', { name: '09:00~10:00', exact: true });
+    await time.click();
+    const phone = '01099908205';
+    const pin = '5205';
+    await page.getByPlaceholder('방문자 이름').fill('건물 목록 방문자');
+    await page.getByPlaceholder('010-0000-0000').fill(phone);
+    await page.getByPlaceholder('조회·취소 시 사용').fill(pin);
+    const apply = page.getByRole('button', { name: /예약 신청/ });
+    await expect(apply).toBeEnabled();
+
+    await next.focus();
+    await page.keyboard.press('Enter');
+    await expect(targetBuilding).toBeVisible();
+    await expect(next).toBeFocused();
+    await expect(rooms).toBeDisabled();
+    await expect(time).toHaveCount(0);
+    await expect(page.getByLabel('날짜')).toHaveValue(visitDate);
+    await expect(page.getByPlaceholder('방문자 이름')).toHaveValue('건물 목록 방문자');
+    await page.keyboard.press('Tab');
+    await expect(targetBuilding).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(rooms).toHaveValue('9001');
+    await expect(time).toHaveAttribute('aria-pressed', 'false');
+    await expect(apply).toBeDisabled();
+
+    await time.focus();
+    await page.keyboard.press('Enter');
+    await apply.focus();
+    await page.keyboard.press('Enter');
+    const [reservation] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/tour-reservations') && response.request().method() === 'POST'),
+      page.getByRole('button', { name: '예', exact: true }).click(),
+    ]);
+    expect(reservation.status()).toBe(200);
+    const saved = (await reservation.json()).data;
+    expect(saved).toMatchObject({ buildingId: 8000, roomId: 9001, tourStartAt: visitDate + 'T09:00:00' });
+
+    await page.getByPlaceholder('연락처 (예: 010-0000-0000)').fill(phone);
+    await page.getByPlaceholder('비밀번호 4자리').fill(pin);
+    await page.getByRole('button', { name: /조회/ }).click();
+    await expect(page.getByText(`예약 #${saved.tourId}`, { exact: true })).toBeVisible();
+    page.on('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: '예약 취소', exact: true }).click();
+    await expect(page.getByText('취소됨', { exact: true })).toBeVisible();
+  });
 });
 
 test('filters the full reservation history by status before paginating', async ({ page, request }) => {
@@ -864,6 +922,14 @@ test('opens the exact tour link outside the building and room lists', async ({ p
         start_at: `${tour.date}T${tour.start}`, end_at: `${tour.date}T${tour.end}`,
       },
     }));
+    messages.push({
+      role: 'assistant',
+      ts: Date.now(),
+      content: secondDay + ' 09:00~10:00 안내',
+      buttons: [{ url: '/reservations/tour/create?buildingId=8050&roomId=9250&date=' + secondDay
+        + '&startAt=' + secondDay + 'T09:00', label: '시간을 다시 고르는 투어' }],
+      metadata: { recommend_type: 'tour_reserve', building_id: 8000, room_id: 9201, tour_prefill_verified: true },
+    });
     localStorage.setItem('uniplace_chat_history', JSON.stringify({ guest: { role: 'guest', messages } }));
   }, { firstDay: date, secondDay: nextDate });
   await page.goto(link + '9201' + timing);
@@ -888,6 +954,10 @@ test('opens the exact tour link outside the building and room lists', async ({ p
   await expect(select).toHaveValue('9001');
   await expect(page.getByLabel('날짜')).toHaveValue(nextDate);
   await expect(page.getByRole('button', { name: '10:00~11:00', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await page.getByRole('button', { name: '시간을 다시 고르는 투어' }).click();
+  await expect(select).toHaveValue('9201');
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ buildingId: '8000', roomId: '9201' });
 });
 
 test('serializes concurrent tour booking and cancellation and releases the time for another guest', async ({ request }) => {

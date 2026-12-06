@@ -38,6 +38,9 @@ SELECT 9000 + room_no, 8000, room_no, 1, 20.00, 100000,
        IF(room_no = 202, 'contracted', 'available')
 FROM tour_room_numbers;
 
+INSERT INTO rooms (room_id, building_id, room_no, floor, room_size, rent_price, room_st)
+VALUES (9250, 8050, 1, 1, 20.00, 100000, 'available');
+
 INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price, payment_day,
                       contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
 SELECT u.user_id, r.room_id, CURDATE() - INTERVAL 1 DAY, CURDATE() + INTERVAL 1 MONTH,
