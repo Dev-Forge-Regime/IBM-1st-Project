@@ -237,6 +237,10 @@ class AiWireContractTest {
                 assertThat(fileName).matches("purchase_order_[0-9a-f]{64}\\.xlsx");
                 Path directory = Path.of(fixtureDirectory);
                 Path workbook = directory.resolve(fileName);
+                String actionId = fileName.substring("purchase_order_".length(), fileName.length() - ".xlsx".length());
+                Path receipt = directory.resolve(".requests").resolve(actionId + ".json");
+                String fingerprint = json.readTree(Files.readAllBytes(receipt)).path("fingerprint").asText();
+                assertThat(fingerprint).matches("[0-9a-f]{64}");
                 var documents = new AiDocumentAccess(users, mock(JdbcTemplate.class), 30);
                 var downloads = new AiOrderFormClient(client, properties, documents);
                 ReflectionTestUtils.setField(downloads, "internalToken", System.getenv("UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN"));
@@ -249,10 +253,16 @@ class AiWireContractTest {
                     assertThatThrownBy(() -> downloads.download(fileName, principal))
                         .isInstanceOfSatisfying(BusinessException.class,
                             error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.AI_DOCUMENT_UNAVAILABLE));
+                    Files.write(receipt, json.writeValueAsBytes(Map.of("fingerprint", fingerprint)));
+                    assertThat(downloads.status("e".repeat(32), principal).status()).isEqualTo("unavailable");
+                    assertThatThrownBy(() -> gateway.execute(form)).isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.AI_DOCUMENT_UNAVAILABLE));
+                    assertThat(workbook).doesNotExist();
                 } finally {
                     Files.move(staged, workbook);
                 }
                 assertThat(gateway.execute(form).getMetadata()).isEqualTo(created);
+                assertThat(downloads.status("e".repeat(32), principal).status()).isEqualTo("ready");
                 assertThat(downloads.download(fileName, principal).getBody().getByteArray())
                     .isEqualTo(Files.readAllBytes(workbook));
             }
