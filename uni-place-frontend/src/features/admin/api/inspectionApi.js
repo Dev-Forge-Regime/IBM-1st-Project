@@ -92,6 +92,15 @@ export const inspectionApi = {
     return unwrapOrThrow(res, payload);
   },
 
+  retryAnalysis: async (inspectionId) => {
+    const res = await fetchWithAuthRetry(
+      `/admin/inspections/${inspectionId}/retry`,
+      { method: 'POST', headers: { Authorization: `Bearer ${getAccessToken()}` } },
+      { auth: true }
+    );
+    return unwrapOrThrow(res, await parsePayload(res));
+  },
+
   /**
    * 특정 공간의 점검 목록 조회
    * @param {string} spaceType - room / building / common_space
