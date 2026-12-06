@@ -88,11 +88,10 @@ public class PaymentIntent {
     }
 
     public void markReturned(String returnedParamsJson) {
-        this.intentSt = PaymentIntentStatus.RETURNED;
-        this.returnedParamsJson = returnedParamsJson;
-    }
-
-    public void recordReturnedParams(String returnedParamsJson) {
+        if (intentSt != PaymentIntentStatus.APPROVE_OK && intentSt != PaymentIntentStatus.APPROVE_FAIL
+                && intentSt != PaymentIntentStatus.CANCELED) {
+            this.intentSt = PaymentIntentStatus.RETURNED;
+        }
         this.returnedParamsJson = returnedParamsJson;
     }
 
