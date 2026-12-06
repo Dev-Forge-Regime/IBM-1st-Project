@@ -321,7 +321,7 @@ class AiWireContractTest {
         var tour = mock(TourReservationEntity.class);
         when(tour.getTourSt()).thenReturn(TourStatus.requested);
         when(tour.getTourStartAt()).thenReturn(LocalDateTime.of(2040, 1, 3, 10, 0));
-        when(tours.findByTourTelAndTourPwd("01000000901", "synthetic-tour-code",
+        when(tours.findByTourContactNormalizedAndTourPwd("01000000901", "synthetic-tour-code",
             PageRequest.of(0, 10))).thenReturn(new PageImpl<>(List.of(tour)));
         var outbound = new AtomicReference<AiGatewayRequest>();
         var useCase = new MyTourUseCase(enriched -> {
@@ -330,18 +330,18 @@ class AiWireContractTest {
         }, tours, attempts);
 
         var response = useCase.execute(request(MY_TOUR, Map.of("slots", Map.of(
-            "tourTel", "01000000901", "tour_pwd", "synthetic-tour-code"
+            "tourTel", "010-0000-0901", "tour_pwd", "synthetic-tour-code"
         ))));
         assertThat(response.getAnswer()).contains("2040-01-03T10:00");
         assertThat(response.getMetadata()).containsEntry("count", 1);
         assertThat(outbound.get().getSlots()).containsOnlyKeys("items");
         assertThat(json.valueToTree(outbound.get()).toString())
-            .doesNotContain("01000000901", "synthetic-tour-code");
+            .doesNotContain("01000000901", "010-0000-0901", "synthetic-tour-code");
 
         var missing = useCase.execute(request(MY_TOUR, Map.of("slots", Map.of("tourTel", "01000000901"))));
         assertThat(missing.getAnswer()).contains("전화번호와 비밀번호가 필요합니다");
         assertThat(outbound.get().getSlots()).containsOnlyKeys("guide");
-        verify(attempts).check("01000000901");
+        verify(attempts).check("010-0000-0901");
 
         doThrow(new BusinessException(ErrorCode.TOUR_CREDENTIAL_ATTEMPTS_EXCEEDED))
             .when(attempts).check("01000000901");

@@ -4,6 +4,7 @@ package org.myweb.uniplace.domain.reservation.domain.policy;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import org.myweb.uniplace.domain.reservation.domain.TourContact;
 import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
 import org.myweb.uniplace.domain.reservation.repository.TourReservationRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -30,7 +31,7 @@ public class TourReservationConflictPolicyImpl implements TourReservationConflic
 
     @Override
     public void validateDuplicateTelTime(String tourTel, LocalDateTime startAt, LocalDateTime endAt) {
-        String normalizedPhone = tourTel.replace("-", "").replace(" ", "");
+        String normalizedPhone = TourContact.normalize(tourTel);
         // The booking transaction holds the contact lock across rooms until it commits.
         tourReservationRepository.lockContactForBooking(normalizedPhone);
         if (tourReservationRepository.existsContactTimeConflict(normalizedPhone, startAt, endAt) != 0) {

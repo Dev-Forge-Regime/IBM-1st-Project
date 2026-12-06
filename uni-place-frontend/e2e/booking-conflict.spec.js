@@ -1010,9 +1010,9 @@ test('recovers a tour after losing the create response and serializes a concurre
 
   const { tourTel, tourPwd } = submitted[0];
   expect((await request.put(`${tourUrl}/cancel/${attempts[0].tourId}`, { data: { tourTel, tourPwd } })).status()).toBe(200);
-  const replay = await request.post(tourUrl, { data: submitted[0] });
+  const replay = await request.post(tourUrl, { data: { ...submitted[0], tourTel: '010-9990-8014' } });
   expect(replay.status()).toBe(200);
-  expect((await replay.json()).data).toMatchObject({ tourId: attempts[0].tourId, tourSt: 'cancelled' });
+  expect((await replay.json()).data).toMatchObject({ tourId: attempts[0].tourId, tourSt: 'cancelled', tourTel });
 
   const concurrent = {
     ...submitted[0], idempotencyKey: '2'.repeat(32),
@@ -1065,7 +1065,7 @@ test('finds the exact previous tour after reload and asks for its credentials ag
   const password = page.getByPlaceholder('비밀번호 4자리');
   await expect(phone).toHaveValue('');
   await expect(password).toHaveValue('');
-  await phone.fill(visit.tourTel);
+  await phone.fill('010 9990 8015');
   await password.fill('8073');
   await page.getByRole('button', { name: '이전 신청 확인' }).click();
   await expect(page.getByRole('alert')).toHaveText('방문 예약을 찾을 수 없습니다.');
@@ -1080,6 +1080,10 @@ test('finds the exact previous tour after reload and asks for its credentials ag
   await expect(page.getByText(`예약 #${otherTourId}`, { exact: true })).toHaveCount(0);
   expect(await pendingKey()).toBeNull();
 
+  const otherContact = await request.post(tourUrl + '/recover', {
+    data: { idempotencyKey, tourTel: '010 9990 8016', tourPwd: visit.tourPwd },
+  });
+  expect(otherContact.status()).toBe(404);
   page.on('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '예약 취소', exact: true }).click();
   await expect(page.getByText('취소됨', { exact: true })).toBeVisible();
@@ -1122,7 +1126,7 @@ test('filters the verified visitor’s full tour history and refreshes the selec
 
   await page.goto(origin + '/reservations/tour/list');
   const phone = page.getByPlaceholder('연락처 (예: 010-0000-0000)');
-  await phone.fill('010-9990-8011');
+  await phone.fill('01099908011');
   await page.getByPlaceholder('비밀번호 4자리').fill('7152');
   await page.getByRole('button', { name: /조회/ }).click();
   await expect(page.getByText('총 13건', { exact: true })).toBeVisible();
