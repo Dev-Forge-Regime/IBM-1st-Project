@@ -21,6 +21,8 @@ import {
   validateTourPwd,
 } from '../../../shared/utils/validators';
 
+const ROOMS_PER_PAGE = 200;
+
 function positiveId(value) {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
@@ -83,10 +85,12 @@ function TourReservationForm({
   const buildingId = positiveId(selectedBuilding?.buildingId);
 
   // rooms
+  const [roomPage, setRoomPage] = useState(1);
+  const [roomPageCount, setRoomPageCount] = useState(1);
   const [roomsPage, setRoomsPage] = useState(null);
   const [roomsLoading, setRoomsLoading] = useState(false);
   const [roomsError, setRoomsError] = useState('');
-  const rooms = roomsPage?.buildingId === buildingId ? roomsPage?.content ?? [] : [];
+  const rooms = roomsPage?.buildingId === buildingId && roomsPage.number === roomPage ? roomsPage.content : [];
 
   // slot
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
@@ -112,7 +116,14 @@ function TourReservationForm({
   const aiSlotAppliedRef = React.useRef(false);
 
   const loadBuildings = () => setDirectoryVersion(version => version + 1);
-  const selectBuilding = building => setPickedBuildingId(positiveId(building.buildingId));
+  const selectBuilding = building => {
+    const nextBuildingId = positiveId(building.buildingId);
+    if (nextBuildingId === buildingId) return;
+    setPickedBuildingId(nextBuildingId);
+    setRoomPage(1);
+    setRoomPageCount(1);
+    setRoomId('');
+  };
   const selectRoom = event => {
     setRoomId(event.target.value);
     if (event.target.value) setRoomsError('');
@@ -168,12 +179,18 @@ function TourReservationForm({
     setRoomsPage(null);
     setSelectedSlot(null);
     setSlots([]);
-    const preferred = buildingId === linkedBuildingId ? requestedRoom : null;
+    const preferred = roomPage === 1 && buildingId === linkedBuildingId ? requestedRoom : null;
     async function load() {
       const page = await reservationApi.reservableRooms({
-        buildingId, page: 1, size: 200, sort: 'roomNo', direct: 'ASC',
+        buildingId, page: roomPage, size: ROOMS_PER_PAGE, sort: 'roomNo', direct: 'ASC',
       }, controller.signal);
       if (controller.signal.aborted) return;
+      const lastPage = Math.max(1, page?.totalPages ?? 1);
+      setRoomPageCount(lastPage);
+      if (roomPage > lastPage) {
+        setRoomPage(lastPage);
+        return;
+      }
       let options = page?.content ?? [];
       let room = preferred ? options.find(option => positiveId(option.roomId) === preferred) : options[0];
       if (preferred && !room) {
@@ -193,7 +210,7 @@ function TourReservationForm({
       }
       setRoomId(previous => options.some(option => String(option.roomId) === previous)
         ? previous : room ? String(room.roomId) : '');
-      setRoomsPage({ buildingId, content: options });
+      setRoomsPage({ buildingId, number: roomPage, content: options });
     }
     load().catch(error => {
       if (!controller.signal.aborted) setRoomsError(toKoreanMessage(error, '방 조회 실패'));
@@ -201,13 +218,14 @@ function TourReservationForm({
       if (!controller.signal.aborted) setRoomsLoading(false);
     });
     return () => controller.abort();
-  }, [buildingId, linkedBuildingId, requestedRoom, linkedRoom, directoryVersion]);
+  }, [buildingId, linkedBuildingId, requestedRoom, linkedRoom, directoryVersion, roomPage]);
 
   // roomId/date/building 변경 → slots 조회
   useEffect(() => {
     setSubmitError('');
+    setConfirmOpen(false);
     aiSlotAppliedRef.current = false;
-  }, [buildingId, roomId, date]);
+  }, [buildingId, roomId, date, roomPage]);
 
   const roomIsAvailable = !roomsLoading && rooms.some(room => String(room.roomId) === roomId);
   useEffect(() => {
@@ -350,6 +368,48 @@ function TourReservationForm({
   );
   const reservationMessage = submitError || (expiredSelection ? '선택한 방문 시간이 시작되었습니다. 다른 시간을 선택해 주세요.' : '');
 
+  const roomPicker = (
+    <div className={styles.formGroup}>
+      {roomsLoading && <p className={styles.mutedMsg}>방 목록 조회 중…</p>}
+      {roomsError && <p className={styles.errMsg} role="alert">{roomsError}</p>}
+      <label className={styles.label} htmlFor={roomSelectId}>방 선택</label>
+      {selectedRoomInfo && (
+        <p className={styles.autoSelectedBadge}>🏠 자동 선택: {selectedRoomInfo.roomNo}호</p>
+      )}
+      <select
+        className={styles.select}
+        id={roomSelectId}
+        value={roomId}
+        onChange={selectRoom}
+        disabled={!selectedBuilding || roomsLoading}
+      >
+        <option value="">선택하세요</option>
+        {rooms.map(room => <option key={room.roomId} value={room.roomId}>{room.roomNo}호</option>)}
+      </select>
+      {roomPageCount > 1 && (
+        <nav className={styles.roomPages} aria-label="방 목록 페이지">
+          <button
+            className={styles.refreshBtn}
+            type="button"
+            disabled={roomsLoading || roomPage <= 1}
+            onClick={() => setRoomPage(roomPage - 1)}
+          >
+            이전 방 목록
+          </button>
+          <span aria-live="polite">{roomPage} / {roomPageCount}</span>
+          <button
+            className={styles.refreshBtn}
+            type="button"
+            disabled={roomsLoading || roomPage >= roomPageCount}
+            onClick={() => setRoomPage(roomPage + 1)}
+          >
+            다음 방 목록
+          </button>
+        </nav>
+      )}
+    </div>
+  );
+
   // ── 인라인 모드: 팝업 안에서 폼만 렌더 ───────────────────────
   if (inlineMode) {
     return (
@@ -413,31 +473,7 @@ function TourReservationForm({
             </div>
           </div>
 
-          {roomsLoading && <p className={styles.mutedMsg}>방 목록 조회 중…</p>}
-          {roomsError && <p className={styles.errMsg} role="alert">{roomsError}</p>}
-
-          <div className={styles.formGroup}>
-            <label className={styles.label} htmlFor={roomSelectId}>방 선택</label>
-            {selectedRoomInfo && (
-              <p className={styles.autoSelectedBadge}>
-                🏠 자동 선택: {`${selectedRoomInfo.roomNo}호`}
-              </p>
-            )}
-            <select
-              className={styles.select}
-              id={roomSelectId}
-              value={roomId}
-              onChange={selectRoom}
-              disabled={!selectedBuilding || roomsLoading}
-            >
-              <option value="">선택하세요</option>
-              {rooms.map((r) => (
-                <option key={r.roomId} value={r.roomId}>
-                  {r.roomNo}호
-                </option>
-              ))}
-            </select>
-          </div>
+          {roomPicker}
 
           <div className={styles.formGroup}>
             <label className={styles.label}>
@@ -722,31 +758,7 @@ function TourReservationForm({
             </div>
           </div>
 
-          {roomsLoading && <p className={styles.mutedMsg}>방 목록 조회 중…</p>}
-          {roomsError && <p className={styles.errMsg} role="alert">{roomsError}</p>}
-
-          <div className={styles.formGroup}>
-            <label className={styles.label} htmlFor={roomSelectId}>방 선택</label>
-            {selectedRoomInfo && (
-              <p className={styles.autoSelectedBadge}>
-                🏠 자동 선택: {`${selectedRoomInfo.roomNo}호`}
-              </p>
-            )}
-            <select
-              className={styles.select}
-              id={roomSelectId}
-              value={roomId}
-              onChange={selectRoom}
-              disabled={!selectedBuilding || roomsLoading}
-            >
-              <option value="">선택하세요</option>
-              {rooms.map((r) => (
-                <option key={r.roomId} value={r.roomId}>
-                  {r.roomNo}호
-                </option>
-              ))}
-            </select>
-          </div>
+          {roomPicker}
 
           <div className={styles.formGroup}>
             <label className={styles.label}>
