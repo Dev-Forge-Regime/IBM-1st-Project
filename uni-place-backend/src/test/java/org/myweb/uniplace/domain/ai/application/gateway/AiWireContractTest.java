@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -50,6 +51,7 @@ import org.myweb.uniplace.domain.property.repository.RoomRepository;
 import org.myweb.uniplace.domain.property.repository.SpaceRepository;
 import org.myweb.uniplace.domain.reservation.application.SpaceSlotAvailability;
 import org.myweb.uniplace.domain.reservation.application.TourCredentialAttempts;
+import org.myweb.uniplace.domain.reservation.application.TourPinProtection;
 import org.myweb.uniplace.domain.reservation.domain.entity.TourReservationEntity;
 import org.myweb.uniplace.domain.reservation.domain.enums.SpaceReservationStatus;
 import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
@@ -331,22 +333,24 @@ class AiWireContractTest {
         var tour = mock(TourReservationEntity.class);
         when(tour.getTourSt()).thenReturn(TourStatus.requested);
         when(tour.getTourStartAt()).thenReturn(LocalDateTime.of(2040, 1, 3, 10, 0));
-        when(tours.findByTourContactNormalizedAndTourPwd("01000000901", "synthetic-tour-code",
-            PageRequest.of(0, 10))).thenReturn(new PageImpl<>(List.of(tour)));
+        var pinProtection = new TourPinProtection("v1:" + Base64.getEncoder().encodeToString(new byte[32]), "v1");
+        var tokens = pinProtection.lookupTokens("01000000901", "7085");
+        when(tours.findByCredentials("01000000901", "7085", tokens, null, PageRequest.of(0, 10)))
+            .thenReturn(new PageImpl<>(List.of(tour)));
         var outbound = new AtomicReference<AiGatewayRequest>();
         var useCase = new MyTourUseCase(enriched -> {
             outbound.set(enriched);
             return gateway.execute(enriched);
-        }, tours, attempts);
+        }, tours, attempts, pinProtection);
 
         var response = useCase.execute(request(MY_TOUR, Map.of("slots", Map.of(
-            "tourTel", "010-0000-0901", "tour_pwd", "synthetic-tour-code"
+            "tourTel", "010-0000-0901", "tour_pwd", "7085"
         ))));
         assertThat(response.getAnswer()).contains("2040-01-03T10:00");
         assertThat(response.getMetadata()).containsEntry("count", 1);
         assertThat(outbound.get().getSlots()).containsOnlyKeys("items");
         assertThat(json.valueToTree(outbound.get()).toString())
-            .doesNotContain("01000000901", "010-0000-0901", "synthetic-tour-code");
+            .doesNotContain("01000000901", "010-0000-0901", "7085", tokens.getFirst());
 
         var missing = useCase.execute(request(MY_TOUR, Map.of("slots", Map.of("tourTel", "01000000901"))));
         assertThat(missing.getAnswer()).contains("전화번호와 비밀번호가 필요합니다");
@@ -356,7 +360,7 @@ class AiWireContractTest {
         doThrow(new BusinessException(ErrorCode.TOUR_CREDENTIAL_ATTEMPTS_EXCEEDED))
             .when(attempts).check("01000000901");
         assertThatThrownBy(() -> useCase.execute(request(MY_TOUR, Map.of(
-            "tourTel", "01000000901", "tourPwd", "synthetic-tour-code"
+            "tourTel", "01000000901", "tourPwd", "7085"
         )))).isInstanceOfSatisfying(BusinessException.class,
             error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.TOUR_CREDENTIAL_ATTEMPTS_EXCEEDED));
         assertThat(outbound.get().getSlots()).containsOnlyKeys("guide");
