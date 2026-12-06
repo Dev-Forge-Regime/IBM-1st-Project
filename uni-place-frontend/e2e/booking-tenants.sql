@@ -112,6 +112,12 @@ VALUES (8000, 9003, TIMESTAMP(DATE(UTC_TIMESTAMP() + INTERVAL 9 HOUR) + INTERVAL
         TIMESTAMP(DATE(UTC_TIMESTAMP() + INTERVAL 9 HOUR) + INTERVAL 29 DAY, '10:00:00'),
         '이전 방문 시간 검증', '010-9990-8017', 'confirmed', '3150');
 
+INSERT INTO room_reservation (tour_id, building_id, room_id, tour_start_at, tour_end_at, tour_nm, tour_tel, tour_st, tour_pwd)
+VALUES (96100, 8000, 9001, TIMESTAMP(CURDATE() - INTERVAL 1 DAY, '11:00:00'),
+        TIMESTAMP(CURDATE() - INTERVAL 1 DAY, '12:00:00'), '지난 방문 검증', '010-9990-8210', 'requested', '8210'),
+       (96101, 8000, 9202, TIMESTAMP(CURDATE() + INTERVAL 40 DAY, '11:00:00'),
+        TIMESTAMP(CURDATE() + INTERVAL 40 DAY, '12:00:00'), '계약된 방 방문 검증', '010-9990-8211', 'cancelled', '8211');
+
 INSERT INTO space_reservations (building_id, space_id, user_id, sr_start_at, sr_end_at, sr_no_people, sr_st)
 WITH RECURSIVE fixture_days(days_ago) AS (
     SELECT 1 UNION ALL SELECT days_ago + 1 FROM fixture_days WHERE days_ago < 12
