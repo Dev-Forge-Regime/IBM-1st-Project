@@ -68,4 +68,7 @@ public class Inspection extends BaseTimeEntity {
     /** 점검 메모 (관리자 직접 입력) */
     @Column(name = "inspection_memo", length = 1000)
     private String inspectionMemo;
+
+    @Column(name = "ai_summary", length = 1000)
+    private String aiSummary;
 }

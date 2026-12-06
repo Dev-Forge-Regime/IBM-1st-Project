@@ -2,6 +2,9 @@ package org.myweb.uniplace.domain.ai.application.gateway;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -37,6 +40,7 @@ import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
 import org.myweb.uniplace.domain.file.application.AiDocumentAccess;
+import org.myweb.uniplace.domain.inspection.domain.infrastructure.InspectionAiClient;
 import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentResponse;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
@@ -364,6 +368,30 @@ class AiWireContractTest {
         )))).isInstanceOfSatisfying(BusinessException.class,
             error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.TOUR_CREDENTIAL_ATTEMPTS_EXCEEDED));
         assertThat(outbound.get().getSlots()).containsOnlyKeys("guide");
+    }
+
+    @Test
+    void inspectionPhotosPreserveTheFirstAndUnchangedResultsAndIdentifyTheInvalidInput() throws Exception {
+        var image = new BufferedImage(12, 12, BufferedImage.TYPE_INT_RGB);
+        var output = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", output);
+        String png = Base64.getEncoder().encodeToString(output.toByteArray());
+        var inspectionClient = new InspectionAiClient(new AiClientConfig().aiInspectionRestClient(client));
+
+        var first = inspectionClient.compare(null, png, "room", 10);
+        assertThat(first.isFirstInspection()).isTrue();
+        assertThat(first.detectedIssues()).isEmpty();
+        var unchanged = inspectionClient.compare(png, png, "room", 10);
+        assertThat(unchanged.isFirstInspection()).isFalse();
+        assertThat(unchanged.hasSignificantChange()).isFalse();
+        assertThat(unchanged.changePercent()).isZero();
+
+        assertThatThrownBy(() -> inspectionClient.compare(null, "cGhvdG8=", "room", 10))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.INSPECTION_INVALID_IMAGE));
+        assertThatThrownBy(() -> inspectionClient.compare("cGhvdG8=", png, "room", 10))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.INSPECTION_INVALID_BASELINE));
     }
 
     @Test

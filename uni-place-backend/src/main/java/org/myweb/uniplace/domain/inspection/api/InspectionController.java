@@ -62,6 +62,13 @@ public class InspectionController {
         return ResponseEntity.ok(ApiResponse.ok(inspectionService.getInspection(inspectionId)));
     }
 
+    @PostMapping("/{inspectionId}/retry")
+    public ResponseEntity<ApiResponse<InspectionDetailResponse>> retryAnalysis(
+            @PathVariable("inspectionId") Integer inspectionId
+    ) {
+        return ResponseEntity.ok(ApiResponse.ok(inspectionService.retryAnalysis(inspectionId)));
+    }
+
     /**
      * GET /admin/inspections?page=0&size=10
      * 전체 점검 목록 조회 (최신순)
