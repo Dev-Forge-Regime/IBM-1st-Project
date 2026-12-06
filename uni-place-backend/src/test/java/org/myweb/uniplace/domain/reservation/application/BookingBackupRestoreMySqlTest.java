@@ -47,8 +47,8 @@ class BookingBackupRestoreMySqlTest {
                 """, owner, requestKey, reservation);
         before.update("""
                 INSERT INTO room_reservation
-                    (building_id, room_id, tour_start_at, tour_end_at, tour_nm, tour_tel, tour_st)
-                SELECT building_id, room_id, '2040-02-03 09:30', '2040-02-03 10:00', 'Backup visitor', ?, 'confirmed'
+                    (building_id, room_id, tour_start_at, tour_end_at, tour_nm, tour_tel, tour_st, tour_pwd)
+                SELECT building_id, room_id, '2040-02-03 09:30', '2040-02-03 10:00', 'Backup visitor', ?, 'confirmed', '0231'
                 FROM rooms WHERE building_id = ? ORDER BY room_id LIMIT 1
                 """, "010-9990-9876", building);
         before.update("""
@@ -90,10 +90,11 @@ class BookingBackupRestoreMySqlTest {
             .containsEntry("sr_st", "requested").containsEntry("sr_no_people", 2)
             .containsEntry("starts_at", "2040-02-03 10:00");
         assertThat(after.queryForMap("""
-                SELECT tour_tel, tour_contact_normalized, tour_st FROM room_reservation
+                SELECT tour_tel, tour_contact_normalized, tour_st, tour_pwd, tour_pin_token FROM room_reservation
                 WHERE tour_nm = 'Backup visitor' AND tour_start_at = '2040-02-03 09:30'
                 """)).containsEntry("tour_tel", "010-9990-9876")
-            .containsEntry("tour_contact_normalized", "01099909876").containsEntry("tour_st", "confirmed");
+            .containsEntry("tour_contact_normalized", "01099909876").containsEntry("tour_st", "confirmed")
+            .containsEntry("tour_pwd", "0231").containsEntry("tour_pin_token", null);
         var restoredDocument = after.queryForMap("""
                 SELECT f.origin_filename, d.owner_user_id, d.content, d.expires_at, d.purged_at
                 FROM files f JOIN private_ai_document_files d USING (file_id) WHERE f.file_id = ?

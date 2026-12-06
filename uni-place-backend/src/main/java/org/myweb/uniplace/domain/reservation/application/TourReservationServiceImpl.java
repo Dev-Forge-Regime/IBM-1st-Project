@@ -53,6 +53,7 @@ public class TourReservationServiceImpl implements TourReservationService {
     private final ReservationValidator reservationValidator;
     private final TourReservationConflictPolicy reservationConflictPolicy;
     private final Clock bookingClock;
+    private final TourPinProtection pinProtection;
 
     private final NotificationService notificationService;
     private final SlackNotificationService slackNotificationService;
@@ -73,7 +74,7 @@ public class TourReservationServiceImpl implements TourReservationService {
             tourReservationRepository.claimRequest(requestKey);
             Integer previousId = tourReservationRepository.findClaimedTourId(requestKey);
             if (previousId != null) {
-                return replayTour(previousId, request);
+                return replayTour(request);
             }
         }
 
@@ -108,6 +109,10 @@ public class TourReservationServiceImpl implements TourReservationService {
         );
         requireUpcoming(request.getTourStartAt());
 
+        String pinToken = pinProtection.newToken(TourContact.normalize(request.getTourTel()), request.getTourPwd());
+        if (pinToken == null && tourReservationRepository.existsByTourPinTokenIsNotNull()) {
+            throw new BusinessException(ErrorCode.TOUR_PIN_STORAGE_UNAVAILABLE);
+        }
         TourReservationEntity saved = tourReservationRepository.save(
                 TourReservationEntity.builder()
                         .building(building)
@@ -116,7 +121,8 @@ public class TourReservationServiceImpl implements TourReservationService {
                         .tourEndAt(request.getTourEndAt())
                         .tourNm(request.getTourNm())
                         .tourTel(request.getTourTel())
-                        .tourPwd(request.getTourPwd())
+                        .tourPwd(pinToken == null ? request.getTourPwd() : null)
+                        .tourPinToken(pinToken)
                         .tourSt(TourStatus.requested)
                         .build()
         );
@@ -150,15 +156,17 @@ public class TourReservationServiceImpl implements TourReservationService {
         return TourReservationResponse.fromEntity(saved);
     }
 
-    private TourReservationResponse replayTour(Integer tourId, CreateTourReservationRequest request) {
-        TourReservationEntity tour = tourReservationRepository.findById(tourId).orElseThrow();
+    private TourReservationResponse replayTour(CreateTourReservationRequest request) {
+        String phone = TourContact.normalize(request.getTourTel());
+        String pin = request.getTourPwd();
+        TourReservationEntity tour = tourReservationRepository.findTourByRequestAndCredentials(
+                request.getIdempotencyKey(), phone, pin, pinProtection.lookupTokens(phone, pin))
+                .orElseThrow(() -> new BusinessException(ErrorCode.TOUR_RESERVATION_REQUEST_KEY_CONFLICT));
         if (!Objects.equals(tour.getBuilding().getBuildingId(), request.getBuildingId())
                 || !Objects.equals(tour.getRoom().getRoomId(), request.getRoomId())
                 || !Objects.equals(tour.getTourStartAt(), request.getTourStartAt())
                 || !Objects.equals(tour.getTourEndAt(), request.getTourEndAt())
-                || !Objects.equals(tour.getTourNm(), request.getTourNm())
-                || !Objects.equals(TourContact.normalize(tour.getTourTel()), TourContact.normalize(request.getTourTel()))
-                || !Objects.equals(tour.getTourPwd(), request.getTourPwd())) {
+                || !Objects.equals(tour.getTourNm(), request.getTourNm())) {
             throw new BusinessException(ErrorCode.TOUR_RESERVATION_REQUEST_KEY_CONFLICT);
         }
         return TourReservationResponse.fromEntity(tour);
@@ -169,13 +177,12 @@ public class TourReservationServiceImpl implements TourReservationService {
     public Page<TourReservationResponse> lookup(LookupTourReservationRequest request, TourStatus status,
                                                 Pageable pageable) {
         String phone = TourContact.normalize(request.getTourTel());
-        String password = request.getTourPwd();
-        var page = status == null
-                ? tourReservationRepository.findByTourContactNormalizedAndTourPwd(phone, password, pageable)
-                : tourReservationRepository.findByTourContactNormalizedAndTourPwdAndTourSt(phone, password, status, pageable);
+        String pin = request.getTourPwd();
+        List<String> tokens = pinProtection.lookupTokens(phone, pin);
+        var page = tourReservationRepository.findByCredentials(phone, pin, tokens, status, pageable);
 
         if (page.isEmpty()
-                && (status == null || !tourReservationRepository.existsByTourContactNormalizedAndTourPwd(phone, password))) {
+                && (status == null || !tourReservationRepository.existsByCredentials(phone, pin, tokens))) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
@@ -185,8 +192,10 @@ public class TourReservationServiceImpl implements TourReservationService {
     @Override
     @Transactional(readOnly = true)
     public TourReservationResponse recover(RecoverTourReservationRequest request) {
+        String phone = TourContact.normalize(request.getTourTel());
+        String pin = request.getTourPwd();
         return tourReservationRepository.findTourByRequestAndCredentials(
-                request.getIdempotencyKey(), TourContact.normalize(request.getTourTel()), request.getTourPwd())
+                request.getIdempotencyKey(), phone, pin, pinProtection.lookupTokens(phone, pin))
                 .map(TourReservationResponse::fromEntity)
                 .orElseThrow(() -> new BusinessException(ErrorCode.TOUR_RESERVATION_NOT_FOUND));
     }
@@ -194,15 +203,11 @@ public class TourReservationServiceImpl implements TourReservationService {
     @Override
     public TourReservationResponse cancel(Integer tourId, CancelTourReservationRequest request) {
 
-        TourReservationEntity resv = tourReservationRepository.findByTourIdAndTourContactNormalizedAndTourPwd(
-                tourId,
-                TourContact.normalize(request.getTourTel()),
-                request.getTourPwd()
-        );
-
-        if (resv == null) {
-            throw new BusinessException(ErrorCode.TOUR_RESERVATION_ALREADY_CANCELLED);
-        }
+        String phone = TourContact.normalize(request.getTourTel());
+        String pin = request.getTourPwd();
+        TourReservationEntity resv = tourReservationRepository.findByCredentialsForUpdate(
+                tourId, phone, pin, pinProtection.lookupTokens(phone, pin))
+                .orElseThrow(() -> new BusinessException(ErrorCode.TOUR_RESERVATION_ALREADY_CANCELLED));
 
         if (resv.getTourSt() == TourStatus.cancelled) {
             return TourReservationResponse.fromEntity(resv);

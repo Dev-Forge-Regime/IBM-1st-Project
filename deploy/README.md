@@ -72,3 +72,17 @@ retry key, the unique active slot rule, and the owner and bytes of an uploaded p
 The AI persistent volume holds locally generated order forms and their replay records. Run the
 test from the AI repository to verify that storage separately.
 [Order form restore check](https://github.com/Dev-Forge-Regime/uniplace-ai/blob/main/docs/AI_API_CONTRACT.md#order-form-restore-check)
+
+## Visit reservation PIN migration
+
+1. Roll out the Spring version that applies Flyway V22 and reads both PIN formats. It continues to serve existing reservations.
+2. Store a random, Base64-encoded key of at least 32 bytes in the Spring secret. Configure `TOUR_PIN_KEYS` as a comma-separated list of `version:base64` entries. Set `TOUR_PIN_WRITE_KEY` to the version for new bookings. Set these values on all Spring instances before starting the backfill. New bookings then store an HMAC verification token scoped to the normalized phone number.
+3. Set `TOUR_PIN_BACKFILL_ENABLED=true` on a Spring instance. Every minute it converts up to 100 legacy rows. The next run continues with any unconverted rows. The query below counts remaining rows.
+
+   ```sql
+   SELECT COUNT(*) FROM room_reservation WHERE tour_pin_token IS NULL AND tour_pwd IS NOT NULL;
+   ```
+
+4. Verify lookup, cancellation, and request recovery with the same visitor PINs. Use a Spring version that understands protected PINs for rollback after step 2.
+
+For key rotation, distribute the new version alongside all versions still in use before switching the write key. Keep those verification keys available while any live or restorable reservation uses them. Backups created before backfill can contain legacy PINs and are subject to the database backup retention policy.

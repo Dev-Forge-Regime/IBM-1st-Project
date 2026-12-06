@@ -20,8 +20,15 @@ import org.springframework.stereotype.Repository;
 @Repository
 public interface TourReservationRepository extends JpaRepository<TourReservationEntity, Integer> {
 
+    String MATCH_CREDENTIALS = """
+            t.tourContactNormalized = :phone
+            AND (t.tourPinToken IN :tokens OR (t.tourPinToken IS NULL AND t.tourPwd = :pin))
+            """;
+
     @EntityGraph(attributePaths = {"building", "room"})
     Optional<TourReservationEntity> findByTourId(Integer tourId);
+
+    boolean existsByTourPinTokenIsNotNull();
 
     @EntityGraph(attributePaths = {"building", "room"})
     Page<TourReservationEntity> findByTourSt(TourStatus status, Pageable pageable);
@@ -47,10 +54,11 @@ public interface TourReservationRepository extends JpaRepository<TourReservation
     @Query(value = """
             SELECT t.* FROM tour_reservation_requests req
             JOIN room_reservation t ON t.tour_id = req.tour_id
-            WHERE req.idempotency_key = :key AND t.tour_contact_normalized = :phone AND t.tour_pwd = :password
+            WHERE req.idempotency_key = :key AND t.tour_contact_normalized = :phone
+              AND (t.tour_pin_token IN (:tokens) OR (t.tour_pin_token IS NULL AND t.tour_pwd = :pin))
             """, nativeQuery = true)
     Optional<TourReservationEntity> findTourByRequestAndCredentials(@Param("key") String key,
-            @Param("phone") String phone, @Param("password") String password);
+            @Param("phone") String phone, @Param("pin") String pin, @Param("tokens") List<String> tokens);
 
     @Query("select t.room.roomId from TourReservationEntity t where t.tourId = :tourId")
     Optional<Integer> findRoomIdForStatusChange(@Param("tourId") Integer tourId);
@@ -88,23 +96,20 @@ public interface TourReservationRepository extends JpaRepository<TourReservation
             @Param("dayEnd") LocalDateTime dayEnd
     );
 
-    @EntityGraph(attributePaths = {"building", "room"})
-    Page<TourReservationEntity> findByTourContactNormalizedAndTourPwdAndTourSt(
-            String normalizedPhone, String tourPwd, TourStatus status, Pageable pageable);
+    @Query("select count(t) > 0 from TourReservationEntity t where " + MATCH_CREDENTIALS)
+    boolean existsByCredentials(@Param("phone") String phone, @Param("pin") String pin,
+            @Param("tokens") List<String> tokens);
 
-    boolean existsByTourContactNormalizedAndTourPwd(String normalizedPhone, String tourPwd);
-
-    // 전체 상태 조회 (취소/완료 포함)
     @EntityGraph(attributePaths = {"building", "room"})
-    Page<TourReservationEntity> findByTourContactNormalizedAndTourPwd(
-            String normalizedPhone,
-            String tourPwd,
-            Pageable pageable
-    );
+    @Query("select t from TourReservationEntity t where " + MATCH_CREDENTIALS
+            + " and (:status is null or t.tourSt = :status)")
+    Page<TourReservationEntity> findByCredentials(@Param("phone") String phone, @Param("pin") String pin,
+            @Param("tokens") List<String> tokens, @Param("status") TourStatus status, Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    TourReservationEntity findByTourIdAndTourContactNormalizedAndTourPwd(
-            Integer tourId, String normalizedPhone, String tourPwd);
+    @Query("select t from TourReservationEntity t where t.tourId = :tourId and " + MATCH_CREDENTIALS)
+    Optional<TourReservationEntity> findByCredentialsForUpdate(@Param("tourId") Integer tourId,
+            @Param("phone") String phone, @Param("pin") String pin, @Param("tokens") List<String> tokens);
     
     @Modifying
     @Query(value = """
