@@ -91,19 +91,7 @@ public class TourReservationServiceImpl implements TourReservationService {
         Room room = roomRepository.findByIdForTourBooking(request.getRoomId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
 
-        // ✅ 삭제된 방으로 투어 예약 불가
-        if (room.isDeleted()) {
-            throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
-        }
-
-        if (room.getBuilding() == null || !building.getBuildingId().equals(room.getBuilding().getBuildingId())) {
-            throw new BusinessException(ErrorCode.TOUR_RESERVATION_BUILDING_ROOM_MISMATCH);
-        }
-
-        if (room.getRoomSt() != RoomStatus.available) {
-            throw new BusinessException(ErrorCode.TOUR_RESERVATION_ROOM_UNAVAILABLE);
-        }
-
+        requireBookableRoom(room, building);
         requireUpcoming(request.getTourStartAt());
 
         reservationConflictPolicy.validateDuplicateTelTime(
@@ -117,6 +105,7 @@ public class TourReservationServiceImpl implements TourReservationService {
                 request.getTourStartAt(),
                 request.getTourEndAt()
         );
+        requireUpcoming(request.getTourStartAt());
 
         TourReservationEntity saved = tourReservationRepository.save(
                 TourReservationEntity.builder()
@@ -244,14 +233,27 @@ public class TourReservationServiceImpl implements TourReservationService {
     public void adminChangeStatus(Integer tourId, TourStatus status) {
         Integer roomId = tourReservationRepository.findRoomIdForStatusChange(tourId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.TOUR_STATUS_NOT_FOUND));
-        roomRepository.findByIdForTourBooking(roomId)
+        Room room = roomRepository.findByIdForTourBooking(roomId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
         TourReservationEntity booking = tourReservationRepository.findByIdForUpdate(tourId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.TOUR_STATUS_NOT_FOUND));
 
-        if (INACTIVE.contains(booking.getTourSt()) && !INACTIVE.contains(status)) {
-            reservationConflictPolicy.validateDuplicateTelTime(booking.getTourTel(), booking.getTourStartAt(), booking.getTourEndAt());
-            reservationConflictPolicy.validateRoomConflict(roomId, booking.getTourStartAt(), booking.getTourEndAt());
+        if (booking.getTourSt() == status) {
+            return;
+        }
+        if (!INACTIVE.contains(status)) {
+            requireUpcoming(booking.getTourStartAt());
+            Building building = booking.getBuilding();
+            if (building.isDeleted()) {
+                throw new BusinessException(ErrorCode.BUILDING_NOT_FOUND);
+            }
+            requireBookableRoom(room, building);
+            if (INACTIVE.contains(booking.getTourSt())) {
+                reservationConflictPolicy.validateDuplicateTelTime(
+                        booking.getTourTel(), booking.getTourStartAt(), booking.getTourEndAt());
+                reservationConflictPolicy.validateRoomConflict(roomId, booking.getTourStartAt(), booking.getTourEndAt());
+                requireUpcoming(booking.getTourStartAt());
+            }
         }
         booking.setTourSt(status);
     }
@@ -322,6 +324,18 @@ public class TourReservationServiceImpl implements TourReservationService {
     private void requireUpcoming(LocalDateTime startAt) {
         if (!startAt.isAfter(LocalDateTime.now(bookingClock))) {
             throw new BusinessException(ErrorCode.TOUR_RESERVATION_STARTED);
+        }
+    }
+
+    private void requireBookableRoom(Room room, Building building) {
+        if (room.isDeleted()) {
+            throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
+        }
+        if (room.getBuilding() == null || !building.getBuildingId().equals(room.getBuilding().getBuildingId())) {
+            throw new BusinessException(ErrorCode.TOUR_RESERVATION_BUILDING_ROOM_MISMATCH);
+        }
+        if (room.getRoomSt() != RoomStatus.available) {
+            throw new BusinessException(ErrorCode.TOUR_RESERVATION_ROOM_UNAVAILABLE);
         }
     }
 }

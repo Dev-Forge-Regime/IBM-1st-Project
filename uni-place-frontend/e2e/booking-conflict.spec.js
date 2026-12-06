@@ -1178,6 +1178,35 @@ test('opens older tours from admin links and filters the complete list by status
   await expect(page.getByRole('alert')).toContainText('방문 예약을 찾을 수 없습니다.');
 });
 
+test('keeps elapsed and unavailable visits from being confirmed by an administrator', async ({ page }) => {
+  const token = await login(page, 'booking-admin');
+  const headers = { Authorization: 'Bearer ' + token };
+  const dialog = page.getByRole('dialog', { name: '투어예약 상태 변경' });
+  const cases = [
+    { id: 96100, status: 'requested', error: 'TOUR_RSV_409_STARTED', http: 409, message: '이미 시작된 방문 시간입니다.' },
+    { id: 96101, status: 'cancelled', error: 'TOUR_RSV_400_3', http: 400, message: '현재 예약이 불가능한 방 상태입니다.' },
+  ];
+  for (const visit of cases) {
+    const details = origin + '/api/admin/tour-reservations/' + visit.id;
+    const change = origin + '/api/admin/tour-reservations/status/' + visit.id;
+    await page.goto(origin + '/admin/reservations/tours?tourId=' + visit.id);
+    await dialog.getByRole('button', { name: '확정', exact: true }).click();
+    const [rejected] = await Promise.all([
+      page.waitForResponse(response => response.url().startsWith(change + '?')),
+      dialog.getByRole('button', { name: '저장' }).click(),
+    ]);
+    expect(rejected.status()).toBe(visit.http);
+    expect((await rejected.json()).errorCode).toBe(visit.error);
+    await expect(dialog.getByRole('alert')).toContainText(visit.message);
+    expect((await (await page.request.get(details, { headers })).json()).data.tourSt).toBe(visit.status);
+
+    await dialog.getByRole('button', { name: '완료', exact: true }).click();
+    await dialog.getByRole('button', { name: '저장' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect((await (await page.request.get(details, { headers })).json()).data.tourSt).toBe('ended');
+  }
+});
+
 test('masks landlord identifiers in property responses and in the contract form', async ({ page, request }) => {
   const token = await login(page, 'booking-a');
   const contracts = await page.request.get(origin + '/api/contracts/me', {
