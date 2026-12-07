@@ -25,8 +25,24 @@ test('keeps a missing requested amount distinct from a captured zero', async () 
   render(<MyPaymentHistory inlineMode />);
   fireEvent.click(await screen.findByText('결제완료'));
   const detail = within(await screen.findByRole('table'));
+  expect(detail.queryByText('확정 환불액')).toBeNull();
   expect(detail.getByRole('row', { name: '결제 요청 금액 -' })).toBeInTheDocument();
   expect(detail.getByRole('row', { name: '실결제금액 0원' })).toBeInTheDocument();
+});
+
+test.each([['5000', '5,000원'], ['0', '0원'], [null, '-']])('shows confirmed refund %s separately from captured funds', async (refunded, display) => {
+  const payment = {
+    paymentId: 2, targetType: 'order', paymentSt: 'paid',
+    paymentAmounts: { currency: 'KRW', unit: 'major', requested: '10000', captured: '10000', refunded },
+  };
+  paymentApi.getMyPayments.mockResolvedValue({ data: { content: [payment], totalElements: 1 } });
+  paymentApi.getMyPaymentDetail.mockResolvedValue({ data: payment });
+
+  render(<MyPaymentHistory inlineMode />);
+  fireEvent.click(await screen.findByText('결제완료'));
+  const detail = within(await screen.findByRole('table'));
+  expect(detail.getByRole('row', { name: '실결제금액 10,000원' })).toBeInTheDocument();
+  expect(detail.getByRole('row', { name: `확정 환불액 ${display}` })).toBeInTheDocument();
 });
 
 test('shows Seoul time and labels a recorded payment date separately from a request date', async () => {

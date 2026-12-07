@@ -4,11 +4,11 @@ import java.math.BigDecimal;
 
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 
-public record PaymentAmounts(String currency, String unit, String requested, String captured) {
+public record PaymentAmounts(String currency, String unit, String requested, String captured, String refunded) {
 
-    public static PaymentAmounts from(Payment payment) {
+    public static PaymentAmounts from(Payment payment, BigDecimal confirmedRefund) {
         return new PaymentAmounts(payment.getCurrency(), "major",
-                decimalText(payment.getTotalPrice()), decimalText(payment.getCapturedPrice()));
+                decimalText(payment.getTotalPrice()), decimalText(payment.getCapturedPrice()), decimalText(confirmedRefund));
     }
 
     private static String decimalText(BigDecimal amount) {

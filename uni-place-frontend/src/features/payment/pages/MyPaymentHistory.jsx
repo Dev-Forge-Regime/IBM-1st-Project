@@ -144,6 +144,9 @@ function PaymentDetailModal({ payment, onClose, inlineMode }) {
       label: '실결제금액',
       value: formatMoney(getPaymentAmount(payment, 'captured'), currency),
     },
+    ...(payment.paymentAmounts && Object.hasOwn(payment.paymentAmounts, 'refunded')
+      ? [{ label: '확정 환불액', value: formatMoney(payment.paymentAmounts.refunded, currency) }]
+      : []),
     { label: '결제 수단', value: payment.provider ?? '-' },
     { label: '주문번호', value: payment.merchantUid ?? '-' },
     { label: 'PG 거래번호', value: payment.providerPaymentId ?? '-' },

@@ -13,7 +13,9 @@ import org.myweb.uniplace.domain.ai.api.dto.request.PaymentSummaryRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
-import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentResponse;
+import org.myweb.uniplace.domain.payment.api.dto.response.PaymentAmounts;
+import org.myweb.uniplace.domain.payment.application.query.PaymentAmountReader;
+import org.myweb.uniplace.domain.payment.repository.PaymentRefundRepository;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.domain.entity.ServiceGoods;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
@@ -33,7 +35,8 @@ class PaymentSummaryUseCaseTest {
     private final AiGateway gateway = mock(AiGateway.class);
     private final PaymentRepository payments = mock(PaymentRepository.class);
     private final ServiceGoodsRepository goods = mock(ServiceGoodsRepository.class);
-    private final PaymentSummaryUseCase summary = new PaymentSummaryUseCase(gateway, payments, goods);
+    private final PaymentSummaryUseCase summary = new PaymentSummaryUseCase(gateway, payments, goods,
+            new PaymentAmountReader(mock(PaymentRefundRepository.class)));
     private final ObjectMapper json = new ObjectMapper();
 
     @Test void paymentHistoryAndAiReceiveTheSameExactAmounts() throws Exception {
@@ -50,10 +53,11 @@ class PaymentSummaryUseCaseTest {
         var sent = ArgumentCaptor.forClass(AiGatewayRequest.class);
         verify(gateway).execute(sent.capture());
         var slots = json.valueToTree(sent.getValue().getSlots());
-        var amounts = json.valueToTree(MyPaymentResponse.from(payment).getPaymentAmounts());
+        var amounts = json.valueToTree(PaymentAmounts.from(payment, BigDecimal.ZERO));
         assertThat(slots.get("payment_amounts")).isEqualTo(amounts);
         assertThat(amounts.get("requested").asText()).isEqualTo("2147483648");
         assertThat(amounts.get("captured").asText()).isEqualTo("0");
+        assertThat(amounts.get("refunded").asText()).isEqualTo("0");
         assertThat(amounts.get("unit").asText()).isEqualTo("major");
         assertThat(slots.get("total_price").longValue()).isEqualTo(2147483648L);
         assertThat(slots.has("totalPrice")).isFalse();

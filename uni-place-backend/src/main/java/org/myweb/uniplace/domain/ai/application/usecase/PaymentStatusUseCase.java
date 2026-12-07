@@ -10,7 +10,7 @@ import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
-import org.myweb.uniplace.domain.payment.api.dto.response.PaymentAmounts;
+import org.myweb.uniplace.domain.payment.application.query.PaymentAmountReader;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -23,11 +23,14 @@ import org.springframework.transaction.annotation.Transactional;
 public class PaymentStatusUseCase extends AbstractForwardUseCase {
 
     private final PaymentRepository payments;
+    private final PaymentAmountReader amountReader;
     private final MonthlyChargeRepository charges;
 
-    public PaymentStatusUseCase(AiGateway aiGateway, PaymentRepository payments, MonthlyChargeRepository charges) {
+    public PaymentStatusUseCase(AiGateway aiGateway, PaymentRepository payments, MonthlyChargeRepository charges,
+                                  PaymentAmountReader amountReader) {
         super(aiGateway);
         this.payments = payments;
+        this.amountReader = amountReader;
         this.charges = charges;
     }
 
@@ -53,7 +56,7 @@ public class PaymentStatusUseCase extends AbstractForwardUseCase {
         facts.put("chargeStatus", chargeStatus(payment, userId));
         facts.put("paidAt", payment.getPaidAt() != null ? payment.getPaidAt().toString() : null);
         facts.put("totalPrice", payment.getTotalPrice());
-        facts.put("paymentAmounts", PaymentAmounts.from(payment));
+        facts.put("paymentAmounts", amountReader.forPayment(payment));
         facts.put("paymentSource", Map.of("source", "payment", "as_of", Instant.now().toString()));
 
         return super.execute(AiGatewayRequest.builder()
