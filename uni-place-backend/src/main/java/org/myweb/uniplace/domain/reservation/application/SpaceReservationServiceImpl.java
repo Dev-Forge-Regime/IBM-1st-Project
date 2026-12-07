@@ -4,7 +4,7 @@ package org.myweb.uniplace.domain.reservation.application;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.stream.Collectors;
+import java.util.regex.Pattern;
 
 import org.myweb.uniplace.domain.property.api.dto.request.SpaceSearchRequest;
 import org.myweb.uniplace.domain.property.api.dto.response.SpaceResponse;
@@ -20,16 +20,13 @@ import org.myweb.uniplace.domain.reservation.api.dto.request.CreateSpaceReservat
 import org.myweb.uniplace.domain.reservation.api.dto.response.SpaceReservableResponse;
 import org.myweb.uniplace.domain.reservation.api.dto.response.SpaceReservationResponse;
 import org.myweb.uniplace.domain.reservation.domain.entity.SpaceReservationEntity;
-import org.myweb.uniplace.domain.reservation.domain.enums.SpaceFixedSlot;
 import org.myweb.uniplace.domain.reservation.domain.enums.SpaceReservationStatus;
 import org.myweb.uniplace.domain.reservation.domain.policy.ReservationValidator;
 import org.myweb.uniplace.domain.reservation.domain.policy.SpaceReservationConflictPolicy;
-import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.reservation.repository.SpaceReservationRepository;
 
 import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.domain.user.domain.enums.UserRole;
-import org.myweb.uniplace.domain.user.domain.enums.UserStatus;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
 
 import org.myweb.uniplace.domain.notification.application.NotificationService;
@@ -43,6 +40,8 @@ import org.myweb.uniplace.global.slack.SlackNotificationService;
 import org.springframework.data.domain.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import lombok.RequiredArgsConstructor;
 
@@ -50,6 +49,8 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 @Transactional
 public class SpaceReservationServiceImpl implements SpaceReservationService {
+
+    private static final Pattern REQUEST_KEY = Pattern.compile("[0-9a-f]{32}");
 
     private final SpaceReservationRepository spaceReservationRepository;
     private final BuildingRepository buildingRepository;
@@ -66,8 +67,7 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
     private final NotificationService notificationService;
     private final SlackNotificationService slackNotificationService;
 
-    private static final List<SpaceReservationStatus> INACTIVE =
-            List.of(SpaceReservationStatus.cancelled, SpaceReservationStatus.ended);
+    private final SpaceSlotAvailability availability;
 
     /* =========================
        ✅ RESERVABLE
@@ -75,11 +75,56 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
 
     @Override
     @Transactional(readOnly = true)
-    public Page<SpaceReservableResponse> reservableSpaces(Integer buildingId, LocalDate date, Pageable pageable) {
+    public Page<SpaceReservableResponse> reservableSpaces(AuthUser me, Integer buildingId, LocalDate date, Pageable pageable) {
+        return reservableSpaces(me, buildingId, date, null, pageable);
+    }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Page<SpaceReservableResponse> reservableSpaces(AuthUser me, Integer buildingId, LocalDate date,
+            String spaceName, Pageable pageable) {
+        requireReservableBuilding(me, buildingId, date);
+
+        Page<SpaceResponse> spaces;
+        if (spaceName == null || spaceName.isBlank()) {
+            SpaceSearchRequest request = SpaceSearchRequest.builder().buildingId(buildingId).build();
+            spaces = spaceService.searchPage(request, pageable);
+        } else {
+            spaces = spaceRepository.findByBuilding_BuildingIdAndSpaceNmContainingIgnoreCase(
+                    buildingId, spaceName.strip(), pageable).map(SpaceResponse::fromEntity);
+        }
+
+        var availableBySpace = availability.forDay(spaces.map(SpaceResponse::getSpaceId).getContent(), date);
+        return spaces.map(space -> toReservableSpace(space, availableBySpace.get(space.getSpaceId())));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SpaceReservableResponse reservableSpace(AuthUser me, Integer buildingId, Integer spaceId, LocalDate date) {
+        requireReservableBuilding(me, buildingId, date);
+        SpaceResponse space = spaceRepository.findBySpaceIdAndBuilding_BuildingId(spaceId, buildingId)
+                .map(SpaceResponse::fromEntity)
+                .orElseThrow(() -> new BusinessException(ErrorCode.SPACE_NOT_FOUND));
+        return toReservableSpace(space, availability.forDay(List.of(spaceId), date).get(spaceId));
+    }
+
+    private SpaceReservableResponse toReservableSpace(SpaceResponse space,
+            List<SpaceReservableResponse.TimeSlotResponse> slots) {
+        return SpaceReservableResponse.builder()
+                .buildingId(space.getBuildingId())
+                .spaceId(space.getSpaceId())
+                .spaceNm(space.getSpaceNm())
+                .spaceCapacity(space.getSpaceCapacity())
+                .availableSlots(slots)
+                .build();
+    }
+
+    private void requireReservableBuilding(AuthUser me, Integer buildingId, LocalDate date) {
         if (buildingId == null || date == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
+
+        requireBookingContract(requireRegisteredIdentity(me), buildingId, date);
 
         Building reservableBuilding = buildingRepository.findById(buildingId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.BUILDING_NOT_FOUND));
@@ -88,50 +133,6 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
         if (reservableBuilding.isDeleted()) {
             throw new BusinessException(ErrorCode.BUILDING_NOT_FOUND);
         }
-
-        SpaceSearchRequest request = SpaceSearchRequest.builder()
-                .buildingId(buildingId)
-                .build();
-
-        Page<SpaceResponse> spaces = spaceService.searchPage(request, pageable);
-
-        LocalDateTime dayStart = date.atStartOfDay();
-        LocalDateTime dayEnd = date.plusDays(1).atStartOfDay();
-
-        return spaces.map(s -> {
-            Integer spaceId = s.getSpaceId();
-
-            List<SpaceReservationEntity> reserved = spaceReservationRepository.findActiveInDayRange(
-                    spaceId,
-                    INACTIVE,
-                    dayStart,
-                    dayEnd
-            );
-
-            Set<String> reservedKeys = reserved.stream()
-                    .map(e -> key(e.getSrStartAt(), e.getSrEndAt()))
-                    .collect(Collectors.toSet());
-
-            List<SpaceReservableResponse.TimeSlotResponse> available = Arrays.stream(SpaceFixedSlot.values())
-                    .map(slot -> {
-                        LocalDateTime startAt = LocalDateTime.of(date, slot.getStart());
-                        LocalDateTime endAt = LocalDateTime.of(date, slot.getEnd());
-                        return SpaceReservableResponse.TimeSlotResponse.builder()
-                                .label(slot.label())
-                                .startAt(startAt)
-                                .endAt(endAt)
-                                .build();
-                    })
-                    .filter(ts -> !reservedKeys.contains(key(ts.getStartAt(), ts.getEndAt())))
-                    .toList();
-
-            return SpaceReservableResponse.builder()
-                    .buildingId(buildingId)
-                    .spaceId(spaceId)
-                    .spaceNm(s.getSpaceNm())
-                    .availableSlots(available)
-                    .build();
-        });
     }
 
     /* =========================
@@ -141,29 +142,12 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
     @Override
     public SpaceReservationResponse create(AuthUser me, CreateSpaceReservationRequest request) {
 
-        if (me == null || me.getUserId() == null) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        }
-
-        User user = userRepository.findById(me.getUserId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
+        User user = requireActiveAccount(me);
 
         // ✅ tenant만 예약 가능
         if (user.getUserRole() != UserRole.tenant) {
             throw new BusinessException(ErrorCode.SPACE_RESERVATION_TENANT_ONLY);
         }
-        if (user.getUserSt() != UserStatus.active || "Y".equalsIgnoreCase(user.getDeleteYN())) {
-            throw new BusinessException(ErrorCode.SPACE_RESERVATION_USER_INACTIVE);
-        }
-
-        // ✅ 같은 건물에 active 계약이 있는 입주자만 예약 가능
-        boolean hasActiveContract = contractRepository.existsActiveContractByUserAndBuilding(
-                me.getUserId(), request.getBuildingId(), ContractStatus.active
-        );
-        if (!hasActiveContract) {
-            throw new BusinessException(ErrorCode.SPACE_RESERVATION_BUILDING_MISMATCH);
-        }
-
         if (request == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
@@ -174,6 +158,18 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
         if (request.getSrNoPeople() == null || request.getSrNoPeople() < 1) {
             throw new BusinessException(ErrorCode.SPACE_RESERVATION_PEOPLE_INVALID);
         }
+
+        String requestKey = request.getIdempotencyKey();
+        if (requestKey != null) {
+            // The upsert holds the request row until booking and in-app notifications commit.
+            spaceReservationRepository.claimRequest(user.getUserId(), requestKey);
+            Integer previousId = spaceReservationRepository.findClaimedReservationId(user.getUserId(), requestKey);
+            if (previousId != null) {
+                return replayReservation(previousId, request);
+            }
+        }
+
+        requireBookingContract(user.getUserId(), request.getBuildingId(), request.getSrStartAt().toLocalDate());
 
         Building building = buildingRepository.findById(request.getBuildingId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.BUILDING_NOT_FOUND));
@@ -194,6 +190,9 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
             throw new BusinessException(ErrorCode.SPACE_CAPACITY_EXCEEDED);
         }
 
+        if (!availability.canStillBook(request.getSrStartAt())) {
+            throw new BusinessException(ErrorCode.SPACE_RESERVATION_ALREADY_STARTED);
+        }
         spaceReservationConflictPolicy.validateSpaceConflict(
                 space.getSpaceId(),
                 request.getSrStartAt(),
@@ -211,6 +210,10 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
                         .srSt(SpaceReservationStatus.requested)
                         .build()
         );
+
+        if (requestKey != null) {
+            spaceReservationRepository.recordCreatedReservation(user.getUserId(), requestKey, saved.getReservationId());
+        }
 
         // =========================
         // 알림(여기 라인에 넣기) - 예약 생성 직후
@@ -241,14 +244,42 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
                 "/admin/space-reservations"
         );
         
-        slackNotificationService.sendSpaceReservationAlert(
-        	    saved.getReservationId(),
-        	    user.getUserId(),
-        	    space.getSpaceNm(),
-        	    timeMsg
-        );
+        Integer reservationId = saved.getReservationId();
+        String userId = user.getUserId();
+        String spaceName = space.getSpaceNm();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                slackNotificationService.sendSpaceReservationAlert(reservationId, userId, spaceName, timeMsg);
+            }
+        });
 
         return SpaceReservationResponse.fromEntity(saved);
+    }
+
+    private SpaceReservationResponse replayReservation(Integer reservationId, CreateSpaceReservationRequest request) {
+        // A locking read sees the original reservation even if this transaction started before it committed.
+        SpaceReservationEntity original = spaceReservationRepository.findByIdForUpdate(reservationId).orElseThrow();
+        if (!Objects.equals(original.getBuilding().getBuildingId(), request.getBuildingId())
+                || !Objects.equals(original.getSpace().getSpaceId(), request.getSpaceId())
+                || !original.getSrStartAt().equals(request.getSrStartAt())
+                || !original.getSrEndAt().equals(request.getSrEndAt())
+                || !Objects.equals(original.getSrNoPeople(), request.getSrNoPeople())) {
+            throw new BusinessException(ErrorCode.SPACE_RESERVATION_REQUEST_KEY_CONFLICT);
+        }
+        return SpaceReservationResponse.fromEntity(original);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SpaceReservationResponse findByRequestKey(AuthUser me, String key) {
+        User owner = requireActiveAccount(me);
+        if (key == null || !REQUEST_KEY.matcher(key).matches()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
+        return spaceReservationRepository.findReservationByRequestKey(owner.getUserId(), key)
+                .map(SpaceReservationResponse::fromEntity)
+                .orElseThrow(() -> new BusinessException(ErrorCode.SPACE_RESERVATION_NOT_FOUND));
     }
 
     /* =========================
@@ -258,19 +289,14 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
     @Override
     public SpaceReservationResponse cancel(AuthUser me, Integer reservationId) {
 
-        if (me == null || me.getUserId() == null) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        }
+        User owner = requireActiveAccount(me);
         if (reservationId == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
-        SpaceReservationEntity e = spaceReservationRepository.findById(reservationId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.BAD_REQUEST));
-
-        if (e.getUser() == null || !me.getUserId().equals(e.getUser().getUserId())) {
-            throw new BusinessException(ErrorCode.SPACE_RESERVATION_ACCESS_DENIED);
-        }
+        SpaceReservationEntity e = spaceReservationRepository.findByReservationIdAndUser_UserId(
+                reservationId, owner.getUserId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.SPACE_RESERVATION_ACCESS_DENIED));
 
         if (e.getSrSt() == SpaceReservationStatus.cancelled || e.getSrSt() == SpaceReservationStatus.ended) {
             return SpaceReservationResponse.fromEntity(e);
@@ -315,16 +341,12 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
 
     @Override
     @Transactional(readOnly = true)
-    public Page<SpaceReservationResponse> myReservations(AuthUser me, Pageable pageable) {
+    public Page<SpaceReservationResponse> myReservations(AuthUser me, SpaceReservationStatus status, Pageable pageable) {
 
-        if (me == null || me.getUserId() == null) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        }
-
-        Page<SpaceReservationEntity> page = spaceReservationRepository.findByUser_UserId(
-                me.getUserId(),
-                pageable
-        );
+        User owner = requireActiveAccount(me);
+        Page<SpaceReservationEntity> page = status == null
+                ? spaceReservationRepository.findByUser_UserId(owner.getUserId(), pageable)
+                : spaceReservationRepository.findByUser_UserIdAndSrSt(owner.getUserId(), status, pageable);
 
         return page.map(SpaceReservationResponse::fromEntity);
     }
@@ -381,7 +403,7 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
         requireAdmin(me);
         if (reservationId == null) throw new BusinessException(ErrorCode.BAD_REQUEST);
 
-        SpaceReservationEntity e = spaceReservationRepository.findById(reservationId)
+        SpaceReservationEntity e = spaceReservationRepository.findByIdForUpdate(reservationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.SPACE_RESERVATION_NOT_FOUND));
 
         if (e.getSrSt() == SpaceReservationStatus.confirmed) {
@@ -416,7 +438,7 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
         requireAdmin(me);
         if (reservationId == null) throw new BusinessException(ErrorCode.BAD_REQUEST);
 
-        SpaceReservationEntity e = spaceReservationRepository.findById(reservationId)
+        SpaceReservationEntity e = spaceReservationRepository.findByIdForUpdate(reservationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.SPACE_RESERVATION_NOT_FOUND));
 
         if (e.getSrSt() == SpaceReservationStatus.ended) {
@@ -438,7 +460,7 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
         requireAdmin(me);
         if (reservationId == null) throw new BusinessException(ErrorCode.BAD_REQUEST);
 
-        SpaceReservationEntity e = spaceReservationRepository.findById(reservationId)
+        SpaceReservationEntity e = spaceReservationRepository.findByIdForUpdate(reservationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.SPACE_RESERVATION_NOT_FOUND));
 
         if (e.getSrSt() == SpaceReservationStatus.cancelled) {
@@ -471,23 +493,37 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
         return SpaceReservationResponse.fromEntity(e);
     }
 
-    private void requireAdmin(AuthUser me) {
-        if (me == null || me.getUserId() == null) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+    private void requireBookingContract(String userId, Integer buildingId, LocalDate date) {
+        if (buildingId == null) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
-
-        User user = userRepository.findById(me.getUserId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
-
-        if (user.getUserRole() != UserRole.admin) {
-            throw new BusinessException(ErrorCode.SPACE_RESERVATION_TENANT_ONLY);
-        }
-        if (user.getUserSt() != UserStatus.active || "Y".equalsIgnoreCase(user.getDeleteYN())) {
-            throw new BusinessException(ErrorCode.SPACE_RESERVATION_USER_INACTIVE);
+        if (contractRepository.findSpaceBookingContract(userId, buildingId, date).isEmpty()) {
+            throw new BusinessException(ErrorCode.SPACE_RESERVATION_BUILDING_MISMATCH);
         }
     }
 
-    private static String key(LocalDateTime startAt, LocalDateTime endAt) {
-        return startAt + "|" + endAt;
+    private String requireRegisteredIdentity(AuthUser me) {
+        if (me == null || me.getUserId() == null || me.getUserId().isBlank()) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        if ("guest".equalsIgnoreCase(me.getRole())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        return me.getUserId();
+    }
+
+    private User requireActiveAccount(AuthUser me) {
+        User user = userRepository.findById(requireRegisteredIdentity(me))
+                .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED));
+        if (!user.canLogin()) {
+            throw new BusinessException(ErrorCode.SPACE_RESERVATION_USER_INACTIVE);
+        }
+        return user;
+    }
+
+    private void requireAdmin(AuthUser me) {
+        if (requireActiveAccount(me).getUserRole() != UserRole.admin) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
     }
 }

@@ -1,11 +1,10 @@
 package org.myweb.uniplace.domain.payment.application;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
-import org.myweb.uniplace.domain.commerce.application.OrderService;
 import org.myweb.uniplace.domain.commerce.application.RoomServiceOrderService;
 import org.myweb.uniplace.domain.commerce.domain.entity.Order;
 import org.myweb.uniplace.domain.commerce.repository.RoomServiceOrderRepository;
@@ -45,6 +44,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.math.BigDecimal;
 import java.net.URLEncoder;
@@ -63,10 +63,8 @@ public class PaymentServiceImpl implements PaymentService {
     private static final Logger log = LoggerFactory.getLogger(PaymentServiceImpl.class);
 
     private static final String ST_READY = "ready";
-    private static final String ST_PENDING = "pending";
     private static final String ST_PAID = "paid";
     private static final String ST_CANCELLED = "cancelled";
-    private static final String ST_FAILED = "failed";
 
     private static final String TARGET_TYPE_ORDER = "order";
     private static final String TARGET_TYPE_MONTHLY_CHARGE = "monthly_charge";
@@ -84,12 +82,13 @@ public class PaymentServiceImpl implements PaymentService {
     private final ObjectMapper objectMapper;
     private final RoomServiceOrderService roomServiceOrderService;
     private final RoomServiceOrderRepository roomServiceOrderRepository;
-    private final OrderService orderService;
+    private final PaymentOrderService paymentOrders;
 
     @Value("${app.baseUrl:}")
     private String appBaseUrl;
 
     @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PaymentPrepareResponse prepare(String userId, PaymentPrepareRequest request) {
         validatePrepareRequest(request);
         String requestedProvider = normalizeProvider(request.getProvider());
@@ -101,15 +100,13 @@ public class PaymentServiceImpl implements PaymentService {
         String idempotencyKey = blankToNull(request.getIdempotencyKey());
 
         Payment existingByTarget = paymentRepository
-            .findTopByUserIdAndTargetTypeAndTargetIdAndPaymentStInOrderByPaymentIdDesc(
-                userId,
-                target.targetType(),
-                target.targetId(),
-                java.util.List.of(ST_READY, ST_PENDING)
-            )
+            .findOpenForPreparation(userId, target.targetType(), target.targetId())
             .orElse(null);
-        if (existingByTarget != null && sameProvider(existingByTarget.getProvider(), requestedProvider)) {
-            return reissueReadyForExisting(existingByTarget, target.itemName());
+        if (existingByTarget != null) {
+            checkCanReissue(existingByTarget);
+            if (sameProvider(existingByTarget.getProvider(), requestedProvider)) {
+                return reissueReadyForExisting(existingByTarget, target.itemName());
+            }
         }
 
         if (idempotencyKey != null) {
@@ -212,6 +209,7 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PaymentPrepareResponse prepareMonthlyChargeBatch(String userId, PaymentPrepareMonthlyBatchRequest request) {
         if (request == null || request.getServiceGoodsId() == null || !hasText(request.getProvider())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
@@ -256,6 +254,7 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(ErrorCode.BILLING_CHARGE_ALREADY_PAID);
         }
 
+        checkChargesUnderReview(userId, payableChargeIds);
         validateServiceGoodsMapping(request.getServiceGoodsId(), TARGET_TYPE_MONTHLY_CHARGE);
         String idempotencyKey = MONTHLY_BATCH_IDEMPOTENCY_PREFIX
             + requestedProvider
@@ -367,7 +366,8 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     private PaymentPrepareResponse reissueReadyForExisting(Payment payment, String itemName) {
-        if (!ST_READY.equalsIgnoreCase(payment.getPaymentSt()) && !ST_PENDING.equalsIgnoreCase(payment.getPaymentSt())) {
+        checkCanReissue(payment);
+        if (!payment.isAwaitingApproval()) {
             payment.markReady();
             paymentRepository.save(payment);
         }
@@ -380,10 +380,11 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     @Override
-    public void recordReturnedParams(Integer paymentId, String returnedParamsJson) {
+    public void recordReturnedParams(Integer paymentId, String merchantUid, String returnedParamsJson) {
         if (paymentId == null || !hasText(returnedParamsJson)) {
             return;
         }
+        getPaymentForCallback(paymentId, merchantUid);
         paymentIntentRepository
             .findTopByPaymentIdOrderByPaymentIntentIdDesc(paymentId)
             .ifPresent(intent -> intent.markReturned(returnedParamsJson));
@@ -393,7 +394,7 @@ public class PaymentServiceImpl implements PaymentService {
     public void cancelFromCallback(Integer paymentId, String merchantUid) {
         Payment payment = getPaymentForCallback(paymentId, merchantUid);
 
-        if (ST_PAID.equalsIgnoreCase(payment.getPaymentSt())) {
+        if (!payment.isAwaitingApproval()) {
             return;
         }
 
@@ -405,14 +406,14 @@ public class PaymentServiceImpl implements PaymentService {
         paymentRepository.save(payment);
 
         // 연결된 Order/RoomServiceOrder도 취소 처리
-        cancelLinkedOrder(payment);
+        paymentOrders.cancel(payment);
     }
 
     @Override
     public void failFromCallback(Integer paymentId, String merchantUid, String failCode, String failMessage) {
         Payment payment = getPaymentForCallback(paymentId, merchantUid);
 
-        if (ST_PAID.equalsIgnoreCase(payment.getPaymentSt())) {
+        if (!payment.isAwaitingApproval()) {
             return;
         }
 
@@ -430,7 +431,7 @@ public class PaymentServiceImpl implements PaymentService {
         notifyPaymentFailKor(payment, trimMessage(failMessage));
 
         // 연결된 Order/RoomServiceOrder도 실패 처리
-        failLinkedOrder(payment);
+        paymentOrders.fail(payment);
     }
 
     private PaymentResponse approveInternal(String requesterUserId, PaymentApproveRequest request) {
@@ -438,7 +439,7 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
-        Payment payment = paymentRepository.findById(request.getPaymentId())
+        Payment payment = paymentRepository.findForUpdateById(request.getPaymentId())
             .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_NOT_FOUND));
 
         if (!hasText(requesterUserId)) {
@@ -456,6 +457,10 @@ public class PaymentServiceImpl implements PaymentService {
 
         if (ST_CANCELLED.equalsIgnoreCase(payment.getPaymentSt())) {
             throw new BusinessException(ErrorCode.PAYMENT_ALREADY_CANCELED);
+        }
+
+        if (!payment.isAwaitingApproval()) {
+            throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
         }
 
         validateTargetBeforeApprove(payment);
@@ -534,18 +539,12 @@ public class PaymentServiceImpl implements PaymentService {
 
     @Override
     public void abandonByUser(String userId, Integer paymentId) {
-        Payment payment = paymentRepository.findById(paymentId)
+        Payment payment = paymentRepository.findForUpdateById(paymentId)
             .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_NOT_FOUND));
 
         assertOwnership(userId, payment);
 
-        if (ST_PAID.equalsIgnoreCase(payment.getPaymentSt())) {
-            return; // 이미 결제 완료된 경우 무시
-        }
-        if (ST_CANCELLED.equalsIgnoreCase(payment.getPaymentSt())
-                || ST_FAILED.equalsIgnoreCase(payment.getPaymentSt())) {
-            // 이미 취소/실패된 경우 Order 실패 처리 멱등성 보장
-            failLinkedOrder(payment);
+        if (!payment.isAwaitingApproval()) {
             return;
         }
 
@@ -557,7 +556,7 @@ public class PaymentServiceImpl implements PaymentService {
         paymentRepository.save(payment);
         paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
 
-        failLinkedOrder(payment);
+        paymentOrders.fail(payment);
     }
 
     @Override
@@ -566,7 +565,7 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
-        Payment payment = paymentRepository.findById(paymentId)
+        Payment payment = paymentRepository.findForUpdateById(paymentId)
             .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_NOT_FOUND));
 
         assertOwnership(userId, payment);
@@ -575,6 +574,7 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(ErrorCode.PAYMENT_ALREADY_PAID);
         }
 
+        checkCanReissue(payment);
         payment.markReady();
         paymentRepository.save(payment);
         notifyPaymentRetryKor(payment);
@@ -583,6 +583,25 @@ public class PaymentServiceImpl implements PaymentService {
             .paymentId(payment.getPaymentId())
             .paymentSt(payment.getPaymentSt())
             .build();
+    }
+
+    private void checkChargesUnderReview(String userId, List<Integer> chargeIds) {
+        for (Payment payment : paymentRepository.findByUserIdAndTargetTypeAndPaymentSt(
+                userId, TARGET_TYPE_MONTHLY_CHARGE, "disputed")) {
+            if (chargeIds.contains(payment.getTargetId()) || (isMonthlyBatchPayment(payment)
+                && !java.util.Collections.disjoint(chargeIds, parseMonthlyBatchChargeIds(payment.getIdempotencyKey())))) {
+                throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
+            }
+        }
+    }
+
+    private void checkCanReissue(Payment payment) {
+        if ("disputed".equalsIgnoreCase(payment.getPaymentSt())) {
+            throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
+        }
+        if (ST_CANCELLED.equalsIgnoreCase(payment.getPaymentSt()) && payment.getPaidAt() != null) {
+            throw new BusinessException(ErrorCode.PAYMENT_ALREADY_CANCELED);
+        }
     }
 
     private void validatePrepareRequest(PaymentPrepareRequest request) {
@@ -634,41 +653,13 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(ErrorCode.BILLING_CHARGE_ALREADY_PAID);
         }
 
+        checkChargesUnderReview(userId, List.of(charge.getChargeId()));
         return new PreparedTarget(
             TARGET_TYPE_MONTHLY_CHARGE,
             charge.getChargeId(),
             charge.getPrice(),
             "monthly-rent"
         );
-    }
-
-    /** 결제 취소/실패 시 연결된 Order 취소 + 재고 복원 */
-    private void cancelLinkedOrder(Payment payment) {
-        if (!TARGET_TYPE_ORDER.equals(payment.getTargetType()) || payment.getTargetId() == null) {
-            return;
-        }
-        try {
-            String userId = payment.getUserId();
-            if (userId == null) return;
-            // OrderService.cancelOrder() 내부에서 재고 복원 + RoomServiceOrder 취소 모두 처리
-            orderService.cancelOrder(userId, payment.getTargetId());
-        } catch (Exception e) {
-            log.warn("[PAYMENT][CANCEL_ORDER] paymentId={} reason={}", payment.getPaymentId(), e.getMessage());
-        }
-    }
-
-    private void failLinkedOrder(Payment payment) {
-        if (!TARGET_TYPE_ORDER.equals(payment.getTargetType()) || payment.getTargetId() == null) {
-            return;
-        }
-        try {
-            Order order = orderRepository.findById(payment.getTargetId()).orElse(null);
-            if (order == null) return;
-            order.markFailed();
-            orderRepository.save(order);
-        } catch (Exception e) {
-            log.warn("[PAYMENT][FAIL_ORDER] paymentId={} reason={}", payment.getPaymentId(), e.getMessage());
-        }
     }
 
     private void syncTargetPaid(Payment payment) {
@@ -928,7 +919,7 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
-        Payment payment = paymentRepository.findById(paymentId)
+        Payment payment = paymentRepository.findForUpdateById(paymentId)
             .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_NOT_FOUND));
         validateCallbackRequest(payment, merchantUid);
         return payment;

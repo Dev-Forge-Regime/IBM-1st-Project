@@ -7,6 +7,7 @@ import org.myweb.uniplace.global.security.oauth.CustomAuthorizationRequestResolv
 import org.myweb.uniplace.global.security.oauth.HttpCookieOAuth2AuthorizationRequestRepository;
 import org.myweb.uniplace.global.security.oauth.OAuth2FailureHandler;
 import org.myweb.uniplace.global.security.oauth.OAuth2SuccessHandler;
+import org.myweb.uniplace.global.web.RequestIdFilter;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -63,7 +64,10 @@ public class SecurityConfig {
                 .requestMatchers("/auth/oauth2/kakao/complete").permitAll()
                 .requestMatchers("/auth/oauth2/google/complete").permitAll()
                 // AI 엔드포인트: 어드민 챗봇은 ADMIN 전용, 나머지는 permitAll
-                .requestMatchers("/ai/chat/admin-chatbot").hasRole("ADMIN")
+                .requestMatchers("/ai/chat/admin-chatbot", "/ai/admin/stock-alerts").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.GET, "/ai/payment/order-form/download/**").authenticated()
+                .requestMatchers("/ai/payment/order-form",
+                        "/ai/payment/order-suggestion").hasRole("ADMIN")
                 .requestMatchers("/ai/**").authenticated()
                 .requestMatchers("/error").permitAll()
                 .requestMatchers("/member/login").permitAll()
@@ -77,7 +81,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/tour-reservations/rooms").permitAll()
                 .requestMatchers(HttpMethod.GET, "/tour-reservations/slots").permitAll()
                 .requestMatchers(HttpMethod.POST, "/tour-reservations").permitAll()
-                .requestMatchers(HttpMethod.POST, "/tour-reservations/lookup").permitAll()
+                .requestMatchers(HttpMethod.POST, "/tour-reservations/lookup", "/tour-reservations/recover").permitAll()
                 .requestMatchers(HttpMethod.PUT, "/tour-reservations/cancel/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/buildings/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/buildings").permitAll()
@@ -123,6 +127,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.PUT, "/qna/**").hasAnyRole("ADMIN", "TENANT")
                 .requestMatchers(HttpMethod.PATCH, "/qna/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.DELETE, "/qna/**").hasAnyRole("ADMIN", "TENANT")
+                .requestMatchers("/static-files/AI_DOCUMENT/**").denyAll()
                 .requestMatchers(HttpMethod.GET, "/files/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/files").permitAll()            
                 .requestMatchers(HttpMethod.POST, "/files").permitAll()
@@ -179,6 +184,7 @@ public class SecurityConfig {
         );
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
+        config.addExposedHeader(RequestIdFilter.HEADER);
         config.setAllowCredentials(true);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

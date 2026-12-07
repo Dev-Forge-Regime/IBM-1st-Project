@@ -41,18 +41,6 @@ export default defineConfig(({ mode }) => {
     preview: {
       port: Number(env.FRONTEND_PREVIEW_PORT || 4173),
     },
-    esbuild: {
-      loader: 'jsx',
-      include: /src\/.*\.[jt]sx?$/,
-      exclude: [],
-    },
-    optimizeDeps: {
-      esbuildOptions: {
-        loader: {
-          '.js': 'jsx',
-        },
-      },
-    },
     test: {
       environment: 'jsdom',
       globals: true,

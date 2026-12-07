@@ -5,7 +5,7 @@ function getAccessToken() {
   return localStorage.getItem('access_token') || '';
 }
 
-async function request(path, { method = 'GET', body, auth = true } = {}) {
+async function request(path, { method = 'GET', body, auth = true, signal } = {}) {
   const res = await fetchWithAuthRetry(
     path,
     {
@@ -15,6 +15,7 @@ async function request(path, { method = 'GET', body, auth = true } = {}) {
         ...(auth ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
       },
       credentials: 'same-origin',
+      signal,
       body: body ? JSON.stringify(body) : undefined,
     },
     { auth }
@@ -82,6 +83,10 @@ async function multipartRequest(path, formData) {
 export const contractApi = {
   /** GET /contracts/me — 내 계약 목록 */
   myContracts: () => request('/contracts/me'),
+
+  renewalRecommendations: (roomId, signal) => request('/ai/contract/recommend', {
+    method: 'POST', body: { roomId }, signal,
+  }),
 
   /** POST /contracts — 계약 신청 (multipart/form-data) */
   createContract: ({ signFile, ...fields }) => {

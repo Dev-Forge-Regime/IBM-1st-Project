@@ -60,12 +60,18 @@ public class TourReservationEntity {
     @Column(name = "tour_tel", nullable = false, length = 20)
     private String tourTel;
 
+    @Column(name = "tour_contact_normalized", insertable = false, updatable = false, length = 20)
+    private String tourContactNormalized;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "tour_st", nullable = false, length = 20)
     private TourStatus tourSt;
 
-    @Column(name = "tour_pwd", nullable = false, length = 4)
+    @Column(name = "tour_pwd", updatable = false, length = 4)
     private String tourPwd;
+
+    @Column(name = "tour_pin_token", updatable = false, length = 81)
+    private String tourPinToken;
 
     @Column(name = "created_at", nullable = false, insertable = false, updatable = false)
     private LocalDateTime createdAt;

@@ -23,7 +23,7 @@ function getAccessToken() {
 
 async function request(
   path,
-  { method = 'GET', body, headers = {}, auth = false } = {}
+  { method = 'GET', body, headers = {}, auth = false, signal } = {}
 ) {
   const res = await fetchWithAuthRetry(
     path,
@@ -38,6 +38,7 @@ async function request(
       },
       credentials: 'same-origin',
       body: body ? JSON.stringify(body) : undefined,
+      signal,
     },
     { auth }
   );
@@ -84,16 +85,16 @@ export const propertyApi = {
   /**
    * 빌딩 목록 조회 (페이지)
    */
-  getBuildings: (params = {}) => {
+  getBuildings: (params = {}, signal) => {
     const defaults = { page: 1, size: 10, sort: 'buildingId', direct: 'DESC' };
     const query = buildQuery({ ...defaults, ...params });
-    return request(`/buildings${query}`);
+    return request(`/buildings${query}`, { signal });
   },
 
   /**
    * 빌딩 상세 조회
    */
-  getBuildingDetail: (buildingId) => request(`/buildings/${buildingId}`),
+  getBuildingDetail: (buildingId, signal) => request(`/buildings/${buildingId}`, { signal }),
 
   /**
    * 빌딩별 객실 목록 조회 (페이지)
@@ -127,7 +128,7 @@ export const propertyApi = {
   /**
    * 객실 상세 조회
    */
-  getRoomDetail: (roomId) => request(`/rooms/${roomId}`),
+  getRoomDetail: (roomId, signal) => request(`/rooms/${roomId}`, { signal }),
 
   // ✅ 신규: AI 추천 Top3 조회
   /**

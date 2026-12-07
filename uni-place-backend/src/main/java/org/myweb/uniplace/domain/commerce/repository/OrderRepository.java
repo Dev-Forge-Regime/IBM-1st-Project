@@ -4,6 +4,8 @@ import org.myweb.uniplace.domain.commerce.domain.entity.Order;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -11,6 +13,10 @@ import java.util.List;
 import java.util.Optional;
 
 public interface OrderRepository extends JpaRepository<Order, Integer> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from Order o where o.orderId = :id")
+    Optional<Order> findForPaymentUpdate(@Param("id") Integer id);
 
     // ── 1단계: orderItems fetch (모든 상태 표시) ──────────────────────────
     @Query("SELECT DISTINCT o FROM Order o " +

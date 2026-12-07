@@ -10,6 +10,7 @@ public class ContractRecommendResponse {
 
     private String message;
     private Double confidence;
+    private Object recommendations;
 
     public static ContractRecommendResponse from(AiGatewayResponse response) {
         if (response == null) {
@@ -18,6 +19,7 @@ public class ContractRecommendResponse {
         return ContractRecommendResponse.builder()
             .message(response.getAnswer())
             .confidence(response.getConfidence())
+            .recommendations(response.getMetadata() != null ? response.getMetadata().get("recommendations") : null)
             .build();
     }
 }

@@ -3,8 +3,8 @@ package org.myweb.uniplace.domain.payment.application.gateway.toss;
 import java.math.BigDecimal;
 import java.util.UUID;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.myweb.uniplace.domain.payment.application.gateway.PaymentGateway;
 import org.myweb.uniplace.domain.payment.application.gateway.dto.PaymentGatewayApproveRequest;

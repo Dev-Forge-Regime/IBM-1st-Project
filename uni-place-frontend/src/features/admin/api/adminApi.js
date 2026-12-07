@@ -166,7 +166,7 @@ async function fetchDashboardFallback() {
 
 async function request(
   path,
-  { method = 'GET', body, headers = {}, auth = false } = {}
+  { method = 'GET', body, headers = {}, auth = false, signal } = {}
 ) {
   const isFormData = body instanceof FormData;
 
@@ -186,6 +186,7 @@ async function request(
       credentials: 'same-origin',
 
       body: body ? (isFormData ? body : JSON.stringify(body)) : undefined,
+      signal,
     },
     { auth }
   );
@@ -307,23 +308,18 @@ export const adminApi = {
     size = 10,
     sort = 'tourId',
     direct = 'DESC',
-  } = {}) => {
-    const q = buildQuery({ page, size, sort, direct });
-    return request(`/admin/tour-reservations${q}`, { auth: true });
+    status,
+  } = {}, { signal } = {}) => {
+    const q = buildQuery({ page, size, sort, direct, status });
+    return request(`/admin/tour-reservations${q}`, { auth: true, signal });
   },
   changeTourStatus: (tourId, status) =>
     request(`/admin/tour-reservations/status/${tourId}?status=${status}`, {
       method: 'PUT',
       auth: true,
     }),
-  getTourReservationById: async (tourId) => {
-    const page = await request(
-      `/admin/tour-reservations${buildQuery({ page: 1, size: 200, sort: 'tourId', direct: 'DESC' })}`,
-      { auth: true }
-    );
-    const items = page?.content ?? [];
-    return items.find((it) => Number(it.tourId) === Number(tourId)) ?? null;
-  },
+  getTourReservationById: (tourId, { signal } = {}) =>
+    request(`/admin/tour-reservations/${encodeURIComponent(tourId)}`, { auth: true, signal }),
 
   // space reservations
   spaceReservations: ({

@@ -10,6 +10,7 @@ import org.myweb.uniplace.domain.file.api.dto.response.FileUploadResponse;
 public interface FileService {
 
     FileUploadResponse uploadFiles(FileUploadRequest request);
+    FileUploadResponse uploadFromAi(FileUploadRequest request, String ownerId);
 
     // ✅ 일반(조회시 삭제된 파일 제외)
     List<FileResponse> getActiveFiles(String parentType, Integer parentId);
