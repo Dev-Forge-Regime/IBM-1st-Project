@@ -8,6 +8,8 @@ import org.myweb.uniplace.domain.commerce.domain.entity.Order;
 import org.myweb.uniplace.domain.commerce.repository.OrderRepository;
 import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentResponse;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
+import org.myweb.uniplace.domain.payment.application.query.PaymentAmountReader;
+import org.myweb.uniplace.domain.payment.api.dto.response.PaymentAmounts;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
@@ -19,12 +21,15 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.transaction.annotation.Transactional;
 
+@Transactional(readOnly = true)
 @RestController
 @RequestMapping("/payments/my")
 @RequiredArgsConstructor
 public class MyPaymentController {
 
+    private final PaymentAmountReader amountReader;
     private final PaymentRepository paymentRepository;
     private final OrderRepository   orderRepository;
 
@@ -57,15 +62,9 @@ public class MyPaymentController {
 
         Pageable pageable = PageRequest.of(page - 1, size);
         String type = targetType != null && !targetType.isBlank() ? targetType : null;
-        Page<MyPaymentResponse> result = paymentRepository
-                .findOwnedHistory(authUser.getUserId(), null, type, from, until, pageable)
-                .map(p -> {
-                    if ("order".equals(p.getTargetType()) && p.getTargetId() != null) {
-                        Order order = orderRepository.findById(p.getTargetId()).orElse(null);
-                        return MyPaymentResponse.from(p, order);
-                    }
-                    return MyPaymentResponse.from(p);
-                });
+        var payments = paymentRepository.findOwnedHistory(authUser.getUserId(), null, type, from, until, pageable);
+        var amounts = amountReader.forPayments(payments.getContent());
+        Page<MyPaymentResponse> result = payments.map(p -> toResponse(p, amounts.get(p.getPaymentId())));
 
         return ApiResponse.ok(PageResponse.of(result));
     }
@@ -87,12 +86,12 @@ public class MyPaymentController {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
 
-        // 룸서비스(order)면 주문 상세 함께 조회
-        if ("order".equals(p.getTargetType()) && p.getTargetId() != null) {
-            Order order = orderRepository.findById(p.getTargetId()).orElse(null);
-            return ApiResponse.ok(MyPaymentResponse.from(p, order));
-        }
+        return ApiResponse.ok(toResponse(p, amountReader.forPayment(p)));
+    }
 
-        return ApiResponse.ok(MyPaymentResponse.from(p));
+    private MyPaymentResponse toResponse(Payment payment, PaymentAmounts amounts) {
+        Order order = "order".equals(payment.getTargetType()) && payment.getTargetId() != null
+            ? orderRepository.findById(payment.getTargetId()).orElse(null) : null;
+        return MyPaymentResponse.from(payment, order, amounts);
     }
 }
