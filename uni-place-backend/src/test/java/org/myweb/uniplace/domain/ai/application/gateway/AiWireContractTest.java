@@ -41,7 +41,9 @@ import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
 import org.myweb.uniplace.domain.file.application.AiDocumentAccess;
 import org.myweb.uniplace.domain.inspection.domain.infrastructure.InspectionAiClient;
-import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentResponse;
+import org.myweb.uniplace.domain.payment.api.dto.response.PaymentAmounts;
+import org.myweb.uniplace.domain.payment.application.query.PaymentAmountReader;
+import org.myweb.uniplace.domain.payment.repository.PaymentRefundRepository;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
 import org.myweb.uniplace.domain.payment.repository.ServiceGoodsRepository;
@@ -97,6 +99,7 @@ class AiWireContractTest {
     private static final String USER = "wire-contract-tenant";
     private final ObjectMapper json = new ObjectMapper();
     private final AiGatewayProperties properties = new AiGatewayProperties();
+    private final PaymentAmountReader paymentAmounts = new PaymentAmountReader(mock(PaymentRefundRepository.class));
     private final UserRepository users = mock(UserRepository.class);
     private final RestClient client;
     private final AiGateway gateway;
@@ -545,14 +548,14 @@ class AiWireContractTest {
         when(payments.findByPaymentIdAndUserId(42, USER)).thenReturn(Optional.of(payment));
         when(charges.findOwnedChargeStatus(75, USER)).thenReturn(Optional.of("paid"));
 
-        var response = AiChatResponse.from(new PaymentStatusUseCase(gateway, payments, charges).execute(
+        var response = AiChatResponse.from(new PaymentStatusUseCase(gateway, payments, charges, paymentAmounts).execute(
             request(PAYMENT_STATUS_SUMMARY, Map.of("paymentId", 42, "userId", "synthetic-other",
                 "chargeStatus", "overdue", "dueDate", "2020-01-01", "totalPrice", 1))));
         assertThat(response.getAnswer()).contains("조회월=2026-12", "결제상태=PAID", "실결제금액: 0원")
             .doesNotContain("연체", "2020-01-01");
         var status = json.valueToTree(response.getMetadata()).path("payment_status_summary");
         assertThat(status.path("payment_id").intValue()).isEqualTo(42);
-        assertThat(status.path("payment_amounts")).isEqualTo(json.valueToTree(MyPaymentResponse.from(payment).getPaymentAmounts()));
+        assertThat(status.path("payment_amounts")).isEqualTo(json.valueToTree(PaymentAmounts.from(payment, BigDecimal.ZERO)));
         assertThat(status.path("charge_status").asText()).isEqualTo("PAID");
         assertThat(status.path("due_text").asText()).isEqualTo("N/A");
     }
@@ -584,7 +587,7 @@ class AiWireContractTest {
                 .build();
         var payments = mock(PaymentRepository.class);
         when(payments.findByPaymentIdAndUserId(34, USER)).thenReturn(Optional.of(payment));
-        var useCase = new PaymentSummaryUseCase(gateway, payments, mock(ServiceGoodsRepository.class));
+        var useCase = new PaymentSummaryUseCase(gateway, payments, mock(ServiceGoodsRepository.class), paymentAmounts);
         var account = mock(User.class);
         when(account.canLogin()).thenReturn(true);
         when(users.findById(USER)).thenReturn(Optional.of(account));
@@ -596,7 +599,7 @@ class AiWireContractTest {
             var response = PaymentSummaryResponse.from(useCase.execute(request(PAYMENT_SUMMARY_DOCUMENT,
                     Map.of("paymentId", 34, "totalPrice", 1))));
             JsonNode amounts = json.valueToTree(response.getPaymentAmounts());
-            assertThat(amounts).isEqualTo(json.valueToTree(MyPaymentResponse.from(payment).getPaymentAmounts()));
+            assertThat(amounts).isEqualTo(json.valueToTree(PaymentAmounts.from(payment, BigDecimal.ZERO)));
             assertThat(response.getSummary()).contains("요청 금액: 2,147,483,648원", "실결제금액: 0원");
             assertThat(json.valueToTree(response.getPaymentSource()).path("source").asText()).isEqualTo("payment");
 
@@ -604,6 +607,7 @@ class AiWireContractTest {
             var legacyAmounts = json.valueToTree(legacy.getPaymentAmounts());
             assertThat(legacyAmounts.path("requested").asText()).isEqualTo("0");
             assertThat(legacyAmounts.path("captured").isNull()).isTrue();
+            assertThat(legacyAmounts.has("refunded")).isFalse();
             assertThat(legacy.getSummary()).contains("요청 금액: 0원", "실결제금액: -");
         } finally {
             SecurityContextHolder.clearContext();

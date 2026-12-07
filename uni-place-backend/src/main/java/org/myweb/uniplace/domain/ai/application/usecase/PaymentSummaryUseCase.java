@@ -9,7 +9,7 @@ import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
-import org.myweb.uniplace.domain.payment.api.dto.response.PaymentAmounts;
+import org.myweb.uniplace.domain.payment.application.query.PaymentAmountReader;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
 import org.myweb.uniplace.domain.payment.repository.ServiceGoodsRepository;
@@ -23,11 +23,14 @@ import org.springframework.transaction.annotation.Transactional;
 public class PaymentSummaryUseCase extends AbstractForwardUseCase {
 
     private final PaymentRepository payments;
+    private final PaymentAmountReader amountReader;
     private final ServiceGoodsRepository serviceGoods;
 
-    public PaymentSummaryUseCase(AiGateway aiGateway, PaymentRepository payments, ServiceGoodsRepository serviceGoods) {
+    public PaymentSummaryUseCase(AiGateway aiGateway, PaymentRepository payments, ServiceGoodsRepository serviceGoods,
+                                  PaymentAmountReader amountReader) {
         super(aiGateway);
         this.payments = payments;
+        this.amountReader = amountReader;
         this.serviceGoods = serviceGoods;
     }
 
@@ -53,7 +56,7 @@ public class PaymentSummaryUseCase extends AbstractForwardUseCase {
         facts.put("payment_st", payment.getPaymentSt());
         facts.put("target_type", payment.getTargetType());
         facts.put("month", activityAt != null ? YearMonth.from(activityAt).toString() : null);
-        facts.put("payment_amounts", PaymentAmounts.from(payment));
+        facts.put("payment_amounts", amountReader.forPayment(payment));
         facts.put("payment_source", Map.of("source", "payment", "as_of", Instant.now().toString()));
         serviceGoods.findById(payment.getServiceGoodsId())
             .ifPresent(goods -> facts.put("service_goods_nm", goods.getServiceGoodsNm()));

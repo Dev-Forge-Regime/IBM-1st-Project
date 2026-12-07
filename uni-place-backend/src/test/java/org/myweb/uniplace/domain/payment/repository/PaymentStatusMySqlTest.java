@@ -1,6 +1,7 @@
 package org.myweb.uniplace.domain.payment.repository;
 
 import java.util.Map;
+import org.myweb.uniplace.domain.payment.application.query.PaymentAmountReader;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -36,7 +37,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 @DataJpaTest(showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import(PaymentStatusUseCase.class)
+@Import({PaymentStatusUseCase.class, PaymentAmountReader.class})
 @Testcontainers(disabledWithoutDocker = true)
 class PaymentStatusMySqlTest {
 
@@ -48,6 +49,7 @@ class PaymentStatusMySqlTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private PaymentStatusUseCase summary;
     @Autowired private PaymentRepository payments;
+    @Autowired private PaymentAmountReader amounts;
     @MockitoBean private AiGateway gateway;
 
     @DynamicPropertySource
@@ -82,9 +84,9 @@ class PaymentStatusMySqlTest {
         assertThat(sent.getValue().getSlots()).containsEntry("paymentId", 910002)
             .containsEntry("billingMonth", "2040-12").containsEntry("paymentSt", "pending");
         assertThat(sent.getValue().getSlots().get("paymentAmounts"))
-            .isEqualTo(new PaymentAmounts("KRW", "major", "2147483648", "0"));
+            .isEqualTo(new PaymentAmounts("KRW", "major", "2147483648", "0", "0"));
 
-        var history = new MyPaymentController(payments, mock(OrderRepository.class));
+        var history = new MyPaymentController(amounts, payments, mock(OrderRepository.class));
         var owner = new AuthUser(OWNER, "tenant");
         var firstPage = history.getMyPayments(owner, "order", 2040, 12, 1, 1).getData();
         assertThat(firstPage.totalElements()).isEqualTo(2);
@@ -124,6 +126,35 @@ class PaymentStatusMySqlTest {
         verify(gateway, times(2)).execute(sent.capture());
         assertThat(sent.getAllValues()).extracting(value -> value.getSlots().get("chargeStatus"))
             .containsExactly("UNKNOWN", "overdue");
+    }
+
+    @Test
+    void historyAndStatusReadOnlyConfirmedRefundsAndPreserveUnknownAmounts() {
+        addPayment(911001, OWNER, "order", 1, "paid", "2041-03-01 00:00:00");
+        addPayment(911002, OWNER, "order", 2, "paid", "2041-03-02 00:00:00");
+        addPayment(911003, OWNER, "order", 3, "cancelled", "2041-03-03 00:00:00");
+        addPayment(911004, OWNER, "order", 4, "paid", "2041-03-04 00:00:00");
+        addPayment(911005, OTHER, "order", 5, "paid", "2041-03-05 00:00:00");
+        jdbc.update("update payment set captured_price=10000 where payment_id between 911001 and 911005");
+        jdbc.update("""
+            insert into payment_refund (payment_id, refund_price, refund_st) values
+            (911001,3000,'done'),(911001,2000,'done'),(911001,4000,'requested'),(911001,1000,'failed'),
+            (911002,1000,'done'),(911002,null,'done'),(911005,9000,'done')
+            """);
+        var history = new MyPaymentController(amounts, payments, mock(OrderRepository.class));
+        var owner = new AuthUser(OWNER, "tenant");
+        var page = history.getMyPayments(owner, "order", 2041, 3, 1, 10).getData();
+        assertThat(page.content()).extracting(p -> p.getPaymentAmounts().refunded())
+            .containsExactly("0", null, null, "5000");
+        var detail = history.getMyPaymentDetail(owner, 911001).getData().getPaymentAmounts();
+        assertThat(detail.captured()).isEqualTo("10000");
+        assertThat(detail.refunded()).isEqualTo("5000");
+        summary.execute(request(OWNER, Map.of("paymentId", 911001, "refunded", "9000")));
+        var sent = ArgumentCaptor.forClass(AiGatewayRequest.class);
+        verify(gateway).execute(sent.capture());
+        assertThat(sent.getValue().getSlots()).containsEntry("paymentAmounts", detail);
+        assertThatThrownBy(() -> history.getMyPaymentDetail(owner, 911005))
+            .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
     }
 
     private void assertRejected(String user, Map<String, Object> slots, ErrorCode expected) {
