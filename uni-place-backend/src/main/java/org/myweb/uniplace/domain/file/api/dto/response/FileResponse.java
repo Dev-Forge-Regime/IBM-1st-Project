@@ -36,7 +36,8 @@ public class FileResponse {
      * - S3:   https://bucket.s3.region.amazonaws.com/ROOM/10/.../file.jpg
      */
     public static FileResponse fromEntity(UploadFile e, StorageService storage) {
-        if (FileRefType.AI_DOCUMENT.dbValue().equals(e.getFileParentType())) {
+        if (FileRefType.AI_DOCUMENT.dbValue().equals(e.getFileParentType())
+                || FileRefType.CONTRACT.matches(e.getFileParentType())) {
             return fromEntity(e);
         }
         Integer id = e.getFileId();

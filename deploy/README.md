@@ -86,3 +86,15 @@ test from the AI repository to verify that storage separately.
 4. Verify lookup, cancellation, and request recovery with the same visitor PINs. Use a Spring version that understands protected PINs for rollback after step 2.
 
 For key rotation, distribute the new version alongside all versions still in use before switching the write key. Keep those verification keys available while any live or restorable reservation uses them. Backups created before backfill can contain legacy PINs and are subject to the database backup retention policy.
+
+## Contract attachments in S3
+
+Spring authorizes contract attachments against the current account and the parent contract before reading the file.
+Contract responses use the existing file-ID links. Browser preview and download send the signed-in access token.
+The application reads S3 with its backend IAM identity.
+
+Before deploying this change to an environment that used direct S3 or CDN links, restrict the existing
+`CONTRACT/` object namespace to the backend identity in the bucket policy. Verify that anonymous S3 access
+and the CDN origin identity cannot read those objects. Keep the backend's access to the original keys so file-ID
+links continue to work. Invalidate any cached contract objects on the existing CDN and verify the deny decision
+with a synthetic contract attachment. Public property images can retain their existing CDN policy.

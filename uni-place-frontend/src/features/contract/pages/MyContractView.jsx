@@ -7,7 +7,8 @@ import { contractApi } from '../api/contractApi';
 import { propertyApi } from '../../property/api/propertyApi';
 import { authApi } from '../../user/api/authApi';
 import { getOrCreateDeviceId } from '../../../app/http/tokenStore';
-import { withApiPrefix } from '../../../app/http/apiBase';
+import { api } from '../../../app/http/axiosInstance';
+import { downloadDocument } from '../../chat/api/downloadDocument';
 import { toApiImageUrl } from '../../file/api/fileApi';
 import styles from './MyContractView.module.css';
 
@@ -186,12 +187,45 @@ function RoomInfoPanel({ room, contract }) {
 
 /* ─── 계약서 이미지 뷰어 모달 ────────────────────────────────── */
 function ContractImageModal({ contract, onClose, noOverlay = false }) {
-  const imgUrl =
-    toApiImageUrl(contract.contractPdfUrl) ||
-    withApiPrefix(`/files/${contract.contractPdfFileId}/view`);
-  const downloadUrl =
-    toApiImageUrl(contract.contractPdfUrl) ||
-    withApiPrefix(`/files/${contract.contractPdfFileId}/download`);
+  const [preview, setPreview] = useState(null);
+  const [previewError, setPreviewError] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [downloadError, setDownloadError] = useState(false);
+  const filePath = `/files/${contract.contractPdfFileId}`;
+
+  useEffect(() => {
+    const request = new AbortController();
+    let objectUrl;
+    api.get(`${filePath}/view`, { responseType: 'blob', signal: request.signal })
+      .then(({ data }) => {
+        if (request.signal.aborted) return;
+        if (data.type !== 'application/pdf' && !data.type.startsWith('image/')) {
+          setPreviewError(true);
+          return;
+        }
+        objectUrl = URL.createObjectURL(data);
+        setPreview({ url: objectUrl, isPdf: data.type === 'application/pdf' });
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setPreviewError(true);
+      });
+    return () => {
+      request.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [filePath]);
+
+  async function handleDownload() {
+    setSaving(true);
+    setDownloadError(false);
+    try {
+      await downloadDocument(`${filePath}/download`);
+    } catch {
+      setDownloadError(true);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <div className={noOverlay ? styles.imgOverlayInline : styles.imgOverlay} onClick={noOverlay ? undefined : onClose}>
@@ -202,14 +236,9 @@ function ContractImageModal({ contract, onClose, noOverlay = false }) {
             📄 계약서 · {contract.buildingNm} {contract.roomNo}호
           </span>
           <div className={styles.imgModalActions}>
-            <a
-              className={styles.imgDownloadBtn}
-              href={downloadUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              ⬇ 저장
-            </a>
+            <button type="button" className={styles.imgDownloadBtn} onClick={handleDownload} disabled={saving}>
+              {saving ? '저장 중…' : '⬇ 저장'}
+            </button>
             <button
               type="button"
               className={styles.imgCloseBtn}
@@ -220,21 +249,17 @@ function ContractImageModal({ contract, onClose, noOverlay = false }) {
           </div>
         </div>
 
-        {/* 계약서 이미지 */}
+        {downloadError && <p role="alert">계약서를 저장할 수 없습니다.</p>}
         <div className={styles.imgScrollArea}>
-          <img
-            src={imgUrl}
-            alt="계약서"
-            className={styles.contractImg}
-            onError={(e) => {
-              e.currentTarget.style.display = 'none';
-              e.currentTarget.nextSibling.style.display = 'flex';
-            }}
-          />
-          <div className={styles.imgLoadError} style={{ display: 'none' }}>
-            <span>⚠️</span>
-            <p>계약서 이미지를 불러올 수 없습니다.</p>
-          </div>
+          {previewError ? (
+            <p role="alert" className={styles.imgLoadError}>계약서 미리보기를 불러올 수 없습니다.</p>
+          ) : preview ? (
+            preview.isPdf
+              ? <iframe title="계약서" src={preview.url} className={styles.contractPdf} />
+              : <img src={preview.url} alt="계약서" className={styles.contractImg} onError={() => setPreviewError(true)} />
+          ) : (
+            <p role="status">계약서를 불러오는 중…</p>
+          )}
         </div>
       </div>
     </div>
@@ -467,6 +492,7 @@ function ContractCard({ contract, noOverlay = false }) {
           )}
           {showImgModal && (
             <ContractImageModal
+              key={contract.contractPdfFileId}
               contract={contract}
               onClose={() => setShowImgModal(false)}
               noOverlay={noOverlay}

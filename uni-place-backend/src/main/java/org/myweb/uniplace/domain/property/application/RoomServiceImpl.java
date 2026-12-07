@@ -12,6 +12,7 @@ import org.myweb.uniplace.domain.file.domain.enums.FileRefType;
 import org.myweb.uniplace.domain.property.api.dto.request.RoomCreateRequest;
 import org.myweb.uniplace.domain.property.api.dto.request.RoomSearchRequest;
 import org.myweb.uniplace.domain.property.api.dto.request.RoomUpdateRequest;
+import org.myweb.uniplace.domain.property.api.dto.response.AdminRoomDetailResponse;
 import org.myweb.uniplace.domain.property.api.dto.response.RoomDetailResponse;
 import org.myweb.uniplace.domain.property.api.dto.response.RoomSummaryResponse;
 import org.myweb.uniplace.domain.property.domain.entity.Building;
@@ -65,7 +66,7 @@ public class RoomServiceImpl implements RoomService {
 
     @Override
     @Transactional(readOnly = true)
-    public RoomDetailResponse getRoomForAdmin(Integer roomId) {
+    public AdminRoomDetailResponse getRoomForAdmin(Integer roomId) {
 
         Room room = roomRepository.findById(roomId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
@@ -73,7 +74,7 @@ public class RoomServiceImpl implements RoomService {
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.ROOM.dbValue(), roomId);
 
-        return RoomDetailResponse.fromEntityForAdmin(room, files);
+        return AdminRoomDetailResponse.fromEntity(room, files);
     }
 
     @Override
@@ -137,7 +138,7 @@ public class RoomServiceImpl implements RoomService {
     }
 
     @Override
-    public RoomDetailResponse createRoom(RoomCreateRequest request) {
+    public AdminRoomDetailResponse createRoom(RoomCreateRequest request) {
 
         Building building = resolveBuildingByName(request.getBuildingNm());
 
@@ -173,11 +174,11 @@ public class RoomServiceImpl implements RoomService {
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.ROOM.dbValue(), saved.getRoomId());
 
-        return RoomDetailResponse.fromEntityForAdmin(saved, files);
+        return AdminRoomDetailResponse.fromEntity(saved, files);
     }
 
     @Override
-    public RoomDetailResponse updateRoom(Integer roomId, RoomUpdateRequest request) {
+    public AdminRoomDetailResponse updateRoom(Integer roomId, RoomUpdateRequest request) {
 
         Room room = roomRepository.findById(roomId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
@@ -233,7 +234,7 @@ public class RoomServiceImpl implements RoomService {
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.ROOM.dbValue(), roomId);
 
-        return RoomDetailResponse.fromEntityForAdmin(room, files);
+        return AdminRoomDetailResponse.fromEntity(room, files);
     }
 
     @Override

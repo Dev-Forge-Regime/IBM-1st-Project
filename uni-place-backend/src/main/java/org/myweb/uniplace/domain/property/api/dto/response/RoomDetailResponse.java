@@ -35,7 +35,6 @@ public class RoomDetailResponse {
     private String buildingLessorNm;
     private String buildingLessorTel;
     private String buildingLessorAddr;
-    private String buildingLessorRrn;
 
     private Integer roomNo;
     private Integer floor;
@@ -65,17 +64,7 @@ public class RoomDetailResponse {
     }
 
     public static RoomDetailResponse fromEntity(Room e, List<FileResponse> files) {
-        return fromEntity(e, files, false);
-    }
-
-    public static RoomDetailResponse fromEntityForAdmin(Room e, List<FileResponse> files) {
-        return fromEntity(e, files, true);
-    }
-
-    private static RoomDetailResponse fromEntity(Room e, List<FileResponse> files, boolean admin) {
         Building b = e.getBuilding();
-        String lessorRrn = b == null ? null : b.getBuildingLessorRrn();
-
         return RoomDetailResponse.builder()
                 .roomId(e.getRoomId())
                 .buildingId(b != null ? b.getBuildingId() : null)
@@ -86,7 +75,6 @@ public class RoomDetailResponse {
                 .buildingLessorNm(b != null ? b.getBuildingLessorNm() : null)
                 .buildingLessorTel(b != null ? b.getBuildingLessorTel() : null)
                 .buildingLessorAddr(b != null ? b.getBuildingLessorAddr() : null)
-                .buildingLessorRrn(admin ? lessorRrn : LessorRrnMask.mask(lessorRrn))
                 .roomNo(e.getRoomNo())
                 .floor(e.getFloor())
                 .roomSize(e.getRoomSize())
