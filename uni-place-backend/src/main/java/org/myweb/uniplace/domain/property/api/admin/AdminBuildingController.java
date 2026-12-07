@@ -3,7 +3,7 @@ package org.myweb.uniplace.domain.property.api.admin;
 
 import org.myweb.uniplace.domain.property.api.dto.request.BuildingCreateRequest;
 import org.myweb.uniplace.domain.property.api.dto.request.BuildingUpdateRequest;
-import org.myweb.uniplace.domain.property.api.dto.response.BuildingDetailResponse;
+import org.myweb.uniplace.domain.property.api.dto.response.AdminBuildingDetailResponse;
 import org.myweb.uniplace.domain.property.application.BuildingService;
 import org.myweb.uniplace.global.response.ApiResponse;
 
@@ -21,21 +21,21 @@ public class AdminBuildingController {
     private final BuildingService buildingService;
 
     @GetMapping("/{buildingId}")
-    public ApiResponse<BuildingDetailResponse> detail(
+    public ApiResponse<AdminBuildingDetailResponse> detail(
             @PathVariable("buildingId") Integer buildingId
     ) {
         return ApiResponse.ok(buildingService.getBuildingForAdmin(buildingId));
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ApiResponse<BuildingDetailResponse> create(
+    public ApiResponse<AdminBuildingDetailResponse> create(
             @Validated @ModelAttribute BuildingCreateRequest request
     ) {
         return ApiResponse.ok(buildingService.createBuilding(request));
     }
 
     @PutMapping(value = "/{buildingId}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ApiResponse<BuildingDetailResponse> update(
+    public ApiResponse<AdminBuildingDetailResponse> update(
             @PathVariable("buildingId") Integer buildingId,
             @Validated @ModelAttribute BuildingUpdateRequest request
     ) {

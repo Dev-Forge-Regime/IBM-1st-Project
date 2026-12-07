@@ -3,6 +3,7 @@ package org.myweb.uniplace.domain.property.application;
 
 import org.myweb.uniplace.domain.property.api.dto.request.BuildingCreateRequest;
 import org.myweb.uniplace.domain.property.api.dto.request.BuildingUpdateRequest;
+import org.myweb.uniplace.domain.property.api.dto.response.AdminBuildingDetailResponse;
 import org.myweb.uniplace.domain.property.api.dto.response.BuildingDetailResponse;
 import org.myweb.uniplace.domain.property.api.dto.response.BuildingSummaryResponse;
 
@@ -15,7 +16,7 @@ public interface BuildingService {
     BuildingDetailResponse getBuilding(Integer buildingId);
 
     // 관리자: 삭제된 건물도 조회 가능
-    BuildingDetailResponse getBuildingForAdmin(Integer buildingId);
+    AdminBuildingDetailResponse getBuildingForAdmin(Integer buildingId);
 
     // 일반 사용자: 삭제된 건물 제외 목록 (전체)
     Page<BuildingSummaryResponse> searchPage(Pageable pageable);
@@ -28,8 +29,8 @@ public interface BuildingService {
             Pageable pageable
     );
 
-    BuildingDetailResponse createBuilding(BuildingCreateRequest request);
-    BuildingDetailResponse updateBuilding(Integer buildingId, BuildingUpdateRequest request);
+    AdminBuildingDetailResponse createBuilding(BuildingCreateRequest request);
+    AdminBuildingDetailResponse updateBuilding(Integer buildingId, BuildingUpdateRequest request);
 
     // ✅ soft delete (deleteYn = 'Y' + 연결된 Room들도 함께 soft delete)
     void deleteBuilding(Integer buildingId);
