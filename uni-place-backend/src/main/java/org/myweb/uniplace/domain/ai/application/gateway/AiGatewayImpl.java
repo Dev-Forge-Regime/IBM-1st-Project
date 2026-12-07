@@ -31,6 +31,9 @@ public class AiGatewayImpl implements AiGateway {
         AiIntent.AI_AGENT_RAG_SEARCH, AiIntent.POLICY_SOURCE_READ, AiIntent.AI_AGENT_CHATBOT, AiIntent.GENERAL_QA,
         AiIntent.VOICE_CHATBOT
     );
+    private static final Set<AiIntent> CHAT_LOOKUP_INTENTS = EnumSet.of(
+        AiIntent.AI_AGENT_CHATBOT, AiIntent.GENERAL_QA, AiIntent.VOICE_CHATBOT
+    );
 
     private final RestClient restClient;
     private final RestClient recommendationClient;
@@ -78,9 +81,11 @@ public class AiGatewayImpl implements AiGateway {
                     if (protectedDocumentCall) {
                         headers.set("X-Internal-Token", internalToken);
                         headers.set(purchaseOrder ? "X-Order-Owner" : "X-Document-Owner", owner);
-                        if (adminChat) headers.set("X-Policy-Role", "admin");
+                        if (adminChat) {
+                            headers.set("X-Policy-Role", "admin");
+                        }
                     } else {
-                        addPolicyRole(headers, request, path);
+                        addAccountHeaders(headers, request, path);
                     }
                 })
                 .body(request)
@@ -143,25 +148,35 @@ public class AiGatewayImpl implements AiGateway {
         return AiOrderFormClient.encodeOwner(principal.getUserId());
     }
 
-    private void addPolicyRole(HttpHeaders headers, AiGatewayRequest request, String path) {
-        if (request == null || !POLICY_SEARCH_INTENTS.contains(request.getIntent())
-                || internalToken.isEmpty() || !path.startsWith("/") || path.startsWith("//")) {
+    private void addAccountHeaders(HttpHeaders headers, AiGatewayRequest request, String path) {
+        if (request == null || request.getIntent() == null || internalToken.isEmpty()
+                || path == null || !path.startsWith("/") || path.startsWith("//")) {
             return;
         }
+        boolean chatLookup = CHAT_LOOKUP_INTENTS.contains(request.getIntent());
+        boolean policySearch = POLICY_SEARCH_INTENTS.contains(request.getIntent());
+        if (!chatLookup && !policySearch) return;
         var auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth == null || !auth.isAuthenticated() || !(auth.getPrincipal() instanceof AuthUser principal)
+                || "guest".equalsIgnoreCase(principal.getRole())
                 || !principal.getUserId().equals(request.getUserId())) {
             return;
         }
         String role = principal.getRole();
-        if (!"tenant".equals(role) && !"admin".equals(role)) {
-            return;
-        }
+        boolean candidatePolicyRole = policySearch && ("tenant".equals(role) || "admin".equals(role));
+        if (!chatLookup && !candidatePolicyRole) return;
         users.findById(principal.getUserId()).filter(User::canLogin)
-            .filter(user -> user.getUserRole().name().equals(role))
             .ifPresent(user -> {
-                headers.set("X-Internal-Token", internalToken);
-                headers.set("X-Policy-Role", role);
+                boolean verifiedPolicyRole = candidatePolicyRole && role.equals(user.getUserRole().name());
+                if (chatLookup || verifiedPolicyRole) {
+                    headers.set("X-Internal-Token", internalToken);
+                }
+                if (chatLookup) {
+                    headers.set("X-AI-Actor", AiOrderFormClient.encodeOwner(principal.getUserId()));
+                }
+                if (verifiedPolicyRole) {
+                    headers.set("X-Policy-Role", role);
+                }
             });
     }
 

@@ -2,6 +2,7 @@ package org.myweb.uniplace.domain.ai.api;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Base64;
 import lombok.RequiredArgsConstructor;
 import org.myweb.uniplace.domain.ai.application.tool.AiToolExecutor;
 import org.myweb.uniplace.domain.ai.application.tool.AiToolRequest;
@@ -32,6 +33,7 @@ public class AiToolController {
     @PostMapping("/execute")
     public ResponseEntity<AiToolResponse> execute(
         @RequestHeader(value = "X-Internal-Token", required = false) String callerToken,
+        @RequestHeader(value = "X-AI-Actor", required = false) String actor,
         @RequestBody AiToolRequest request
     ) {
         if (!StringUtils.hasText(internalToken)) {
@@ -42,11 +44,20 @@ public class AiToolController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
+        if ("query_my_data".equals(request.getTool()) && !matchesActor(actor, request.getUserId())) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(AiToolResponse.authRequired());
+        }
+
         AiToolResponse response = toolExecutor.execute(request);
 
         if (!response.isSuccess() && "AUTH_REQUIRED".equals(response.getError())) {
             return ResponseEntity.status(401).body(response);
         }
         return ResponseEntity.ok(response);
+    }
+
+    private boolean matchesActor(String actor, String userId) {
+        return StringUtils.hasText(userId)
+            && Base64.getUrlEncoder().encodeToString(userId.getBytes(StandardCharsets.UTF_8)).equals(actor);
     }
 }

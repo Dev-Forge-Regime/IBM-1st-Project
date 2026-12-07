@@ -2,6 +2,7 @@ package org.myweb.uniplace.domain.ai.application.tool;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
 import org.myweb.uniplace.domain.property.repository.RoomRepository;
@@ -172,7 +173,8 @@ public class AiToolExecutor {
     // ── 개인 SQL 실행 (user_id 강제 치환) ────────────────────────────────────
 
     private AiToolResponse executePrivateSql(Map<String, Object> args, String userId) {
-        if (userId == null || userId.isBlank()) {
+        if (userId == null || userId.isBlank()
+            || userRepository.findById(userId).filter(User::canLogin).isEmpty()) {
             return AiToolResponse.authRequired();
         }
 
