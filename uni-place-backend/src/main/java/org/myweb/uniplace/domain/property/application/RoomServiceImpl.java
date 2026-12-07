@@ -73,7 +73,7 @@ public class RoomServiceImpl implements RoomService {
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.ROOM.dbValue(), roomId);
 
-        return RoomDetailResponse.fromEntity(room, files);
+        return RoomDetailResponse.fromEntityForAdmin(room, files);
     }
 
     @Override
@@ -173,7 +173,7 @@ public class RoomServiceImpl implements RoomService {
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.ROOM.dbValue(), saved.getRoomId());
 
-        return RoomDetailResponse.fromEntity(saved, files);
+        return RoomDetailResponse.fromEntityForAdmin(saved, files);
     }
 
     @Override
@@ -233,7 +233,7 @@ public class RoomServiceImpl implements RoomService {
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.ROOM.dbValue(), roomId);
 
-        return RoomDetailResponse.fromEntity(room, files);
+        return RoomDetailResponse.fromEntityForAdmin(room, files);
     }
 
     @Override

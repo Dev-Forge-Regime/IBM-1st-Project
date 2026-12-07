@@ -12,9 +12,12 @@ import org.myweb.uniplace.domain.property.domain.enums.RoomStatus;
 import org.myweb.uniplace.domain.reservation.api.dto.request.CancelTourReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.request.CreateTourReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.request.LookupTourReservationRequest;
+import org.myweb.uniplace.domain.reservation.api.dto.request.RecoverTourReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.response.TourReservableResponse;
 import org.myweb.uniplace.domain.reservation.api.dto.response.TourReservationResponse;
+import org.myweb.uniplace.domain.reservation.application.TourCredentialAttempts;
 import org.myweb.uniplace.domain.reservation.application.TourReservationService;
+import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
 
 import org.myweb.uniplace.global.response.ApiResponse;
 import org.myweb.uniplace.global.response.PageResponse;
@@ -22,6 +25,8 @@ import org.myweb.uniplace.global.response.PageResponse;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
@@ -33,6 +38,7 @@ import lombok.RequiredArgsConstructor;
 public class TourReservationController {
 
     private final TourReservationService tourReservationService;
+    private final TourCredentialAttempts credentialAttempts;
     private final RoomService roomService;
 
     // ✅ 예약용: 선택된 건물에서 available 방만 조회
@@ -83,6 +89,7 @@ public class TourReservationController {
     @PostMapping("/lookup")
     public ApiResponse<PageResponse<TourReservationResponse>> lookup(
             @Validated @RequestBody LookupTourReservationRequest request,
+            @RequestParam(name = "status", required = false) String status,
             @RequestParam(name = "page", defaultValue = "1") int page,
             @RequestParam(name = "size", defaultValue = "10") int size,
             @RequestParam(name = "sort", defaultValue = "tourId") String sort,
@@ -95,8 +102,19 @@ public class TourReservationController {
                 "ASC".equalsIgnoreCase(direct) ? Sort.Direction.ASC : Sort.Direction.DESC;
 
         Pageable pageable = PageRequest.of(page - 1, size, direction, sort);
+        TourStatus filter = status == null || status.isBlank() ? null : TourStatus.valueOf(status);
 
-        return ApiResponse.ok(PageResponse.of(tourReservationService.lookup(request, pageable)));
+        credentialAttempts.check(request.getTourTel());
+        return ApiResponse.ok(PageResponse.of(tourReservationService.lookup(request, filter, pageable)));
+    }
+
+    @PostMapping("/recover")
+    public ResponseEntity<ApiResponse<TourReservationResponse>> recover(
+            @Validated @RequestBody RecoverTourReservationRequest request
+    ) {
+        credentialAttempts.check(request.getTourTel());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(ApiResponse.ok(tourReservationService.recover(request)));
     }
 
     @PutMapping("/cancel/{tourId}")
@@ -104,6 +122,7 @@ public class TourReservationController {
             @PathVariable("tourId") Integer tourId,
             @Validated @RequestBody CancelTourReservationRequest request
     ) {
+        credentialAttempts.check(request.getTourTel());
         return ApiResponse.ok(tourReservationService.cancel(tourId, request));
     }
 }

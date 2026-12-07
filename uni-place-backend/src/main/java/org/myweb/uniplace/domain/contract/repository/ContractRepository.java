@@ -1,6 +1,7 @@
 package org.myweb.uniplace.domain.contract.repository;
 
 import java.time.LocalDate;
+import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Optional;
@@ -35,14 +36,14 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
           join fetch r.building b
          where c.user.userId = :userId
            and c.contractSt = :status
-           and c.contractStart <= :today
-           and c.contractEnd >= :today
+           and c.contractStart <= :onDate
+           and c.contractEnd >= :onDate
          order by c.contractStart desc, c.contractId desc
     """)
     java.util.List<Contract> findActiveContractsWithRoomAndBuilding(
             @Param("userId") String userId,
             @Param("status") ContractStatus status,
-            @Param("today") LocalDate today
+            @Param("onDate") LocalDate onDate
     );
 
     @Query("""
@@ -134,19 +135,13 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
             Pageable pageable
     );
     
- // 같은 건물에 active 계약이 있는지 확인
-    @Query("""
-        select count(c) > 0
-          from Contract c
-         where c.user.userId = :userId
-           and c.room.building.buildingId = :buildingId
-           and c.contractSt = :status
-    """)
-    boolean existsActiveContractByUserAndBuilding(
-            @Param("userId") String userId,
-            @Param("buildingId") Integer buildingId,
-            @Param("status") ContractStatus status
-    );
+    /** A missing building selects the most recently started eligible contract. */
+    default Optional<Contract> findSpaceBookingContract(String userId, Integer buildingId, LocalDate bookingDate) {
+        return findActiveContractsWithRoomAndBuilding(userId, ContractStatus.active, bookingDate).stream()
+                .filter(contract -> contract.getUser().canLogin() && contract.getUser().getUserRole() == UserRole.tenant)
+                .filter(contract -> buildingId == null || buildingId.equals(contract.getRoom().getBuilding().getBuildingId()))
+                .findFirst();
+    }
 
     @Query("""
         select c

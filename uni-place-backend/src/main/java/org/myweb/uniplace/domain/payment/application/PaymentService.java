@@ -16,7 +16,7 @@ public interface PaymentService {
 
     PaymentResponse approveFromCallback(PaymentApproveRequest request);
 
-    void recordReturnedParams(Integer paymentId, String returnedParamsJson);
+    void recordReturnedParams(Integer paymentId, String merchantUid, String returnedParamsJson);
 
     void cancelFromCallback(Integer paymentId, String merchantUid);
 

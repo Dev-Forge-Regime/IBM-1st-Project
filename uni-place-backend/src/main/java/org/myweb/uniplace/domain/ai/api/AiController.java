@@ -1,8 +1,14 @@
 package org.myweb.uniplace.domain.ai.api;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Map;
@@ -30,7 +36,8 @@ import org.myweb.uniplace.domain.ai.api.dto.response.ContractRecommendResponse;
 import org.myweb.uniplace.domain.ai.api.dto.response.PaymentSummaryResponse;
 import org.myweb.uniplace.domain.ai.api.dto.response.RoomSearchResponse;
 import org.myweb.uniplace.domain.ai.application.AiOrchestratorService;
-import org.myweb.uniplace.domain.ai.application.gateway.AiOrderFormDownloadProxy;
+import org.myweb.uniplace.domain.ai.application.gateway.AiOrderFormClient;
+import org.myweb.uniplace.domain.ai.application.gateway.AiOrderFormClient.OrderFormStatus;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
@@ -45,14 +52,18 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 @RestController
 @RequiredArgsConstructor
@@ -64,6 +75,7 @@ public class AiController {
         AiIntent.AI_AGENT_CHATBOT,
         AiIntent.VOICE_CHATBOT,
         AiIntent.AI_AGENT_RAG_SEARCH,
+        AiIntent.POLICY_SOURCE_READ,
         AiIntent.ROOM_AVAILABILITY_SEARCH,
         AiIntent.REVIEW_INFO,
         AiIntent.TOUR_INFO,
@@ -73,9 +85,11 @@ public class AiController {
 
     private final AiOrchestratorService aiOrchestratorService;
     private final ObjectMapper objectMapper;
-    private final AiOrderFormDownloadProxy aiOrderFormDownloadProxy;
+    private final AiOrderFormClient aiOrderFormClient;
     @Qualifier("aiRestClient")
     private final RestClient aiRestClient;
+    @Value("${ai.internal.token:}")
+    private String internalToken;
 
     @PostMapping("/chat")
     public ApiResponse<AiChatResponse> chat(@Valid @RequestBody AiChatRequest request) {
@@ -142,21 +156,18 @@ public class AiController {
 
     @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/admin/stock-alerts")
-    public ApiResponse<Map<String, Object>> adminStockAlerts(@RequestParam(name = "adminId", required = false) String adminId) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        String resolvedAdminId = (adminId != null && !adminId.isBlank())
-            ? adminId
-            : (auth != null ? auth.getName() : "");
-
+    public ApiResponse<Map<String, Object>> adminStockAlerts() {
+        Map<String, Object> empty = Collections.singletonMap("alert", null);
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> response = aiRestClient.get()
-                .uri("/api/v1/ai/admin/stock-alerts?adminId={adminId}", resolvedAdminId)
+                .uri("/api/v1/ai/admin/stock-alerts")
+                .header("X-Internal-Token", internalToken.strip())
                 .retrieve()
                 .body(Map.class);
-            return ApiResponse.ok(response != null ? response : Map.of("alert", null));
-        } catch (Exception e) {
-            return ApiResponse.ok(Map.of("alert", null));
+            return ApiResponse.ok(response != null ? response : empty);
+        } catch (RestClientException e) {
+            return ApiResponse.ok(empty);
         }
     }
 
@@ -185,7 +196,7 @@ public class AiController {
     }
 
     @PostMapping("/contract/recommend")
-    public ApiResponse<ContractRecommendResponse> recommendContract(@RequestBody ContractRecommendRequest request) {
+    public ApiResponse<ContractRecommendResponse> recommendContract(@Valid @RequestBody ContractRecommendRequest request) {
         AiGatewayResponse response = aiOrchestratorService.handle(toGateway(request.getIntent(), request));
         return ApiResponse.ok(ContractRecommendResponse.from(response));
     }
@@ -195,6 +206,19 @@ public class AiController {
         AiGatewayResponse response = aiOrchestratorService.handle(toGateway(request.getIntent(), request));
         return ApiResponse.ok(AiChatResponse.from(response));
     }
+
+    @PostMapping("/policies/source")
+    public ResponseEntity<ApiResponse<AiChatResponse>> policySource(@Valid @RequestBody PolicySourceReference reference) {
+        var result = aiOrchestratorService.handle(toGateway(AiIntent.POLICY_SOURCE_READ, reference));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ApiResponse.ok(AiChatResponse.from(result)));
+    }
+
+    public record PolicySourceReference(
+        @NotBlank @Size(max = 512) String path,
+        @NotNull @Pattern(regexp = "[0-9a-f]{64}") String revision,
+        @NotNull @PositiveOrZero Integer entry
+    ) { }
 
     @PostMapping("/contract/anomaly")
     public ApiResponse<AiChatResponse> detectContractAnomaly(@RequestBody ContractAnomalyRequest request) {
@@ -227,7 +251,7 @@ public class AiController {
     }
 
     @PostMapping("/common-space/recommend")
-    public ApiResponse<AiChatResponse> commonSpaceRecommend(@RequestBody CommonSpaceRecommendRequest request) {
+    public ApiResponse<AiChatResponse> commonSpaceRecommend(@Valid @RequestBody CommonSpaceRecommendRequest request) {
         AiGatewayResponse response = aiOrchestratorService.handle(toGateway(request.getIntent(), request));
         return ApiResponse.ok(AiChatResponse.from(response));
     }
@@ -257,14 +281,22 @@ public class AiController {
     }
 
     @PostMapping("/payment/order-form")
-    public ApiResponse<AiChatResponse> paymentOrderForm(@RequestBody PaymentOrderFormCreateRequest request) {
+    public ApiResponse<AiChatResponse> paymentOrderForm(@Valid @RequestBody PaymentOrderFormCreateRequest request) {
         AiGatewayResponse response = aiOrchestratorService.handle(toGateway(request.getIntent(), request));
         return ApiResponse.ok(AiChatResponse.from(response));
     }
 
+    @GetMapping("/payment/order-form/requests/{requestId}")
+    public ResponseEntity<ApiResponse<OrderFormStatus>> paymentOrderFormStatus(
+            @PathVariable("requestId") String requestId, @AuthenticationPrincipal AuthUser me) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ApiResponse.ok(aiOrderFormClient.status(requestId, me)));
+    }
+
     @GetMapping("/payment/order-form/download/{fileName}")
-    public ResponseEntity<ByteArrayResource> downloadPaymentOrderForm(@PathVariable("fileName") String fileName) {
-        return aiOrderFormDownloadProxy.download(fileName);
+    public ResponseEntity<ByteArrayResource> downloadPaymentOrderForm(
+            @PathVariable("fileName") String fileName, @AuthenticationPrincipal AuthUser me) {
+        return aiOrderFormClient.download(fileName, me);
     }
 
     /**
@@ -300,10 +332,10 @@ public class AiController {
                     .build();
 
                 String geoJson = restClient.get().uri(zigbangUrl).retrieve().body(String.class);
-                com.fasterxml.jackson.databind.JsonNode geoNode = objectMapper.readTree(geoJson);
+                tools.jackson.databind.JsonNode geoNode = objectMapper.readTree(geoJson);
                 java.util.List<String> itemIds = new java.util.ArrayList<>();
                 if (geoNode.has("items")) {
-                    for (com.fasterxml.jackson.databind.JsonNode item : geoNode.get("items")) {
+                    for (tools.jackson.databind.JsonNode item : geoNode.get("items")) {
                         String id = item.has("item_id") ? item.get("item_id").asText()
                                   : item.has("id")      ? item.get("id").asText() : null;
                         if (id != null) itemIds.add(id);
@@ -315,9 +347,9 @@ public class AiController {
                     String detailUrl = "https://apis.zigbang.com/v2/items?item_ids=" +
                         String.join(",", itemIds) + "&domain=zigbang&withCoords=true&withTags=true&withPhotos=true";
                     String detailJson = restClient.get().uri(detailUrl).retrieve().body(String.class);
-                    com.fasterxml.jackson.databind.JsonNode detailNode = objectMapper.readTree(detailJson);
+                    tools.jackson.databind.JsonNode detailNode = objectMapper.readTree(detailJson);
                     if (detailNode.has("items")) {
-                        for (com.fasterxml.jackson.databind.JsonNode item : detailNode.get("items")) {
+                        for (tools.jackson.databind.JsonNode item : detailNode.get("items")) {
                             long rent = item.has("rent") ? item.get("rent").asLong() : 0;
                             if (rent <= 0) continue;
                             double area = item.has("전용면적") ? item.get("전용면적").asDouble()
@@ -366,9 +398,9 @@ public class AiController {
                         .defaultHeader("Referer", "https://www.dabangapp.com/")
                         .build();
                     String dabangJson = rc.get().uri(dabangUrl).retrieve().body(String.class);
-                    com.fasterxml.jackson.databind.JsonNode node = objectMapper.readTree(dabangJson);
+                    tools.jackson.databind.JsonNode node = objectMapper.readTree(dabangJson);
                     if (node.has("rooms")) {
-                        for (com.fasterxml.jackson.databind.JsonNode item : node.get("rooms")) {
+                        for (tools.jackson.databind.JsonNode item : node.get("rooms")) {
                             long rent = item.has("rent") ? item.get("rent").asLong() : 0;
                             if (rent <= 0) continue;
                             double area = item.has("area") ? item.get("area").asDouble() : 0;
@@ -479,7 +511,9 @@ public class AiController {
         if ("guest".equalsIgnoreCase(role) && !GUEST_ALLOWED_INTENTS.contains(intent)) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
-        if (!"admin".equalsIgnoreCase(role) && AiIntent.ADMIN_CHATBOT.equals(intent)) {
+        if (!"admin".equalsIgnoreCase(role) && (intent == AiIntent.ADMIN_CHATBOT
+                || intent == AiIntent.PAYMENT_ORDER_FORM_CREATE
+                || intent == AiIntent.PAYMENT_ORDER_SUGGESTION)) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
     }
