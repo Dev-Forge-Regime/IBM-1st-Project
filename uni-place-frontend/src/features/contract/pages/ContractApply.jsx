@@ -344,6 +344,7 @@ export default function ContractApply() {
   }
 
   const depositVal = rentType === 'stay' ? 0 : (room.deposit ?? 0);
+  const lessorRrnPrefix = room.buildingLessorRrn?.trim().match(/^([0-9]{6})-?(?:[0-9]{7}|\*{7})$/)?.[1];
 
   return (
     <div className={styles.page}>
@@ -650,14 +651,8 @@ export default function ContractApply() {
                       <span className={styles.docLabel}>주민등록번호</span>
                       <input
                         type="text"
-                        value={
-                          room?.buildingLessorRrn
-                            ? room.buildingLessorRrn.replace(
-                                /(\d{6})-?(\d{7})/,
-                                '$1-*******'
-                              )
-                            : '-'
-                        }
+                        aria-label="임대인 주민등록번호"
+                        value={lessorRrnPrefix ? `${lessorRrnPrefix}-*******` : '-'}
                         className={`${styles.docInput} ${styles.readOnly}`}
                         readOnly
                       />

@@ -5,7 +5,7 @@ import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
@@ -51,10 +51,6 @@ public class PaymentCallbackController {
         @RequestParam(value = "amount", required = false) BigDecimal amount
     ) {
         log.info("[PAYMENT_CALLBACK][APPROVAL] provider={}, pid={}, mu={}", provider, paymentId, merchantUid);
-        paymentService.recordReturnedParams(paymentId, toCallbackParamsJson(
-            provider, paymentId, merchantUid, pgToken, naverPaymentId, paymentKey, payToken, orderId, amount
-        ));
-
         PaymentApproveRequest req = new PaymentApproveRequest();
         req.setPaymentId(paymentId);
         req.setMerchantUid(merchantUid);
@@ -71,6 +67,9 @@ public class PaymentCallbackController {
         }
 
         try {
+            paymentService.recordReturnedParams(paymentId, merchantUid, toCallbackParamsJson(
+                provider, paymentId, merchantUid, pgToken, naverPaymentId, paymentKey, payToken, orderId, amount
+            ));
             PaymentResponse response = paymentService.approveFromCallback(req);
             log.info("[PAYMENT_CALLBACK][APPROVAL_OK] provider={}, pid={}, st={}",
                 provider,

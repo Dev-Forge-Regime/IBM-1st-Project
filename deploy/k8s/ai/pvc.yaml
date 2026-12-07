@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: ai-chroma-pvc
+  name: ai-order-forms-pvc
 spec:
   accessModes:
     - ReadWriteOnce

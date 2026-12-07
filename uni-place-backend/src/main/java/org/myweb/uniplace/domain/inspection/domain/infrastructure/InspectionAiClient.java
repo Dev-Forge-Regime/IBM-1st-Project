@@ -1,127 +1,113 @@
 package org.myweb.uniplace.domain.inspection.domain.infrastructure;
 
-import lombok.RequiredArgsConstructor;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.extern.slf4j.Slf4j;
+import org.myweb.uniplace.domain.inspection.domain.enums.IssueSeverity;
+import org.myweb.uniplace.global.exception.BusinessException;
+import org.myweb.uniplace.global.exception.ErrorCode;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
+import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Python AI 서버 - 이미지 비교 엔드포인트 호출 클라이언트
- * 기존 ComplainAiClient와 동일한 패턴으로 작성
- */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class InspectionAiClient {
-
-    @Qualifier("aiRestClient")
+    private static final String ENDPOINT = "/api/v1/ai/inspections/image-compare";
     private final RestClient aiRestClient;
 
-    private static final String ENDPOINT = "/api/v1/ai/inspections/image-compare";
+    public InspectionAiClient(@Qualifier("aiInspectionRestClient") RestClient aiRestClient) {
+        this.aiRestClient = aiRestClient;
+    }
 
-    /**
-     * Python AI 서버에 이미지 비교 요청을 보냅니다.
-     *
-     * @param beforeImageB64 이전 점검 이미지 (base64). 첫 점검이면 null.
-     * @param afterImageB64  금번 점검 이미지 (base64). 필수.
-     * @param spaceType      공간 종류 (room / building / common_space)
-     * @param spaceId        공간 ID
-     */
-    public InspectionAiResult compare(
-            String beforeImageB64,
-            String afterImageB64,
-            String spaceType,
-            Integer spaceId
-    ) {
+    public InspectionAiResult compare(String beforeImageB64, String afterImageB64,
+                                      String spaceType, Integer spaceId) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("before_image_b64", beforeImageB64);
+        body.put("after_image_b64", afterImageB64);
+        body.put("space_type", spaceType);
+        body.put("space_id", spaceId);
+
+        InspectionAiResult result;
         try {
-            Map<String, Object> body = new HashMap<>();
-            body.put("before_image_b64", beforeImageB64); // null이면 Python에서 첫 점검으로 처리
-            body.put("after_image_b64", afterImageB64);
-            body.put("space_type", spaceType);
-            body.put("space_id", spaceId);
-
-            Map<String, Object> response = aiRestClient.post()
+            result = aiRestClient.post()
                     .uri(ENDPOINT)
-                    .header("Content-Type", "application/json")
                     .body(body)
                     .retrieve()
-                    .body(new ParameterizedTypeReference<>() {});
-
-            if (response == null) {
-                log.warn("[INSPECTION_AI] AI 서버 응답이 null입니다.");
-                return InspectionAiResult.empty();
+                    .body(InspectionAiResult.class);
+        } catch (RestClientResponseException failure) {
+            int status = failure.getStatusCode().value();
+            if (status == 400 || status == 413 || status == 422) {
+                throw new BusinessException(imageError(failure, status));
             }
+            log.warn("Inspection analysis rejected by AI status={}", status);
+            throw new BusinessException(ErrorCode.INSPECTION_ANALYSIS_UNAVAILABLE);
+        } catch (RestClientException | IllegalArgumentException failure) {
+            log.warn("Inspection analysis failed type={}", failure.getClass().getSimpleName());
+            throw new BusinessException(ErrorCode.INSPECTION_ANALYSIS_UNAVAILABLE);
+        }
+        if (result == null || !result.isValid(beforeImageB64 == null)) {
+            log.warn("Inspection analysis returned an invalid result");
+            throw new BusinessException(ErrorCode.INSPECTION_ANALYSIS_UNAVAILABLE);
+        }
+        return result;
+    }
 
-            double changePercent         = toDouble(response.get("change_percent"));
-            boolean hasSignificantChange = toBoolean(response.get("has_significant_change"));
-            boolean isFirstInspection    = toBoolean(response.get("is_first_inspection"));
-            String diffImageB64          = (String) response.get("diff_image_b64");
-            String aiSummary             = (String) response.getOrDefault("ai_summary", "");
+    private ErrorCode imageError(RestClientResponseException failure, int status) {
+        try {
+            JsonNode response = failure.getResponseBodyAs(JsonNode.class);
+            if (response != null && response.path("detail").path("code").asText().startsWith("INSPECTION_BEFORE_")) {
+                return ErrorCode.INSPECTION_INVALID_BASELINE;
+            }
+        } catch (RuntimeException ignored) {
+            // Older FastAPI versions send a string detail. Use the HTTP status.
+        }
+        return status == 413 ? ErrorCode.INSPECTION_IMAGE_TOO_LARGE : ErrorCode.INSPECTION_INVALID_IMAGE;
+    }
 
-            @SuppressWarnings("unchecked")
-            List<Map<String, String>> issuesRaw =
-                    (List<Map<String, String>>) response.getOrDefault("detected_issues", List.of());
-
-            List<DetectedIssueDto> issues = issuesRaw.stream()
-                    .map(m -> new DetectedIssueDto(
-                            m.getOrDefault("issue_type", "general_wear"),
-                            m.getOrDefault("severity", "medium"),
-                            m.getOrDefault("description", "")
-                    ))
-                    .toList();
-
-            log.info("[INSPECTION_AI] 분석 완료 - 변화율={}%, 감지 문제 수={}", changePercent, issues.size());
-
-            return new InspectionAiResult(
-                    changePercent, hasSignificantChange, isFirstInspection,
-                    diffImageB64, aiSummary, issues
-            );
-
-        } catch (Exception e) {
-            log.error("[INSPECTION_AI] AI 서버 호출 실패: {}", e.getMessage(), e);
-            return InspectionAiResult.empty();
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record DetectedIssueDto(
+            @JsonProperty("issue_type") String issueType,
+            IssueSeverity severity,
+            String description
+    ) {
+        boolean isValid() {
+            return issueType != null && !issueType.isBlank() && issueType.length() <= 50 && severity != null
+                    && (description == null || description.length() <= 1000);
         }
     }
 
-    // ── 유틸 ────────────────────────────────────────────────────────────────
-
-    private double toDouble(Object value) {
-        if (value == null) return 0.0;
-        if (value instanceof Number n) return n.doubleValue();
-        try { return Double.parseDouble(value.toString()); }
-        catch (NumberFormatException e) { return 0.0; }
-    }
-
-    private boolean toBoolean(Object value) {
-        if (value == null) return false;
-        if (value instanceof Boolean b) return b;
-        return "true".equalsIgnoreCase(value.toString());
-    }
-
-    // ── 내부 DTO ────────────────────────────────────────────────────────────
-
-    public record DetectedIssueDto(
-            String issueType,
-            String severity,
-            String description
-    ) {}
-
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record InspectionAiResult(
-            double changePercent,
-            boolean hasSignificantChange,
-            boolean isFirstInspection,
-            String diffImageB64,
-            String aiSummary,
-            List<DetectedIssueDto> detectedIssues
+            @JsonProperty("change_percent") Double changePercent,
+            @JsonProperty("has_significant_change") Boolean hasSignificantChange,
+            @JsonProperty("is_first_inspection") Boolean isFirstInspection,
+            @JsonProperty("diff_image_b64") String diffImageB64,
+            @JsonProperty("ai_summary") String aiSummary,
+            @JsonProperty("detected_issues") List<DetectedIssueDto> detectedIssues
     ) {
-        public static InspectionAiResult empty() {
-            return new InspectionAiResult(0.0, false, false, null, "AI 분석 실패", List.of());
+        boolean isValid(boolean expectsFirst) {
+            if (changePercent == null || !Double.isFinite(changePercent) || changePercent < 0 || changePercent > 100
+                    || hasSignificantChange == null || isFirstInspection == null || isFirstInspection != expectsFirst
+                    || detectedIssues == null || aiSummary == null || aiSummary.length() > 1000) {
+                return false;
+            }
+            if ((expectsFirst && hasSignificantChange) || (!hasSignificantChange && !detectedIssues.isEmpty())) {
+                return false;
+            }
+            // Older model adapters encoded failures as successful responses with a summary.
+            return !aiSummary.startsWith("Gemini API 키가 설정되지 않아")
+                    && !aiSummary.startsWith("AI 응답 파싱에 실패했습니다")
+                    && !aiSummary.startsWith("API 요청 한도")
+                    && !aiSummary.startsWith("AI 분석 중 ")
+                    && detectedIssues.stream().allMatch(issue -> issue != null && issue.isValid());
         }
     }
 }

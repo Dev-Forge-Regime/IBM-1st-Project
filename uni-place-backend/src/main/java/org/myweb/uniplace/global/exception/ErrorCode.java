@@ -9,6 +9,8 @@ public enum ErrorCode {
     // ===== Auth / Security =====
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "AUTH_401", "인증이 필요합니다."),
     FORBIDDEN(HttpStatus.FORBIDDEN, "AUTH_403", "접근 권한이 없습니다."),
+    AI_ORDER_REQUEST_INVALID(HttpStatus.BAD_REQUEST, "AI_ORDER_REQUEST_INVALID", "발주 승인과 양식에 넣을 품목 수, 수량 및 금액을 확인해 주세요."),
+    AI_ORDER_REQUEST_CONFLICT(HttpStatus.CONFLICT, "AI_ORDER_409", "같은 요청 번호로 다른 발주서를 생성할 수 없습니다."),
 
     TOKEN_INVALID(HttpStatus.UNAUTHORIZED, "AUTH_410", "토큰이 유효하지 않습니다."),
     TOKEN_EXPIRED(HttpStatus.UNAUTHORIZED, "AUTH_411", "토큰이 만료되었습니다."),
@@ -67,6 +69,7 @@ public enum ErrorCode {
     PAYMENT_INVALID_TARGET(HttpStatus.BAD_REQUEST, "PAYMENT_400_3", "결제 대상 정보가 올바르지 않습니다."),
     PAYMENT_REFUND_NOT_ALLOWED(HttpStatus.BAD_REQUEST, "PAYMENT_400_4", "환불할 수 없는 결제 상태입니다."),
     PAYMENT_REFUND_INVALID_AMOUNT(HttpStatus.BAD_REQUEST, "PAYMENT_400_5", "환불 금액이 올바르지 않습니다."),
+    PAYMENT_REVIEW_REQUIRED(HttpStatus.CONFLICT, "PAYMENT_409", "결제사 거래 내역 확인이 필요한 결제입니다."),
     PAYMENT_GATEWAY_ERROR(HttpStatus.BAD_GATEWAY, "PAYMENT_502", "외부 결제사 처리 중 오류가 발생했습니다."),
 
     // ===== Billing =====
@@ -83,6 +86,12 @@ public enum ErrorCode {
     CART_ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "CART_404", "장바구니 항목을 찾을 수 없습니다."),
     CART_NOT_FOUND(HttpStatus.NOT_FOUND, "CART_404_1", "장바구니를 찾을 수 없습니다."),
     FILE_NOT_FOUND(HttpStatus.NOT_FOUND, "FILE_404", "파일을 찾을 수 없습니다."),
+    AI_DOCUMENT_EXPIRED(HttpStatus.GONE, "FILE_AI_410", "문서 보관 기간이 끝났습니다. 새로 생성해 주세요."),
+    AI_DOCUMENT_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "FILE_AI_503", "AI 문서 서비스를 사용할 수 없습니다."),
+    AI_POLICY_SOURCE_NOT_FOUND(HttpStatus.NOT_FOUND, "AI_POLICY_404", "정책 문서를 열 수 없습니다."),
+    AI_POLICY_SOURCE_CHANGED(HttpStatus.CONFLICT, "AI_POLICY_409", "정책 문서가 개정되었습니다. 챗봇에 다시 질문해 주세요."),
+    AI_POLICY_SOURCE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "AI_POLICY_503", "정책 문서를 일시적으로 열 수 없습니다."),
+    AI_RECOMMENDATION_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "AI_RECOMMEND_503", "AI 시간 추천을 사용할 수 없습니다. 시간표에서 직접 선택해 주세요."),
     BOARD_NOT_FOUND(HttpStatus.NOT_FOUND, "BOARD_404", "게시글을 찾을 수 없습니다."),
     REPLY_NOT_FOUND(HttpStatus.NOT_FOUND, "REPLY_404", "댓글을 찾을 수 없습니다."),
 
@@ -112,9 +121,13 @@ public enum ErrorCode {
     TOUR_RESERVATION_ROOM_UNAVAILABLE(HttpStatus.BAD_REQUEST, "TOUR_RSV_400_3", "예약 불가능한 방 상태입니다."),
     TOUR_RESERVATION_TIME_CONFLICT(HttpStatus.CONFLICT, "TOUR_RSV_409_1", "이미 예약된 시간대와 겹칩니다."),
     TOUR_RESERVATION_DUPLICATE(HttpStatus.CONFLICT, "TOUR_RSV_409_2", "동일한 연락처로 중복 예약이 존재합니다."),
+    TOUR_RESERVATION_REQUEST_KEY_CONFLICT(HttpStatus.CONFLICT, "TOUR_RSV_409_REQUEST_KEY", "같은 신청 번호로 다른 방문 예약을 요청할 수 없습니다."),
+    TOUR_RESERVATION_STARTED(HttpStatus.CONFLICT, "TOUR_RSV_409_STARTED", "이미 시작된 방문 시간입니다. 다른 시간을 선택해 주세요."),
     TOUR_RESERVATION_ALREADY_CANCELLED(HttpStatus.BAD_REQUEST, "TOUR_RSV_400_4", "이미 취소된 예약입니다."),
     TOUR_RESERVATION_CANNOT_CANCEL(HttpStatus.BAD_REQUEST, "TOUR_RSV_400_5", "취소할 수 없는 예약 상태입니다."),
     TOUR_RESERVATION_BUILDING_ROOM_MISMATCH(HttpStatus.BAD_REQUEST, "TOUR_RSV_400_6", "방이 해당 빌딩에 속하지 않습니다."),
+    TOUR_CREDENTIAL_ATTEMPTS_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "TOUR_RSV_429", "예약 인증 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."),
+    TOUR_PIN_STORAGE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "TOUR_RSV_503", "방문 예약을 일시적으로 저장할 수 없습니다."),
 
     // ===== Space Reservation =====
     SPACE_RESERVATION_NOT_FOUND(HttpStatus.NOT_FOUND, "SPACE_RSV_404", "공용공간 예약을 찾을 수 없습니다."),
@@ -122,14 +135,20 @@ public enum ErrorCode {
     SPACE_RESERVATION_INVALID_SLOT(HttpStatus.BAD_REQUEST, "SPACE_RSV_400_2", "예약 슬롯이 올바르지 않습니다."),
     SPACE_RESERVATION_PEOPLE_INVALID(HttpStatus.BAD_REQUEST, "SPACE_RSV_400_3", "예약 인원이 올바르지 않습니다."),
     SPACE_RESERVATION_TIME_CONFLICT(HttpStatus.CONFLICT, "SPACE_RSV_409", "이미 예약된 시간대와 겹칩니다."),
+    SPACE_RESERVATION_REQUEST_KEY_CONFLICT(HttpStatus.CONFLICT, "SPACE_RSV_409_REQUEST_KEY", "같은 신청 식별자로 다른 예약을 요청할 수 없습니다."),
+    SPACE_RESERVATION_ALREADY_STARTED(HttpStatus.CONFLICT, "SPACE_RSV_409_STARTED", "이미 시작된 시간대입니다. 다른 시간을 선택해주세요."),
     SPACE_RESERVATION_CANNOT_CANCEL(HttpStatus.BAD_REQUEST, "SPACE_RSV_400_4", "취소할 수 없는 예약 상태입니다."),
     SPACE_RESERVATION_ACCESS_DENIED(HttpStatus.FORBIDDEN, "SPACE_RSV_403", "해당 예약에 접근 권한이 없습니다."),
     SPACE_RESERVATION_TENANT_ONLY(HttpStatus.FORBIDDEN, "SPACE_RSV_403_1", "입주자만 공용공간을 예약할 수 있습니다."),
     SPACE_RESERVATION_USER_INACTIVE(HttpStatus.FORBIDDEN, "SPACE_RSV_403_2", "비활성 상태의 계정은 예약할 수 없습니다."),
-    SPACE_RESERVATION_BUILDING_MISMATCH(HttpStatus.FORBIDDEN, "SPACE_RSV_403_3", "해당 건물에 활성 계약이 있는 입주자만 예약할 수 있습니다."),
+    SPACE_RESERVATION_BUILDING_MISMATCH(HttpStatus.FORBIDDEN, "SPACE_RSV_403_3", "선택한 이용일에 해당 건물의 활성 계약이 있어야 예약할 수 있습니다."),
 
     // ===== 추가 본 ===========
     INSPECTION_NOT_FOUND(HttpStatus.NOT_FOUND, "INSPECTION_404", "점검 기록을 찾을 수 없습니다."),
+    INSPECTION_INVALID_IMAGE(HttpStatus.BAD_REQUEST, "INSPECTION_400", "점검 사진을 읽을 수 없습니다. JPEG, PNG, GIF 또는 WebP 사진을 확인해 주세요."),
+    INSPECTION_IMAGE_TOO_LARGE(HttpStatus.PAYLOAD_TOO_LARGE, "INSPECTION_413", "점검 사진은 10MB 이하, 2천만 픽셀 이하여야 합니다."),
+    INSPECTION_INVALID_BASELINE(HttpStatus.CONFLICT, "INSPECTION_409", "이전 점검 사진을 읽을 수 없습니다. 이전 점검 기록의 사진을 확인해 주세요."),
+    INSPECTION_ANALYSIS_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "INSPECTION_503", "점검 분석을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요."),
     TICKET_NOT_FOUND(HttpStatus.NOT_FOUND, "TICKET_404", "유지보수 티켓을 찾을 수 없습니다."),
 
     // ===== Face Login =====

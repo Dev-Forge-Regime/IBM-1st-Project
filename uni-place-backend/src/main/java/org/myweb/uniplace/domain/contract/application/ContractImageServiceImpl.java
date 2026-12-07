@@ -1,6 +1,6 @@
 package org.myweb.uniplace.domain.contract.application;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;

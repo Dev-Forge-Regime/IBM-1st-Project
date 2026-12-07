@@ -36,4 +36,7 @@ public class CreateTourReservationRequest {
     @NotBlank(message = "tourPwd는 필수입니다.")
     @Pattern(regexp = "^[0-9]{4}$", message = "tourPwd는 숫자 4자리여야 합니다.")
     private String tourPwd;
+
+    @Pattern(regexp = "[0-9a-f]{32}", message = "idempotencyKey는 32자리 소문자 16진수여야 합니다.")
+    private String idempotencyKey;
 }

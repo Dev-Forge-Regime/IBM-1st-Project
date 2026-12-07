@@ -79,7 +79,7 @@ export default function OrderList({
     if (msg) setToast(msg);
   }, [location.search]);
 
-  // 결제 성공 시 pending 제거 (abandon은 App.js에서 처리)
+  // 결제 성공 시 pending 제거 (abandon은 App.jsx에서 처리)
   useEffect(() => {
     const payment = new URLSearchParams(location.search).get('payment');
     if (payment === 'success') {

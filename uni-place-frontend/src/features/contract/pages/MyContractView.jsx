@@ -1,8 +1,8 @@
 // features/contract/pages/MyContractView.jsx
 // 마이페이지 > 마이룸 탭
 // 내 계약서 목록 → 각 계약서마다 방 상세 정보 + 사진 표시 + 계약서 이미지 보기
-import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { contractApi } from '../api/contractApi';
 import { propertyApi } from '../../property/api/propertyApi';
 import { authApi } from '../../user/api/authApi';
@@ -305,6 +305,65 @@ function PasswordModal({ onConfirm, onClose, noOverlay = false }) {
   );
 }
 
+function RenewalRecommendations({ roomId }) {
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(false);
+  const pending = useRef(null);
+
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function load() {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setLoading(true);
+    setError(false);
+    setResult(null);
+    try {
+      const response = await contractApi.renewalRecommendations(roomId, controller.signal);
+      if (!controller.signal.aborted) setResult(response ?? {});
+    } catch {
+      if (!controller.signal.aborted) setError(true);
+    } finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  const rooms = Array.isArray(result?.recommendations)
+    ? result.recommendations.filter((room) => Number.isSafeInteger(room?.room_id) && room.room_id > 0)
+    : [];
+  return (
+    <>
+      <button type="button" className={styles.reviewBtn} onClick={load} disabled={loading}>
+        {loading ? '추천 방 조회 중…' : '재계약 추천 방 보기'}
+      </button>
+      {(error || result) && (
+        <div className={styles.renewalResults}>
+          {error ? (
+            <p role="alert">추천 방을 불러오지 못했습니다. 다시 시도해 주세요.</p>
+          ) : rooms.length ? (
+            <ul aria-label="재계약 추천 방">
+              {rooms.map((room) => (
+                <li key={room.room_id}>
+                  <Link to={`/rooms/${room.room_id}`}>{room.name}</Link>
+                  <span>월세 {Number.isSafeInteger(room.rent_price) ? `${room.rent_price.toLocaleString('ko-KR')}원` : '미정'}</span>
+                  {Number.isSafeInteger(room.rent_difference) && (
+                    <span>현재 대비 {room.rent_difference > 0 ? '+' : ''}{room.rent_difference.toLocaleString('ko-KR')}원</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p role="status">{result.message || '현재 조건에 맞는 추천 방이 없습니다.'}</p>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 /* ─── 계약 카드 ──────────────────────────────────────────────── */
 function ContractCard({ contract, noOverlay = false }) {
   const navigate = useNavigate();
@@ -457,6 +516,7 @@ function ContractCard({ contract, noOverlay = false }) {
                 ✍️ 리뷰쓰기
               </button>
             )}
+            {isActive && contract.roomId && <RenewalRecommendations key={contract.roomId} roomId={contract.roomId} />}
           </div>
         </div>
       )}

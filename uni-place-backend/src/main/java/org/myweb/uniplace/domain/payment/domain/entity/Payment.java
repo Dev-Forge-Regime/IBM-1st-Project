@@ -95,6 +95,10 @@ public class Payment {
     @Column(name = "created_at", insertable = false, updatable = false)
     private LocalDateTime createdAt;
 
+    public boolean isAwaitingApproval() {
+        return ST_READY.equalsIgnoreCase(paymentSt) || ST_PENDING.equalsIgnoreCase(paymentSt);
+    }
+
     public void markPaid(LocalDateTime paidAt, BigDecimal capturedPrice) {
         this.paymentSt = ST_PAID;
         this.paidAt = paidAt;

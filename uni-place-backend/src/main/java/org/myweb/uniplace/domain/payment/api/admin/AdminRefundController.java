@@ -104,7 +104,7 @@ public class AdminRefundController {
             @PathVariable("paymentId") Integer paymentId,
             @RequestBody(required = false) PaymentRefundRequest request
     ) {
-        Payment payment = paymentRepository.findById(paymentId)
+        Payment payment = paymentRepository.findForUpdateById(paymentId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_NOT_FOUND));
 
         if (!"paid".equalsIgnoreCase(payment.getPaymentSt())) {
@@ -167,7 +167,7 @@ public class AdminRefundController {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
-        Payment payment = paymentRepository.findById(paymentId)
+        Payment payment = paymentRepository.findForUpdateById(paymentId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_NOT_FOUND));
 
         if (!"paid".equalsIgnoreCase(payment.getPaymentSt())) {

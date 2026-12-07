@@ -17,6 +17,20 @@ public interface PaymentRefundRepository extends JpaRepository<PaymentRefund, In
 
     List<PaymentRefund> findByPaymentIdAndRefundSt(Integer paymentId, PaymentRefund.RefundSt refundSt);
 
+    interface ConfirmedTotal {
+        Integer getPaymentId();
+        BigDecimal getAmount();
+    }
+
+    @Query("""
+        select r.paymentId as paymentId,
+               case when count(r.refundPrice) = count(r) then sum(r.refundPrice) else null end as amount
+        from PaymentRefund r
+        where r.paymentId in :ids and r.refundSt = :state
+        group by r.paymentId
+        """)
+    List<ConfirmedTotal> findTotals(@Param("ids") List<Integer> ids, @Param("state") PaymentRefund.RefundSt state);
+
     @Query("""
         select coalesce(sum(r.refundPrice), 0)
         from PaymentRefund r

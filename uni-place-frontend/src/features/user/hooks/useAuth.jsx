@@ -1,4 +1,4 @@
-// user/hooks/useAuth.js
+// user/hooks/useAuth.jsx
 import React, {
   createContext,
   useCallback,

@@ -24,6 +24,7 @@ const STATUS_LABEL = {
   completed: { text: '완료', color: '#16a34a' },
   issue_detected: { text: '문제 감지', color: '#dc2626' },
   no_change: { text: '변화 없음', color: '#6b7280' },
+  analysis_failed: { text: '분석 실패', color: '#b45309' },
 };
 
 const ISSUE_TYPE_LABEL = {
@@ -56,10 +57,14 @@ export default function AdminInspectionDetail() {
   const [updatingTicket, setUpdatingTicket] = useState(null);
   const [lightbox, setLightbox] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState('');
 
   useEffect(() => {
     (async () => {
       setLoading(true);
+      setError('');
+      setRetryError('');
       try {
         const result = await inspectionApi.getInspection(Number(inspectionId));
         setData(result);
@@ -109,6 +114,21 @@ export default function AdminInspectionDetail() {
     }
   };
 
+  const handleRetryAnalysis = async () => {
+    setRetrying(true);
+    setRetryError('');
+    try {
+      const updated = await inspectionApi.retryAnalysis(data.inspectionId);
+      setData((previous) =>
+        previous?.inspectionId === updated.inspectionId ? updated : previous
+      );
+    } catch (e) {
+      setRetryError(e?.message || '점검 분석을 다시 시도하지 못했습니다.');
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   if (loading) return <div className={styles.center}>불러오는 중...</div>;
   if (error) return <div className={styles.errorBox}>{error}</div>;
   if (!data) return null;
@@ -117,6 +137,7 @@ export default function AdminInspectionDetail() {
     text: data.inspectionStatus,
     color: '#6b7280',
   };
+  const analysisFailed = data.inspectionStatus === 'analysis_failed';
 
   return (
     <div className={styles.wrap}>
@@ -134,7 +155,7 @@ export default function AdminInspectionDetail() {
         <button
           className={styles.deleteBtn}
           onClick={handleDelete}
-          disabled={deleting}
+          disabled={deleting || retrying}
         >
           {deleting ? '삭제 중...' : '🗑 점검 삭제'}
         </button>
@@ -186,10 +207,22 @@ export default function AdminInspectionDetail() {
       </div>
 
       {/* AI 분석 요약 */}
-      {data.aiSummary && (
+      {(analysisFailed || data.aiSummary) && (
         <div className={styles.card}>
           <h3 className={styles.sectionTitle}>🤖 AI 분석 요약</h3>
-          <p className={styles.aiSummary}>{data.aiSummary}</p>
+          <p className={styles.aiSummary}>
+            {data.aiSummary || '이 점검에 저장한 사진으로 분석을 다시 시도할 수 있습니다.'}
+          </p>
+          {analysisFailed && (
+            <button
+              className={styles.backBtn}
+              onClick={handleRetryAnalysis}
+              disabled={retrying || deleting}
+            >
+              {retrying ? '분석 중…' : '분석 다시 시도'}
+            </button>
+          )}
+          {retryError && <p role="alert" className={styles.errorBox}>{retryError}</p>}
         </div>
       )}
 
@@ -246,7 +279,9 @@ export default function AdminInspectionDetail() {
       <div className={styles.card}>
         <h3 className={styles.sectionTitle}>🔧 유지보수 티켓</h3>
         {!data.tickets || data.tickets.length === 0 ? (
-          <p className={styles.noTicket}>감지된 문제가 없습니다.</p>
+          <p className={styles.noTicket}>
+            {analysisFailed ? '분석이 완료되면 티켓을 표시합니다.' : '감지된 문제가 없습니다.'}
+          </p>
         ) : (
           <div className={styles.ticketList}>
             {data.tickets.map((ticket) => {

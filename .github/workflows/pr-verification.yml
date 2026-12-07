@@ -1,0 +1,95 @@
+name: UniPlace PR verification
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/pr-verification.yml"
+      - "uni-place-backend/**"
+      - "uni-place-frontend/**"
+  workflow_dispatch:
+    inputs:
+      ai_ref:
+        description: UniPlace AI branch, tag, or commit for the wire contract check
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: uni-place-backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - name: Verify the MySQL test runtime
+        run: docker info --format '{{.ServerVersion}}'
+      - name: Test Spring and the Flyway upgrade from V14
+        run: bash gradlew --no-daemon --max-workers=2 test
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: uni-place-frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: uni-place-frontend/package-lock.json
+      - run: npm ci
+      - run: npm test -- --maxWorkers=2
+      - run: npm run build
+
+  ai-contract:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Dev-Forge-Regime/uniplace-ai
+          ref: ${{ inputs.ai_ref || 'main' }}
+          token: ${{ secrets.UNIPLACE_AI_READ_TOKEN || github.token }}
+          path: contract-ai
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: contract-ai/requirements.txt
+      - name: Install the FastAPI service dependencies
+        working-directory: contract-ai
+        run: python -m pip install -r requirements.txt
+      - name: Record the Spring and FastAPI revisions
+        run: |
+          {
+            echo "Spring revision: $(git rev-parse HEAD)"
+            echo "FastAPI revision: $(git -C contract-ai rev-parse HEAD)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify the Spring and FastAPI JSON contract with legacy execute enabled
+        working-directory: contract-ai
+        env:
+          LEGACY_EXECUTE_ENABLED: "true"
+        run: python tests/run_spring_wire_contract.py "$GITHUB_WORKSPACE/uni-place-backend" --no-daemon --max-workers=2
+      - name: Verify the Spring and FastAPI JSON contract with legacy execute disabled
+        working-directory: contract-ai
+        env:
+          LEGACY_EXECUTE_ENABLED: "false"
+        run: python tests/run_spring_wire_contract.py "$GITHUB_WORKSPACE/uni-place-backend" --no-daemon --max-workers=2

@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import useTourReservations from '../hooks/useTourReservations';
+import { clearPendingTourRequest, readPendingTourRequest } from '../api/pendingTourRequest';
 import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
 import { toKoreanMessage } from '../../../app/http/errorMapper';
@@ -20,7 +21,7 @@ function StatusBadge({ status }) {
   return <span className={`${styles.statusBadge} ${s.cls}`}>{s.label}</span>;
 }
 
-function TourCard({ item, onCancel }) {
+function TourCard({ item, onCancel, busy }) {
   const id = item.tourId ?? item.id;
   const startAt = item.tourStartAt ?? item.startAt ?? '-';
   const endAt = item.tourEndAt ?? item.endAt ?? '-';
@@ -55,6 +56,7 @@ function TourCard({ item, onCancel }) {
           <button
             className={styles.cancelBtn}
             type="button"
+            disabled={busy}
             onClick={() => onCancel(id)}
           >
             예약 취소
@@ -76,27 +78,51 @@ export default function TourReservationList({
   onClose,
 }) {
   const nav = useNavigate();
-  const { lookup, lookupPage, lookupLoading, lookupError, cancel } =
+  const { lookup, recover, updateRecoveredTour, clearLookup, lookupPage, lookupLoading, lookupError, cancel } =
     useTourReservations();
 
   const [tourTel, setTourTel] = useState('');
   const [tourPwd, setTourPwd] = useState('');
+  const [pendingKey, setPendingKey] = useState(readPendingTourRequest);
 
   const [statusFilter, setStatusFilter] = useState('all');
-  const allItems = lookupPage?.content ?? [];
-  const items = statusFilter === 'all'
-    ? allItems
-    : allItems.filter((it) => (it.tourSt ?? it.status) === statusFilter);
+  const [cancelPending, setCancelPending] = useState(false);
+  const busy = lookupLoading || cancelPending;
+  const items = lookupPage?.content ?? [];
+  const currentPage = lookupPage?.page ?? 1;
+  const totalPages = lookupPage?.totalPages ?? 0;
 
-  const onLookup = async (page = 1) => {
-    if (!tourTel.trim()) return alert('연락처를 입력해주세요.');
-    if (!/^[0-9]{4}$/.test(tourPwd))
-      return alert('비밀번호는 숫자 4자리입니다.');
+  const credentials = () => {
+    if (!tourTel.trim()) {
+      alert('연락처를 입력해주세요.');
+      return null;
+    }
+    if (!/^[0-9]{4}$/.test(tourPwd)) {
+      alert('비밀번호는 숫자 4자리입니다.');
+      return null;
+    }
+    return { tourTel: tourTel.trim(), tourPwd };
+  };
+
+  const onLookup = async (page = 1, status = statusFilter) => {
+    const body = credentials();
+    if (!body) return;
     try {
-      await lookup(
-        { tourTel: tourTel.trim(), tourPwd },
-        { page, size: 10, sort: 'tourId', direct: 'DESC' }
-      );
+      await lookup(body, { page, status: status === 'all' ? undefined : status });
+      setStatusFilter(status);
+    } catch {
+      /* lookupError via hook */
+    }
+  };
+
+  const onRecover = async () => {
+    const body = credentials();
+    if (!body || !pendingKey) return;
+    try {
+      await recover({ ...body, idempotencyKey: pendingKey });
+      clearPendingTourRequest(pendingKey);
+      setPendingKey(null);
+      setStatusFilter('all');
     } catch {
       /* lookupError via hook */
     }
@@ -104,17 +130,33 @@ export default function TourReservationList({
 
   const onCancel = async (tourId) => {
     if (!window.confirm('예약을 취소하시겠습니까?')) return;
+    setCancelPending(true);
     try {
-      await cancel(tourId, { tourTel: tourTel.trim(), tourPwd });
+      const cancelled = await cancel(tourId, { tourTel: tourTel.trim(), tourPwd });
       alert('취소 완료');
-      onLookup(lookupPage?.page ?? 1);
+      if (lookupPage?.recovered) {
+        updateRecoveredTour(cancelled);
+      } else {
+        const page = statusFilter !== 'all' && items.length === 1 ? Math.max(1, currentPage - 1) : currentPage;
+        await onLookup(page);
+      }
     } catch (e) {
       alert(toKoreanMessage(e, '취소 처리 중 오류가 발생했습니다.'));
+    } finally {
+      setCancelPending(false);
     }
   };
 
+  const editCredential = (setter, value) => {
+    setter(value);
+    clearLookup();
+    setStatusFilter('all');
+  };
+
   const handleKeyDown = (e) => {
-    if (e.key === 'Enter') onLookup(1);
+    if (e.key !== 'Enter' || busy) return;
+    if (pendingKey) onRecover();
+    else onLookup(1);
   };
 
   const mainContent = (
@@ -144,7 +186,8 @@ export default function TourReservationList({
             type="tel"
             placeholder="연락처 (예: 010-0000-0000)"
             value={tourTel}
-            onChange={(e) => setTourTel(e.target.value)}
+            disabled={busy}
+            onChange={(e) => editCredential(setTourTel, e.target.value)}
             onKeyDown={handleKeyDown}
           />
           <input
@@ -154,7 +197,8 @@ export default function TourReservationList({
             value={tourPwd}
             maxLength={4}
             pattern="\d{4}"
-            onChange={(e) => setTourPwd(e.target.value)}
+            disabled={busy}
+            onChange={(e) => editCredential(setTourPwd, e.target.value)}
             onKeyDown={handleKeyDown}
             style={{ maxWidth: 160 }}
           />
@@ -162,18 +206,23 @@ export default function TourReservationList({
             className={styles.lookupBtn}
             type="button"
             onClick={() => onLookup(1)}
-            disabled={lookupLoading}
+            disabled={busy}
           >
             {lookupLoading ? '조회 중…' : '🔍 조회'}
           </button>
+          {pendingKey && (
+            <button className={styles.lookupBtn} type="button" onClick={onRecover} disabled={busy}>
+              이전 신청 확인
+            </button>
+          )}
         </div>
-        {lookupError && <p className={styles.errMsg}>{lookupError}</p>}
+        {lookupError && <p className={styles.errMsg} role="alert">{lookupError}</p>}
       </div>
 
       {/* 결과 */}
       {lookupPage && (
         <>
-          <div className={styles.filterRow}>
+          {!lookupPage.recovered && <div className={styles.filterRow}>
             {[
               { value: 'all', label: '전체' },
               { value: 'requested', label: '대기' },
@@ -185,41 +234,39 @@ export default function TourReservationList({
                 key={f.value}
                 type="button"
                 className={`${styles.filterChip} ${statusFilter === f.value ? styles.filterChipActive : ''}`}
-                onClick={() => setStatusFilter(f.value)}
+                aria-pressed={statusFilter === f.value}
+                disabled={busy}
+                onClick={() => { if (statusFilter !== f.value) onLookup(1, f.value); }}
               >
                 {f.label}
               </button>
             ))}
-          </div>
+          </div>}
           <div className={styles.resultHeader}>
             <span className={styles.resultCount}>
-              {statusFilter === 'all'
-                ? <>총 <strong>{lookupPage.totalElements ?? allItems.length}</strong>건</>
-                : <>총 <strong>{items.length}</strong>건</>}
+              {lookupPage.recovered ? '이전 신청 결과' : <>총 <strong>{lookupPage.totalElements ?? items.length}</strong>건</>}
             </span>
-            <div className={styles.paging}>
+            {!lookupPage.recovered && <div className={styles.paging}>
               <button
                 className={styles.pageBtn}
                 type="button"
-                disabled={(lookupPage.page ?? 1) <= 1}
-                onClick={() =>
-                  onLookup(Math.max(1, (lookupPage.page ?? 1) - 1))
-                }
+                disabled={busy || currentPage <= 1}
+                onClick={() => onLookup(currentPage - 1)}
               >
                 이전
               </button>
               <span className={styles.pageInfo}>
-                {lookupPage.page ?? 1}페이지
+                {currentPage}페이지
               </span>
               <button
                 className={styles.pageBtn}
                 type="button"
-                disabled={items.length < 10}
-                onClick={() => onLookup((lookupPage.page ?? 1) + 1)}
+                disabled={busy || currentPage >= totalPages}
+                onClick={() => onLookup(currentPage + 1)}
               >
                 다음
               </button>
-            </div>
+            </div>}
           </div>
           {items.length === 0 ? (
             <div className={styles.empty}>
@@ -233,6 +280,7 @@ export default function TourReservationList({
                   key={it.tourId ?? it.id}
                   item={it}
                   onCancel={onCancel}
+                  busy={busy}
                 />
               ))}
             </div>

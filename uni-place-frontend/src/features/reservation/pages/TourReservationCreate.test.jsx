@@ -1,0 +1,160 @@
+import React from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { propertyApi } from '../../property/api/propertyApi';
+import { reservationApi } from '../api/reservationApi';
+import TourReservationCreate from './TourReservationCreate';
+
+vi.mock('../../property/api/propertyApi', () => ({
+  propertyApi: { getBuildings: vi.fn(), getBuildingDetail: vi.fn(), getRoomDetail: vi.fn() },
+}));
+vi.mock('../api/reservationApi', () => ({
+  reservationApi: {
+    reservableRooms: vi.fn(),
+    reservableTourSlots: vi.fn(),
+    createTourReservation: vi.fn(),
+  },
+}));
+vi.mock('../../../app/layouts/components/Header', () => ({ default: () => null }));
+vi.mock('../../../app/layouts/components/Footer', () => ({ default: () => null }));
+
+beforeEach(() => vi.resetAllMocks());
+afterEach(() => vi.useRealTimers());
+
+it('uses the Seoul date and refreshes the standalone form after the selected tour starts', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-04T15:01:00Z'));
+  const first = { label: '09:00~10:00', startAt: '2026-12-05T09:00:00', endAt: '2026-12-05T10:00:00' };
+  const next = { label: '10:00~11:00', startAt: '2026-12-05T10:00:00', endAt: '2026-12-05T11:00:00' };
+  propertyApi.getBuildings.mockResolvedValue({ content: [{ buildingId: 1, buildingNm: '테스트 건물' }] });
+  reservationApi.reservableRooms.mockResolvedValue({ content: [{ roomId: 2, roomNo: 101 }] });
+  reservationApi.reservableTourSlots
+    .mockResolvedValueOnce({ availableSlots: [first, next] })
+    .mockResolvedValueOnce({ availableSlots: [next] });
+  reservationApi.createTourReservation.mockRejectedValueOnce({ errorCode: 'TOUR_RSV_409_STARTED', status: 409 });
+  const { container } = render(<MemoryRouter><TourReservationCreate initialBuildingId={1} /></MemoryRouter>);
+  const date = container.querySelector('input[type="date"]');
+  expect(date).toHaveValue('2026-12-05');
+  expect(date).toHaveAttribute('min', '2026-12-05');
+  fireEvent.click(await screen.findByRole('button', { name: first.label }));
+  fireEvent.change(screen.getByPlaceholderText('방문자 이름'), { target: { value: '테스트 방문' } });
+  fireEvent.change(screen.getByPlaceholderText('010-0000-0000'), { target: { value: '01099900001' } });
+  fireEvent.change(screen.getByPlaceholderText('조회·취소 시 사용'), { target: { value: '9031' } });
+  const submit = screen.getByRole('button', { name: /예약 신청/ });
+  fireEvent.click(submit);
+  fireEvent.click(screen.getByRole('button', { name: '예', exact: true }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('이미 시작된 방문 시간입니다.');
+  const nextSlot = await screen.findByRole('button', { name: next.label });
+  expect(screen.queryByRole('button', { name: first.label })).not.toBeInTheDocument();
+  expect(submit).toBeDisabled();
+  expect(reservationApi.reservableTourSlots).toHaveBeenCalledTimes(2);
+  expect(reservationApi.reservableTourSlots).toHaveBeenLastCalledWith(
+    { buildingId: 1, roomId: 2, date: '2026-12-05' }, expect.any(AbortSignal),
+  );
+  fireEvent.click(nextSlot);
+  expect(submit).toBeEnabled();
+});
+
+it('opens the exact building and room when both are outside their first list pages', async () => {
+  const slot = { label: '09:00~10:00', startAt: '2027-01-05T09:00:00', endAt: '2027-01-05T10:00:00' };
+  propertyApi.getBuildings.mockResolvedValue({ content: [{ buildingId: 2, buildingNm: '목록의 건물' }] });
+  propertyApi.getBuildingDetail.mockResolvedValue({ buildingId: 1, buildingNm: '추천 건물' });
+  reservationApi.reservableRooms.mockResolvedValue({ content: [{ roomId: 10, roomNo: 101 }] });
+  propertyApi.getRoomDetail.mockResolvedValue({ roomId: 22, roomNo: 222, buildingId: 1, roomSt: 'available' });
+  reservationApi.reservableTourSlots.mockResolvedValue({ availableSlots: [slot] });
+  render(<MemoryRouter initialEntries={['/reservations/tour/create?buildingId=1&roomId=22'
+    + '&startAt=2027-01-05T09:00&endAt=2027-01-05T10:00']}>
+    <TourReservationCreate />
+  </MemoryRouter>);
+
+  await waitFor(() => expect(screen.getByRole('combobox', { name: '방 선택' })).toHaveValue('22'));
+  expect(screen.getByLabelText('날짜')).toHaveValue('2027-01-05');
+  const slotButton = await screen.findByRole('button', { name: slot.label });
+  await waitFor(() => expect(slotButton).toHaveAttribute('aria-pressed', 'true'));
+  expect(propertyApi.getBuildingDetail).toHaveBeenCalledOnce();
+  expect(propertyApi.getRoomDetail).toHaveBeenCalledWith(22, expect.any(AbortSignal));
+  expect(reservationApi.reservableTourSlots).toHaveBeenCalledExactlyOnceWith(
+    { buildingId: 1, roomId: 22, date: '2027-01-05' }, expect.any(AbortSignal),
+  );
+});
+
+it('opens the building from a room-only link and waits for a manual choice if that room is unavailable', async () => {
+  const slot = { label: '10:00~11:00', startAt: '2027-01-05T10:00:00', endAt: '2027-01-05T11:00:00' };
+  propertyApi.getBuildings.mockResolvedValue({ content: [{ buildingId: 1, buildingNm: '추천 건물' }] });
+  propertyApi.getRoomDetail.mockResolvedValue({ roomId: 22, roomNo: 222, buildingId: 1, roomSt: 'contracted' });
+  reservationApi.reservableRooms.mockResolvedValue({ content: [{ roomId: 10, roomNo: 101 }] });
+  reservationApi.reservableTourSlots.mockResolvedValue({ availableSlots: [slot] });
+  render(<MemoryRouter initialEntries={['/reservations/tour/create?roomId=22'
+    + '&startAt=2027-01-05T10:00&endAt=2027-01-05T11:00']}>
+    <TourReservationCreate />
+  </MemoryRouter>);
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('추천 방은 현재 예약할 수 없습니다.');
+  const room = screen.getByRole('combobox', { name: '방 선택' });
+  expect(room).toHaveValue('');
+  expect(reservationApi.reservableTourSlots).not.toHaveBeenCalled();
+  fireEvent.change(room, { target: { value: '10' } });
+  const slotButton = await screen.findByRole('button', { name: slot.label });
+  expect(slotButton).toHaveAttribute('aria-pressed', 'false');
+  expect(reservationApi.reservableTourSlots).toHaveBeenCalledExactlyOnceWith(
+    { buildingId: 1, roomId: 10, date: '2027-01-05' }, expect.any(AbortSignal),
+  );
+});
+
+it('retries the room list when a visitor refreshes the linked building', async () => {
+  propertyApi.getBuildings.mockResolvedValue({ content: [{ buildingId: 1, buildingNm: '추천 건물' }] });
+  reservationApi.reservableRooms.mockRejectedValueOnce(new Error('방 목록을 불러오지 못했습니다.'))
+    .mockResolvedValueOnce({ content: [{ roomId: 22, roomNo: 222 }] });
+  reservationApi.reservableTourSlots.mockResolvedValue({ availableSlots: [] });
+  render(<MemoryRouter><TourReservationCreate inlineMode initialBuildingId={1} initialRoomId={22} /></MemoryRouter>);
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('방 목록을 불러오지 못했습니다.');
+  fireEvent.click(screen.getByRole('button', { name: '새로고침' }));
+  await waitFor(() => expect(screen.getByRole('combobox', { name: '방 선택' })).toHaveValue('22'));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('clears the linked selection when paging and retries a failed building page in place', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-04T15:01:00Z'));
+  const first = { content: [{ buildingId: 2, buildingNm: '첫 페이지 건물' }], totalPages: 2 };
+  const second = { content: [{ buildingId: 1, buildingNm: '둘째 페이지 건물' }], totalPages: 2 };
+  const slot = { label: '09:00~10:00', startAt: '2026-12-06T09:00:00', endAt: '2026-12-06T10:00:00' };
+  propertyApi.getBuildings
+    .mockResolvedValueOnce(first)
+    .mockRejectedValueOnce(new Error('건물 목록을 가져오지 못했습니다.'))
+    .mockResolvedValueOnce(second)
+    .mockResolvedValueOnce(first);
+  reservationApi.reservableRooms.mockResolvedValue({ content: [{ roomId: 22, roomNo: 222 }] });
+  reservationApi.reservableTourSlots.mockResolvedValue({ availableSlots: [slot] });
+  render(<MemoryRouter><TourReservationCreate inlineMode initialBuildingId={2} initialRoomId={22}
+    initialDate="2026-12-06" initialSlotStartAt={slot.startAt} initialSlotEndAt={slot.endAt} /></MemoryRouter>);
+
+  const time = await screen.findByRole('button', { name: slot.label });
+  await waitFor(() => expect(time).toHaveAttribute('aria-pressed', 'true'));
+  const name = screen.getByPlaceholderText('방문자 이름');
+  fireEvent.change(name, { target: { value: '테스트 방문자' } });
+  fireEvent.click(screen.getByRole('button', { name: '다음 건물 목록' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('건물 목록을 가져오지 못했습니다.');
+  expect(screen.getByRole('combobox', { name: '방 선택' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: slot.label })).not.toBeInTheDocument();
+  expect(screen.getByLabelText('날짜')).toHaveValue('2026-12-06');
+  expect(name).toHaveValue('테스트 방문자');
+
+  fireEvent.click(screen.getByRole('button', { name: '새로고침' }));
+  expect(await screen.findByRole('button', { name: /둘째 페이지 건물/ })).toBeEnabled();
+  expect(screen.getByRole('button', { name: '다음 건물 목록' })).toHaveAttribute('aria-disabled', 'true');
+  expect(propertyApi.getBuildings.mock.calls.map(([request]) => request.page)).toEqual([1, 2, 2]);
+  fireEvent.click(screen.getByRole('button', { name: '이전 건물 목록' }));
+  expect(await screen.findByRole('button', { name: /첫 페이지 건물/ })).toHaveAttribute('aria-pressed', 'false');
+  expect(reservationApi.reservableRooms).toHaveBeenCalledOnce();
+});
+
+it('shows an empty directory without requesting any room data', async () => {
+  propertyApi.getBuildings.mockResolvedValue({ content: [], totalPages: 0 });
+  render(<MemoryRouter><TourReservationCreate /></MemoryRouter>);
+  expect(await screen.findByText('표시할 건물이 없습니다.')).toBeVisible();
+  expect(screen.queryByRole('navigation', { name: '건물 목록 페이지' })).not.toBeInTheDocument();
+  expect(reservationApi.reservableRooms).not.toHaveBeenCalled();
+});

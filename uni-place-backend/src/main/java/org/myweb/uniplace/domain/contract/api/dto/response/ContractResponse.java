@@ -25,6 +25,7 @@ public class ContractResponse {
     private Integer buildingId;
     private String buildingNm;
     private String buildingAddr;
+    private boolean buildingDeleted;
     private LocalDate contractStart;
     private LocalDate contractEnd;
     private BigDecimal deposit;
@@ -66,6 +67,7 @@ public class ContractResponse {
                 .buildingId(b != null ? b.getBuildingId() : null)
                 .buildingNm(b != null ? b.getBuildingNm() : null)
                 .buildingAddr(b != null ? b.getBuildingAddr() : null)
+                .buildingDeleted(b != null && b.isDeleted())
                 .contractStart(c.getContractStart())
                 .contractEnd(c.getContractEnd())
                 .deposit(c.getDeposit())

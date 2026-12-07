@@ -1,3 +1,4 @@
+import { api } from '../../../app/http/axiosInstance';
 import { fetchWithAuthRetry } from '../../../app/http/apiBase';
 
 function getAccessToken() {
@@ -6,7 +7,7 @@ function getAccessToken() {
 
 async function request(
   path,
-  { method = 'GET', body, headers = {}, auth = false } = {}
+  { method = 'GET', body, headers = {}, auth = false, signal } = {}
 ) {
   const res = await fetchWithAuthRetry(
     path,
@@ -21,6 +22,7 @@ async function request(
       },
       credentials: 'same-origin',
       body: body ? JSON.stringify(body) : undefined,
+      signal,
     },
     { auth }
   );
@@ -66,27 +68,53 @@ export const reservationApi = {
   reservableSpaces: ({
     buildingId,
     date,
+    spaceName,
     page = 1,
     size = 10,
     sort = 'spaceId',
     direct = 'DESC',
   }) => {
-    const q = buildQuery({ buildingId, date, page, size, sort, direct });
+    const q = buildQuery({ buildingId, date, spaceName, page, size, sort, direct });
     // 주의: tenant(입주자) / 로그인한 사용자만 예약 가능하도록 서버에서 권한 검사 포함
     return request(`/space-reservations/spaces${q}`, { auth: true });
   },
 
-  createSpaceReservation: (body) =>
-    request(`/space-reservations`, { method: 'POST', body, auth: true }),
+  reservableSpace: ({ buildingId, date, spaceId }) =>
+    request(`/space-reservations/spaces/${spaceId}${buildQuery({ buildingId, date })}`, { auth: true }),
+
+  async recommendSpaceSlot({ buildingId, spaceId, date, srNoPeople, usagePattern } = {}, signal) {
+    const response = await api.post('/ai/common-space/recommend', { buildingId, spaceId, date, srNoPeople, usagePattern }, {
+      signal,
+      timeout: 5000,
+    });
+    return response.data?.data;
+  },
+
+  async createSpaceReservation(body, signal) {
+    const booking = await request('/space-reservations', { method: 'POST', body, auth: true, signal });
+    if (!Number.isInteger(booking?.reservationId)) {
+      throw new Error('예약 응답을 확인할 수 없습니다.');
+    }
+    return booking;
+  },
+
+  async spaceReservationByRequestKey(key, signal) {
+    const booking = await request(`/space-reservations/requests/${encodeURIComponent(key)}`, { auth: true, signal });
+    if (!Number.isInteger(booking?.reservationId)) {
+      throw new Error('예약 응답을 확인할 수 없습니다.');
+    }
+    return booking;
+  },
 
   mySpaceReservations: ({
     page = 1,
     size = 10,
     sort = 'reservationId',
     direct = 'DESC',
-  } = {}) => {
-    const q = buildQuery({ page, size, sort, direct });
-    return request(`/space-reservations/me${q}`, { auth: true });
+    status,
+  } = {}, signal) => {
+    const q = buildQuery({ page, size, sort, direct, status });
+    return request(`/space-reservations/me${q}`, { auth: true, signal });
   },
 
   cancelSpaceReservation: (reservationId) =>
@@ -103,14 +131,14 @@ export const reservationApi = {
     size = 10,
     sort = 'roomId',
     direct = 'DESC',
-  }) => {
+  }, signal) => {
     const q = buildQuery({ buildingId, buildingNm, page, size, sort, direct });
-    return request(`/tour-reservations/rooms${q}`); // 공개 API (인증 불필요)
+    return request(`/tour-reservations/rooms${q}`, { signal });
   },
 
-  reservableTourSlots: ({ buildingId, roomId, date }) => {
+  reservableTourSlots: ({ buildingId, roomId, date }, signal) => {
     const q = buildQuery({ buildingId, roomId, date });
-    return request(`/tour-reservations/slots${q}`);
+    return request(`/tour-reservations/slots${q}`, { signal });
   },
 
   createTourReservation: (body) =>
@@ -118,11 +146,14 @@ export const reservationApi = {
 
   lookupTourReservations: (
     body,
-    { page = 1, size = 10, sort = 'tourId', direct = 'DESC' } = {}
+    { page = 1, size = 10, sort = 'tourId', direct = 'DESC', status } = {}
   ) => {
-    const q = buildQuery({ page, size, sort, direct });
+    const q = buildQuery({ page, size, sort, direct, status });
     return request(`/tour-reservations/lookup${q}`, { method: 'POST', body });
   },
+
+  recoverTourReservation: (body) =>
+    request('/tour-reservations/recover', { method: 'POST', body }),
 
   cancelTourReservation: (tourId, body) =>
     request(`/tour-reservations/cancel/${tourId}`, { method: 'PUT', body }),

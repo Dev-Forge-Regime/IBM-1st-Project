@@ -5,12 +5,15 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../../../app/http/axiosInstance';
 import ErrorActionNotice from '../../../shared/components/ErrorActionNotice/ErrorActionNotice';
 import styles from './AdminChatBot.module.css';
+import PolicySources from './PolicySources';
 import adminChatbotIcon from './chatbot_icon_admin.png';
 import { QUICK_QUESTIONS } from '../config/chatConfig';
+import { documentDownloadMessage, downloadDocument, isDocumentDownload } from '../api/downloadDocument';
 
 const ADMIN_HISTORY_KEY = 'uniplace_admin_chat_history';
 const HISTORY_WINDOW = 8;
 const RETENTION_DAYS = 365;
+const seoulDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' });
 
 // ── localStorage 유틸 ─────────────────────────────────────────────────────────
 function loadAdminHistory(adminId) {
@@ -512,6 +515,7 @@ function ListingCard({ item, imgError, onImgError }) {
 // ── 메시지 버블 ───────────────────────────────────────────────────────────────
 function AdminActionButtons({ buttons }) {
   const navigate = useNavigate();
+  const [downloadError, setDownloadError] = useState('');
   if (!buttons?.length) return null;
   return (
     <div className={styles.actionButtons}>
@@ -521,6 +525,11 @@ function AdminActionButtons({ buttons }) {
           className={styles.actionBtn}
           onClick={() => {
             const url = btn.url || '';
+            if (isDocumentDownload(url)) {
+              setDownloadError('');
+              downloadDocument(url).catch((error) => setDownloadError(documentDownloadMessage(error)));
+              return;
+            }
             if (
               url.startsWith('http') ||
               url.startsWith('/ai/') ||
@@ -538,6 +547,7 @@ function AdminActionButtons({ buttons }) {
           {btn.label}
         </button>
       ))}
+      {downloadError && <span role="alert">{downloadError}</span>}
     </div>
   );
 }
@@ -655,6 +665,7 @@ function AdminMessageBubble({ msg }) {
             )}
           </div>
         )}
+        <PolicySources sources={msg.metadata?.policy_sources} />
         {report && <PriceReportCard report={report} />}
         {msg.buttons?.length > 0 && (
           <AdminActionButtons buttons={msg.buttons} />
@@ -725,10 +736,10 @@ export default function AdminChatBot({ user }) {
   const STOCK_ALERT_KEY = `uniplace_stock_alert_seen_${adminId}`;
   async function fetchStockAlert() {
     try {
-      const res = await api.get(`/ai/admin/stock-alerts?adminId=${adminId}`);
-      const message = res?.data?.alert;
+      const res = await api.get('/ai/admin/stock-alerts');
+      const message = res?.data?.data?.alert;
       if (!message) return;
-      const today = new Date().toISOString().slice(0, 10);
+      const today = seoulDate.format(new Date());
       if (localStorage.getItem(STOCK_ALERT_KEY) === today) return;
       setMessages((p) => [
         ...p,

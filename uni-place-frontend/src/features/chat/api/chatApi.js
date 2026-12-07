@@ -3,6 +3,7 @@
 // Spring 백엔드 연동 (intent 분류는 AI 서버가 LLM으로 자동 처리)
 
 import { api } from '../../../app/http/axiosInstance';
+import { requestOrderForm } from './orderFormApi';
 import {
   GROQ_MODEL,
   GROQ_TEMPERATURE,
@@ -27,7 +28,8 @@ export function loadHistory(userId, userRole) {
     if (!raw) return [];
     const all = JSON.parse(raw);
     const key = userId != null ? String(userId) : 'guest';
-    const records = Array.isArray(all[key]) ? all[key] : [];
+    const entry = all[key];
+    const records = Array.isArray(entry) ? entry : entry?.role === userRole ? entry.messages : [];
     const retentionMs = getRetentionDays(userRole) * 24 * 60 * 60 * 1000;
     const now = Date.now();
     return records.filter(function (msg) {
@@ -46,9 +48,12 @@ export function saveHistory(userId, userRole, messages) {
     const key = userId != null ? String(userId) : 'guest';
     const retentionMs = getRetentionDays(userRole) * 24 * 60 * 60 * 1000;
     const now = Date.now();
-    all[key] = messages.filter(function (m) {
-      return now - m.ts < retentionMs;
-    });
+    all[key] = {
+      role: userRole,
+      messages: messages.filter(function (m) {
+        return now - m.ts < retentionMs;
+      }),
+    };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
   } catch (e) {}
 }
@@ -214,9 +219,10 @@ return {
 };
 }
 
-export async function createOrderForm(payload, userId) {
-  var res = await api.post('/ai/payment/order-form', {
+export async function createOrderForm(payload, userId, options) {
+  var data = await requestOrderForm({
     userId: userId != null ? String(userId) : null,
+    requestId: payload?.requestId,
     buildingId: payload && payload.buildingId != null ? payload.buildingId : null,
     month: payload && payload.month ? payload.month : null,
     approved: true,
@@ -227,9 +233,8 @@ export async function createOrderForm(payload, userId) {
     supplierName: payload && payload.supplierName ? payload.supplierName : null,
     supplierContact:
       payload && payload.supplierContact ? payload.supplierContact : null,
-  });
+  }, options);
 
-  var data = res && res.data && res.data.data ? res.data.data : {};
   var metadata = data.metadata || {};
   var buttons = Array.isArray(metadata.action_buttons)
     ? metadata.action_buttons

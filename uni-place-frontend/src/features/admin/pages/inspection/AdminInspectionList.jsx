@@ -9,6 +9,7 @@ const STATUS_LABEL = {
   completed: { text: '완료', color: '#16a34a' },
   issue_detected: { text: '문제 감지', color: '#dc2626' },
   no_change: { text: '변화 없음', color: '#6b7280' },
+  analysis_failed: { text: '분석 실패', color: '#b45309' },
 };
 
 const SPACE_TYPE_LABEL = {
@@ -313,7 +314,7 @@ export default function AdminInspectionList() {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/gif,image/webp"
                 onChange={handleImageChange}
                 className={styles.fileInput}
               />

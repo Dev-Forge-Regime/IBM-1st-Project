@@ -1,8 +1,8 @@
 // 경로: org/myweb/uniplace/domain/property/infrastructure/RoomRecommendationAiClient.java
 package org.myweb.uniplace.domain.property.infrastructure;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -52,7 +52,7 @@ public class RoomRecommendationAiClient {
             // userQuery가 있으면 추가 (Python room_recommend.py의 "user_query" 키와 일치)
             if (userQuery != null && !userQuery.isBlank()) {
                 requestBody.put("user_query", userQuery);
-                log.info("[RoomRecommendAiClient] 개인화 요청: query='{}'", userQuery);
+                log.info("[RoomRecommendAiClient] Personalized recommendation requested");
             }
 
             String responseBody = aiRestClient.post()
@@ -75,7 +75,7 @@ public class RoomRecommendationAiClient {
             return result;
 
         } catch (Exception e) {
-            log.error("[RoomRecommendAiClient] AI 호출 실패: {}", e.getMessage(), e);
+            log.error("[RoomRecommendAiClient] Recommendation failed type={}", e.getClass().getSimpleName());
             return List.of();
         }
     }

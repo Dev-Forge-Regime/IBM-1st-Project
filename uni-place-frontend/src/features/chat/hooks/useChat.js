@@ -10,16 +10,43 @@ import {
   createOrderForm,
   SYSTEM_PROMPT,
 } from '../api/chatApi';
-import { HISTORY_WINDOW } from '../config/chatConfig';
+import { HISTORY_WINDOW, SPACE_BOOKING_PERIODS, SPACE_BOOKING_QUESTION } from '../config/chatConfig';
+import { reservationApi } from '../../reservation/api/reservationApi';
+import { newRequestId } from '../../../shared/utils/requestId';
+import { documentDownloadMessage, downloadDocument } from '../api/downloadDocument';
+import { orderFormRegenerationMessage } from '../api/orderFormApi';
+
+function spaceBookingActions(recommendations, criteria) {
+  const bookingActions = [];
+  for (const option of Array.isArray(recommendations) ? recommendations : []) {
+    const { space_id: spaceId, building_id: buildingId, space_name: spaceName,
+      start_at: startAt, end_at: endAt } = option ?? {};
+    const localTime = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+    if (!Number.isInteger(spaceId) || spaceId <= 0 || !Number.isInteger(buildingId) || buildingId <= 0 ||
+        typeof startAt !== 'string' || typeof endAt !== 'string' ||
+        !localTime.test(startAt) || !localTime.test(endAt) ||
+        startAt.slice(0, 10) !== endAt.slice(0, 10) || startAt.slice(11, 16) >= endAt.slice(11, 16) ||
+        (criteria?.date && startAt.slice(0, 10) !== criteria.date)) continue;
+    bookingActions.push({
+      type: 'space_reserve', spaceId, buildingId, startAt, endAt, people: criteria?.srNoPeople,
+      label: `${spaceName || '공용공간'} · ${startAt.slice(0, 16).replace('T', ' ')}~${endAt.slice(11, 16)} 선택`,
+    });
+  }
+  bookingActions.push({
+    type: 'space_reserve', label: '예약 시간표 열기', date: criteria?.date, people: criteria?.srNoPeople,
+  });
+  return bookingActions;
+}
 
 export function speakText(text, rate, onEnd) {
-  if (!text || !text.trim()) return;
+  if (!text?.trim() || !window.speechSynthesis || !window.SpeechSynthesisUtterance) return false;
   window.speechSynthesis.cancel();
-  var utter = new SpeechSynthesisUtterance(text);
+  var utter = new window.SpeechSynthesisUtterance(text);
   utter.lang = 'ko-KR';
   utter.rate = rate || 1.4;
   if (onEnd) utter.onend = onEnd;
   window.speechSynthesis.speak(utter);
+  return true;
 }
 
 export function useChat(params) {
@@ -27,7 +54,7 @@ export function useChat(params) {
   var geminiApiKey = params.geminiApiKey;
   var useBackend = params.useBackend || false;
   var userId = user ? user.userId || user.id || null : null;
-  var userRole = user ? user.userRole || user.role || 'guest' : 'guest';
+  var userRole = (user?.userRole || user?.role || 'guest').toLowerCase();
 
   var messagesState = useState(function () {
     return loadHistory(userId, userRole);
@@ -51,9 +78,9 @@ export function useChat(params) {
   var setListening = listeningState[1];
 
   var bottomRef = useRef(null);
-  var recognitionRef = useRef(null);
-  var activeMode = useRef(null);
+  const voiceSession = useRef(null);
   var isSendingRef = useRef(false); // 중복 전송 방지
+  const orderRequests = useRef(new WeakMap());
   var messagesRef = useRef([]); // 항상 최신 messages를 ref로 유지 (클로저 버그 방지)
 
   function normalizeBackendResult(result) {
@@ -122,24 +149,6 @@ export function useChat(params) {
     return actions;
   }
 
-  // userId가 바뀌면(로그인/로그아웃) 해당 사용자의 히스토리로 교체
-  var prevUserIdRef = useRef(userId);
-  useEffect(
-    function () {
-      if (prevUserIdRef.current !== userId) {
-        // 이전 userId의 현재 메시지를 먼저 저장 (전환 전 히스토리 보존)
-        var prevMessages = messagesRef.current;
-        if (prevMessages.length > 0) {
-          saveHistory(prevUserIdRef.current, userRole, prevMessages);
-        }
-        prevUserIdRef.current = userId;
-        var loaded = loadHistory(userId, userRole);
-        setMessages(loaded);
-      }
-    },
-    [userId, userRole]
-  );
-
   useEffect(
     function () {
       // messages가 비어있을 때는 저장하지 않음 (초기 렌더링 또는 userId 전환 시 덮어쓰기 방지)
@@ -165,135 +174,116 @@ export function useChat(params) {
     [messages, loading]
   );
 
-  useEffect(
-    function () {
-      activeMode.current = mode;
-      if (!mode) {
-        stopRecognition();
-        window.speechSynthesis.cancel();
-        isSendingRef.current = false;
-      }
-    },
-    [mode]
-  );
-
-  function stopRecognition() {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.abort();
-      } catch (e) {}
-      recognitionRef.current = null;
+  const stopVoiceSession = useCallback(function () {
+    const session = voiceSession.current;
+    if (!session) return;
+    voiceSession.current = null;
+    clearTimeout(session.restartTimer);
+    try {
+      session.recognition?.abort();
+    } catch {
+      // The browser may have already stopped listening.
     }
+    window.speechSynthesis?.cancel();
+  }, []);
+
+  useEffect(() => stopVoiceSession, [stopVoiceSession]);
+
+  const exitMode = useCallback(function () {
+    stopVoiceSession();
+    setMode(null);
     setListening(false);
+    isSendingRef.current = false;
+  }, [stopVoiceSession]);
+
+  function scheduleListening(session, delay) {
+    if (!session || voiceSession.current !== session) return;
+    clearTimeout(session.restartTimer);
+    session.restartTimer = setTimeout(() => startListening(session), delay);
   }
 
-  function startListening(currentMode) {
-    if (!currentMode) return;
+  function startListening(session) {
+    if (voiceSession.current !== session || session.recognition) return;
     var SpeechRecognition =
       window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
       setError('Chrome 또는 Edge 브라우저를 사용해주세요.');
-      setMode(null);
+      exitMode();
       return;
-    }
-
-    // 이전 인식 정리
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.abort();
-      } catch (e) {}
-      recognitionRef.current = null;
     }
 
     var recognition = new SpeechRecognition();
     recognition.lang = 'ko-KR';
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
-    recognitionRef.current = recognition;
+    session.recognition = recognition;
 
-    var handled = false; // onresult/onerror 중복 처리 방지
+    const isCurrent = () => voiceSession.current === session && session.recognition === recognition;
+
+    function finishRecognition() {
+      if (!isCurrent()) return false;
+      session.recognition = null;
+      setListening(false);
+      return true;
+    }
 
     recognition.onstart = function () {
-      setListening(true);
+      if (isCurrent()) setListening(true);
     };
 
     recognition.onresult = function (e) {
-      if (handled) return;
-      handled = true;
-      setListening(false);
-      recognitionRef.current = null;
-
-      var transcript = '';
-      if (e.results && e.results[0] && e.results[0][0]) {
-        transcript = e.results[0][0].transcript.trim();
-      }
-
-      // 의미없는 짧은 소음("아", "어" 등 2글자 이하) → 재시작
+      if (!finishRecognition()) return;
+      const transcript = e.results?.[0]?.[0]?.transcript?.trim();
       if (!transcript || transcript.length <= 1) {
-        if (activeMode.current) {
-          setTimeout(function () {
-            startListening(activeMode.current);
-          }, 300);
-        }
+        scheduleListening(session, 300);
         return;
       }
-
-      sendMessageInternal(transcript, currentMode);
+      sendMessageInternal(transcript, session);
     };
 
     recognition.onerror = function (e) {
-      if (handled) return;
-      handled = true;
-      setListening(false);
-      recognitionRef.current = null;
-
-      if (e.error === 'no-speech' || e.error === 'audio-capture') {
-        // 무음 또는 캡처 실패 → 재시작
-        if (activeMode.current) {
-          setTimeout(function () {
-            startListening(activeMode.current);
-          }, 400);
-        }
+      if (!finishRecognition()) return;
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        setError('브라우저에서 마이크 권한을 허용해 주세요.');
+        exitMode();
+      } else if (e.error === 'audio-capture') {
+        setError('마이크를 사용할 수 없습니다. 연결 상태를 확인해 주세요.');
+        exitMode();
+      } else if (e.error === 'no-speech') {
+        scheduleListening(session, 400);
       } else if (e.error !== 'aborted') {
         setError('음성 오류: ' + e.error);
-        if (activeMode.current) {
-          setTimeout(function () {
-            startListening(activeMode.current);
-          }, 1000);
-        }
+        scheduleListening(session, 1000);
       }
     };
 
     recognition.onend = function () {
-      // handled 안 된 경우 안전망 (브라우저가 onresult 없이 onend 호출할 때)
-      if (!handled) {
-        handled = true;
-        setListening(false);
-        recognitionRef.current = null;
-        if (activeMode.current) {
-          setTimeout(function () {
-            startListening(activeMode.current);
-          }, 300);
-        }
-      }
+      if (finishRecognition()) scheduleListening(session, 300);
     };
 
     try {
       recognition.start();
-    } catch (e) {
-      setListening(false);
-      recognitionRef.current = null;
+    } catch {
+      setError('음성 인식을 시작할 수 없습니다.');
+      exitMode();
     }
   }
 
-  function sendMessageInternal(text, currentMode) {
+  function sendMessageInternal(text, session, bookingCriteria) {
     if (!text || !text.trim()) return;
     // 중복 전송 방지
     if (isSendingRef.current) return;
     isSendingRef.current = true;
 
     setError(null);
-    var userMsg = { role: 'user', content: text.trim(), ts: Date.now() };
+    const prompt = text.trim();
+    const requestingSpaceRecommendation =
+      useBackend && userRole === 'tenant' && prompt === SPACE_BOOKING_QUESTION;
+    const period = SPACE_BOOKING_PERIODS[bookingCriteria?.usagePattern];
+    const content = requestingSpaceRecommendation && bookingCriteria
+      ? [prompt, bookingCriteria.date, `${bookingCriteria.srNoPeople}명`, period].filter(Boolean).join(' · ')
+      : prompt;
+    var userMsg = { role: 'user', content, ts: Date.now() };
 
     // messages를 함수형 업데이트로 처리해서 최신값 보장
     setMessages(function (prev) {
@@ -302,7 +292,11 @@ export function useChat(params) {
     setLoading(true);
 
     var promise;
-    if (useBackend) {
+    if (requestingSpaceRecommendation) {
+      promise = reservationApi.recommendSpaceSlot(bookingCriteria).catch(() => ({
+        answer: '공용공간 추천을 불러오지 못했습니다. 예약 시간표에서 직접 선택할 수 있습니다.',
+      }));
+    } else if (useBackend) {
       promise = sendToBackend(
         text.trim(),
         userId,
@@ -314,17 +308,13 @@ export function useChat(params) {
         setError('API 키가 설정되지 않았습니다.');
         setLoading(false);
         isSendingRef.current = false;
-        if (activeMode.current)
-          setTimeout(function () {
-            startListening(activeMode.current);
-          }, 400);
+        scheduleListening(session, 400);
         return;
       }
-      // 현재 messages ref 없이 최신 히스토리 사용
       promise = sendToGemini(
         geminiApiKey,
         SYSTEM_PROMPT,
-        messages.slice(-HISTORY_WINDOW),
+        messagesRef.current.slice(-HISTORY_WINDOW),
         text.trim()
       );
     }
@@ -332,7 +322,9 @@ export function useChat(params) {
     promise
       .then(function (result) {
         var normalized = normalizeBackendResult(result);
-        var actions = buildActions(normalized.metadata);
+        var actions = requestingSpaceRecommendation
+          ? spaceBookingActions(normalized.metadata.recommendations, bookingCriteria)
+          : buildActions(normalized.metadata);
         var buttons =
           typeof result === 'object' && result !== null
             ? result.buttons || []
@@ -355,43 +347,25 @@ export function useChat(params) {
         setLoading(false);
         isSendingRef.current = false;
 
-        if (currentMode === 'blind') {
-          // 시각장애인 모드: TTS 자동 → 끝나면 재시작
-          speakText(normalized.answer, 1.4, function () {
-            if (activeMode.current === 'blind') {
-              setTimeout(function () {
-                startListening('blind');
-              }, 400);
-            }
-          });
-        } else if (currentMode === 'voice') {
-          // 일반 음성: TTS 없이 바로 재시작
-          setTimeout(function () {
-            if (activeMode.current === 'voice') {
-              startListening('voice');
-            }
-          }, 400);
-        }
+        if (!session || voiceSession.current !== session) return;
+        const resume = () => scheduleListening(session, 400);
+        if (session.mode !== 'blind' || !speakText(normalized.answer, 1.4, resume)) resume();
       })
       .catch(function (e) {
         setError(e && e.message ? e.message : '오류가 발생했습니다.');
         setLoading(false);
         isSendingRef.current = false;
-        if (activeMode.current) {
-          setTimeout(function () {
-            startListening(activeMode.current);
-          }, 1000);
-        }
+        scheduleListening(session, 1000);
       });
   }
 
   var sendMessage = useCallback(
-    function (text) {
+    function (text, bookingCriteria) {
       var trimmed = (text != null ? text : input).trim();
       if (!trimmed) return;
       setInput('');
       isSendingRef.current = false; // 텍스트 전송은 항상 허용
-      sendMessageInternal(trimmed, null);
+      sendMessageInternal(trimmed, null, bookingCriteria);
     },
     [input, geminiApiKey, useBackend, userId, userRole]
   );
@@ -402,44 +376,35 @@ export function useChat(params) {
 
   var setVoiceMode = useCallback(
     function (newMode) {
-      if (mode === newMode) {
-        setMode(null);
-      } else {
-        isSendingRef.current = false;
-        setMode(newMode);
-        setTimeout(function () {
-          startListening(newMode);
-        }, 200);
-      }
+      const previousMode = voiceSession.current?.mode;
+      exitMode();
+      if (!newMode || previousMode === newMode) return;
+      const session = { mode: newMode, recognition: null, restartTimer: null };
+      voiceSession.current = session;
+      setError(null);
+      setMode(newMode);
+      scheduleListening(session, 200);
     },
-    [mode]
+    [exitMode, geminiApiKey, useBackend, userId, userRole]
   );
-
-  var exitMode = useCallback(function () {
-    setMode(null);
-  }, []);
 
   var clear = useCallback(
     function () {
       clearHistory(userId);
       setMessages([]);
       setError(null);
-      setMode(null);
-      window.speechSynthesis.cancel();
-      isSendingRef.current = false;
+      if (!voiceSession.current) window.speechSynthesis?.cancel();
+      exitMode();
     },
-    [userId]
+    [userId, exitMode]
   );
 
   var handleAction = useCallback(
     function (msg, action) {
       if (!action || !msg || msg.role !== 'assistant') return;
       if (action.type === 'download_order_form' && action.fileName) {
-        window.open(
-          '/api/ai/payment/order-form/download/' +
-            encodeURIComponent(action.fileName),
-          '_blank'
-        );
+        downloadDocument('/api/ai/payment/order-form/download/' + encodeURIComponent(action.fileName))
+          .catch((error) => setError(documentDownloadMessage(error, '발주서를 다운로드할 수 없습니다.')));
         return;
       }
 
@@ -449,18 +414,29 @@ export function useChat(params) {
           ? metadata.suggestions
           : [];
         if (!approvedItems.length) return;
+        let order = orderRequests.current.get(msg);
+        const recoverFirst = Boolean(order);
+        if (!order) {
+          order = { requestId: newRequestId(), pending: false };
+          orderRequests.current.set(msg, order);
+        }
+        if (order.pending || order.completed) return;
+        order.pending = true;
 
         setLoading(true);
         createOrderForm(
           {
             buildingId: metadata.building_id || null,
             month: metadata.month || null,
+            requestId: order.requestId,
             approvedItems: approvedItems,
           },
-          userId
+          userId,
+          { recoverFirst }
         )
           .then(function (result) {
             var normalized = normalizeBackendResult(result);
+            order.completed = Boolean(normalized.metadata?.file_name);
             var buttons =
               typeof result === 'object' && result !== null
                 ? result.buttons || []
@@ -478,12 +454,20 @@ export function useChat(params) {
                 },
               ]);
             });
-            setLoading(false);
           })
           .catch(function (e) {
+            const regenerationMessage = orderFormRegenerationMessage(e);
+            if (regenerationMessage) {
+              orderRequests.current.delete(msg);
+              setError(regenerationMessage);
+              return;
+            }
             setError(
               e && e.message ? e.message : '발주서 생성 중 오류가 발생했습니다.'
             );
+          })
+          .finally(function () {
+            order.pending = false;
             setLoading(false);
           });
       }

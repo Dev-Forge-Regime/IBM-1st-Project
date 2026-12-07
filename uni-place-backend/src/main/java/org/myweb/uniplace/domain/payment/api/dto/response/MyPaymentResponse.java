@@ -21,6 +21,7 @@ public class MyPaymentResponse {
     private Integer targetId;
     private BigDecimal totalPrice;
     private BigDecimal capturedPrice;
+    private PaymentAmounts paymentAmounts;
     private String  paymentSt;
     private String  provider;
     private String  merchantUid;
@@ -48,13 +49,7 @@ public class MyPaymentResponse {
         }
     }
 
-    // ── 기본 변환 (orderItems 없음) ────────────────────────────
-    public static MyPaymentResponse from(Payment p) {
-        return from(p, null);
-    }
-
-    // ── 룸서비스 주문 포함 변환 ────────────────────────────────
-    public static MyPaymentResponse from(Payment p, Order order) {
+    public static MyPaymentResponse from(Payment p, Order order, PaymentAmounts amounts) {
         List<OrderItemInfo> items = order == null
                 ? Collections.emptyList()
                 : order.getOrderItems().stream()
@@ -76,6 +71,7 @@ public class MyPaymentResponse {
                 .targetId(p.getTargetId())
                 .totalPrice(p.getTotalPrice())
                 .capturedPrice(p.getCapturedPrice())
+                .paymentAmounts(amounts)
                 .paymentSt(p.getPaymentSt())
                 .provider(p.getProvider())
                 .merchantUid(p.getMerchantUid())

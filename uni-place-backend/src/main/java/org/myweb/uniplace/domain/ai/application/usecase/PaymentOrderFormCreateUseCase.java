@@ -28,6 +28,9 @@ public class PaymentOrderFormCreateUseCase extends AbstractForwardUseCase {
         if (request.getSlots() != null) {
             slots.putAll(request.getSlots());
         }
+        if (slots.get("requestId") != null) {
+            slots.put("order_form_request", new HashMap<>(slots));
+        }
 
         // buildingId로 빌딩 정보 조회 후 slots에 주입
         Object rawBid = slots.get("buildingId");

@@ -1,8 +1,7 @@
 // features/reservation/pages/SpaceReservationCreate.jsx
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
-import { propertyApi } from '../../property/api/propertyApi';
 import { reservationApi } from '../api/reservationApi';
 import { contractApi } from '../../contract/api/contractApi';
 import { useAuth } from '../../user/hooks/useAuth';
@@ -14,15 +13,31 @@ import TimeSlotButtons from '../components/TimeSlotButtons';
 import styles from './SpaceReservationCreate.module.css';
 import { toKoreanMessage } from '../../../app/http/errorMapper';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
+import useSpaceReservationSubmission from '../hooks/useSpaceReservationSubmission';
+import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
+
+const SPACES_PER_PAGE = 50;
+
+function slotMinute(value) {
+  return typeof value === 'string' ? value.replace(' ', 'T').slice(0, 16) : '';
+}
 
 /**
  * inlineMode=true  → Header/Footer/topBar 없이 컨텐츠만 렌더 (마이페이지 탭 용)
  * inlineMode=false → 기존 독립 페이지로 렌더 (직접 URL 접근 시)
  * onSuccess        → inlineMode에서 예약 완료 후 콜백 (예: 조회탭으로 전환)
  */
-export default function SpaceReservationCreate({
+export default function SpaceReservationCreate(props) {
+  const auth = useAuth();
+  return <SpaceReservationForm key={auth.user?.userId ?? ''} {...props} auth={auth} />;
+}
+
+function SpaceReservationForm({
+  auth: { user, loading: authLoading },
   inlineMode = false,
   onSuccess,
+  initDate,
+  initPeople = 1,
   initSpaceId: propSpaceId,
   initBuildingId: propBuildingId,
   initStartAt: propStartAt, // AI 추천: 자동 선택할 시작 시간 (ISO string)
@@ -30,7 +45,6 @@ export default function SpaceReservationCreate({
 }) {
   const nav = useNavigate();
   const [searchParams] = useSearchParams();
-  const { user, loading: authLoading } = useAuth();
 
   // URL 파라미터 (독립 페이지용) 또는 props (인라인용)
   const initSpaceId =
@@ -59,120 +73,130 @@ export default function SpaceReservationCreate({
   const [buildings, setBuildings] = useState([]);
   const [bLoading, setBLoading] = useState(false);
   const [bError, setBError] = useState('');
-  const [selectedBuilding, setSelectedBuilding] = useState(null);
+  const [pickedBuildingId, setPickedBuildingId] = useState(null);
+  const selectedBuilding = buildings.find(
+    (building) => building.buildingId === Number(pickedBuildingId ?? initBuildingId)
+  ) ?? null;
 
-  const [date, setDate] = useState(
-    initDateFromAi ?? new Date().toISOString().slice(0, 10)
-  );
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
+  const [date, setDate] = useState(initDateFromAi ?? initDate ?? today);
   const [spacesPage, setSpacesPage] = useState(null);
+  const [spaceListPage, setSpaceListPage] = useState(1);
+  const [spaceTotalPages, setSpaceTotalPages] = useState(0);
+  const [spaceSearch, setSpaceSearch] = useState('');
+  const [spaceKeyword, setSpaceKeyword] = useState('');
+  const spaceSearchId = React.useId();
+  const spaceSelectId = React.useId();
+  const buildingHeadingId = React.useId();
+  const timeLabelId = React.useId();
+  const [availabilityVersion, setAvailabilityVersion] = useState(0);
   const [spacesLoading, setSpacesLoading] = useState(false);
   const [spacesError, setSpacesError] = useState('');
-  const [submitError, setSubmitError] = useState('');
   const spaces = useMemo(() => spacesPage?.content ?? [], [spacesPage]);
 
   const [spaceId, setSpaceId] = useState(
     initSpaceId ? String(initSpaceId) : ''
   );
-  const [selectedSlot, setSelectedSlot] = useState(null);
-  const [srNoPeople, setSrNoPeople] = useState(1);
+  const [chosenSlot, setSelectedSlot] = useState(null);
+  const [recommendation, setRecommendation] = useState(null);
+  const [recommendationMessage, setRecommendationMessage] = useState('');
+  const [recommendationLoading, setRecommendationLoading] = useState(false);
+  const recommendationRequest = useRef(null);
+  const [srNoPeople, setSrNoPeople] = useState(String(initPeople));
+  const capacityMessageId = React.useId();
 
   // AI 추천 시간 자동 선택 (availableSlots 로드 후)
   const aiSlotAppliedRef = React.useRef(false);
 
-  const loadBuildings = async () => {
+  const loadBuildings = useCallback(async () => {
     setBLoading(true);
     setBError('');
     try {
-      // 내 계약 목록에서 active 상태인 건물만 필터링
       const contracts = await contractApi.myContracts();
-      const activeBuildingIds = new Set(
-        (contracts ?? [])
-          .filter(
-            (c) => String(c.contractStatus ?? '').toLowerCase() === 'active'
-          )
-          .map((c) => c.buildingId)
-      );
-      if (activeBuildingIds.size === 0) {
-        setBuildings([]);
-        setBError(
-          '현재 활성 계약이 없습니다. 공용공간 예약은 계약 중인 건물만 가능합니다.'
-        );
-        setBLoading(false);
-        return;
+      const byId = new Map();
+      for (const contract of contracts ?? []) {
+        const buildingId = Number(contract.buildingId);
+        if (String(contract.contractStatus ?? '').toLowerCase() !== 'active' ||
+            contract.buildingDeleted || !Number.isInteger(buildingId) || buildingId < 1) continue;
+        byId.set(buildingId, {
+          buildingId,
+          buildingNm: contract.buildingNm || `건물 ${buildingId}`,
+          buildingAddr: contract.buildingAddr,
+        });
       }
-      const page = await propertyApi.getBuildings({
-        page: 1,
-        size: 50,
-        sort: 'buildingId',
-        direct: 'DESC',
-      });
-      const filtered = (page?.content ?? []).filter((b) =>
-        activeBuildingIds.has(Number(b.buildingId))
-      );
-      setBuildings(filtered);
+      setBuildings([...byId.values()].sort((first, second) => second.buildingId - first.buildingId));
+      if (byId.size === 0) {
+        setBError('예약할 수 있는 활성 계약 건물이 없습니다.');
+      }
     } catch (e) {
       setBError(e?.message || '빌딩 조회 실패');
       setBuildings([]);
     } finally {
       setBLoading(false);
     }
-  };
-
-  useEffect(() => {
-    loadBuildings();
   }, []);
 
+  const signedIn = Boolean(user);
   useEffect(() => {
-    if (!initBuildingId || !buildings.length) return;
-    const found = buildings.find(
-      (b) => Number(b.buildingId) === initBuildingId
-    );
-    if (found && !selectedBuilding) setSelectedBuilding(found);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [buildings, initBuildingId]);
+    if (signedIn) loadBuildings();
+  }, [loadBuildings, signedIn]);
 
-  const loadSpaces = async (buildingId, targetDate) => {
-    if (!buildingId || !targetDate) return;
-    setSpacesLoading(true);
-    setSpacesError('');
-    try {
-      const page = await reservationApi.reservableSpaces({
-        buildingId,
-        date: targetDate,
-        page: 1,
-        size: 50,
-        sort: 'spaceId',
-        direct: 'DESC',
-      });
-      setSpacesPage(page);
-    } catch (e) {
-      setSpacesError(e?.message || '공용공간 조회 실패');
-      setSpacesPage(null);
-    } finally {
-      setSpacesLoading(false);
-    }
-  };
-
+  const buildingId = selectedBuilding?.buildingId;
   useEffect(() => {
-    if (!selectedBuilding?.buildingId) return;
+    let ignore = false;
     setSelectedSlot(null);
-    loadSpaces(Number(selectedBuilding.buildingId), date);
-    if (
-      initBuildingId &&
-      Number(selectedBuilding.buildingId) !== initBuildingId
-    )
-      setSpaceId('');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedBuilding, date]);
+    setSpacesPage(null);
+    setSpacesError('');
+    if (!buildingId || !date) {
+      setSpacesLoading(false);
+      return;
+    }
+    setSpacesLoading(true);
+    const params = { buildingId: Number(buildingId), date };
+    const loadSpaces = async () => {
+      const page = await reservationApi.reservableSpaces({
+        ...params, spaceName: spaceKeyword, page: spaceListPage,
+        size: SPACES_PER_PAGE, sort: 'spaceId', direct: 'DESC',
+      });
+      const content = page?.content ?? [];
+      const suggestedInBuilding = !spaceKeyword && spaceListPage === 1 && initSpaceId &&
+        (!initBuildingId || initBuildingId === params.buildingId);
+      if (ignore || !suggestedInBuilding || content.some(space => space.spaceId === initSpaceId)) {
+        return page;
+      }
+
+      try {
+        const suggested = await reservationApi.reservableSpace({ ...params, spaceId: initSpaceId });
+        return { ...page, content: [...content, suggested] };
+      } catch (error) {
+        if (!ignore && error?.status !== 404) {
+          setSpacesError(toKoreanMessage(error, '추천 공간 조회 실패'));
+        }
+        return page;
+      }
+    };
+    loadSpaces().then(page => {
+      if (ignore) return;
+      const totalPages = page?.totalPages ?? 0;
+      setSpaceTotalPages(totalPages);
+      if (spaceListPage > Math.max(totalPages, 1)) {
+        setSpaceListPage(Math.max(totalPages, 1));
+      } else {
+        setSpacesPage(page);
+      }
+    }).catch(error => {
+      if (!ignore) setSpacesError(toKoreanMessage(error, '공용공간 조회 실패'));
+    }).finally(() => {
+      if (!ignore) setSpacesLoading(false);
+    });
+    return () => { ignore = true; };
+  }, [buildingId, date, availabilityVersion, initBuildingId, initSpaceId, spaceListPage, spaceKeyword]);
 
   useEffect(() => {
     if (!spaces.length) return;
-    if (initSpaceId && spaces.find((s) => s.spaceId === initSpaceId)) {
-      setSpaceId(String(initSpaceId));
-    } else if (!spaceId) {
-      setSpaceId(String(spaces[0].spaceId));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setSpaceId(current => spaces.some(space => String(space.spaceId) === current)
+      ? current
+      : String(spaces[0].spaceId));
   }, [spaces]);
 
   // currentSpace를 AI 추천 시간 useEffect보다 먼저 선언 (참조 오류 방지)
@@ -180,76 +204,147 @@ export default function SpaceReservationCreate({
     () => spaces.find((s) => String(s.spaceId) === String(spaceId)),
     [spaces, spaceId]
   );
-  const availableSlots = currentSpace?.availableSlots ?? [];
+  const slots = currentSpace?.availableSlots ?? [];
+  const [slotClock, setSlotClock] = useReservationSlotClock(slots);
+  const availableSlots = slots.filter(slot => slotStartTime(slot) > slotClock);
+  const selectedSlot = availableSlots.includes(chosenSlot) ? chosenSlot : null;
+  const expiredSelection = chosenSlot && slotStartTime(chosenSlot) <= slotClock;
+  const recommendedSlot = availableSlots.includes(recommendation) ? recommendation : null;
 
-  // AI 추천 시간 자동 선택: availableSlots 로드 후 startAt 매칭
-  useEffect(() => {
-    if (!initStartAt || !initEndAt || aiSlotAppliedRef.current) return;
-    if (!currentSpace?.availableSlots?.length) return;
+  const capacity = currentSpace?.spaceCapacity;
+  const people = Number(srNoPeople);
+  const exceedsCapacity = capacity != null && people > capacity;
+  const validPeople = Number.isInteger(people) && people > 0 && !exceedsCapacity;
 
-    const targetStart = initStartAt.replace('T', ' ').slice(0, 16);
-    const match = currentSpace.availableSlots.find((s) => {
-      const sStart = (s.startAt || '').replace('T', ' ').slice(0, 16);
-      return sStart === targetStart;
-    });
-    if (match) {
-      setSelectedSlot(match);
-      aiSlotAppliedRef.current = true;
-    }
-  }, [currentSpace, initStartAt, initEndAt]);
+  const matchingRecommendationDate = Boolean(!spaceKeyword && spaceListPage === 1 && initStartAt && initEndAt &&
+    spacesPage && date === initDateFromAi && (!initBuildingId || Number(buildingId) === initBuildingId));
+  const suggestedSpace = initSpaceId
+    ? spaces.find(space => space.spaceId === initSpaceId)
+    : currentSpace;
+  const suggestedSlot = matchingRecommendationDate && suggestedSpace?.availableSlots?.find(slot =>
+    slotStartTime(slot) > slotClock &&
+    slotMinute(slot.startAt) === slotMinute(initStartAt) && slotMinute(slot.endAt) === slotMinute(initEndAt));
+  const recommendationUnavailable = matchingRecommendationDate && !suggestedSlot && !selectedSlot;
 
   useEffect(() => {
     setSelectedSlot(null);
   }, [spaceId]);
 
+  useEffect(() => {
+    if (aiSlotAppliedRef.current || !matchingRecommendationDate) return;
+    if (suggestedSlot && suggestedSpace?.spaceId !== currentSpace?.spaceId) return;
+    aiSlotAppliedRef.current = true;
+    if (suggestedSlot) setSelectedSlot(suggestedSlot);
+  }, [currentSpace, suggestedSpace, suggestedSlot, matchingRecommendationDate]);
 
-  const canSubmit = useMemo(() => {
-    if (!selectedBuilding?.buildingId) return false;
-    if (!spaceId) return false;
-    if (!selectedSlot) return false;
-    if (!srNoPeople || srNoPeople < 1) return false;
-    return true;
-  }, [selectedBuilding, spaceId, selectedSlot, srNoPeople]);
+  useEffect(() => {
+    setRecommendation(null);
+    setRecommendationMessage('');
+    setRecommendationLoading(false);
+    return () => {
+      recommendationRequest.current?.abort();
+      recommendationRequest.current = null;
+    };
+  }, [buildingId, date, spaceId, availabilityVersion, srNoPeople, spaceListPage, spaceKeyword]);
 
-  const [submitLoading, setSubmitLoading] = useState(false);
-  const submitRef = useRef(false);
-
-  const doCreateReservation = async () => {
-    if (submitRef.current) return;
-    submitRef.current = true;
-    setSubmitLoading(true);
-    const maxCap = currentSpace?.spaceCapacity;
-    if (maxCap && Number(srNoPeople) > maxCap) {
-      setSubmitError(`예약 인원이 최대 수용 인원(${maxCap}명)을 초과합니다.`);
-      submitRef.current = false;
-      setSubmitLoading(false);
-      return;
-    }
+  const recommendSlot = async () => {
+    if (!currentSpace || !validPeople || recommendationRequest.current) return;
+    const request = new AbortController();
+    recommendationRequest.current = request;
+    setRecommendation(null);
+    setRecommendationMessage('');
+    setRecommendationLoading(true);
     try {
-      await reservationApi.createSpaceReservation({
-        buildingId: Number(selectedBuilding.buildingId),
-        spaceId: Number(spaceId),
-        srStartAt: selectedSlot.startAt,
-        srEndAt: selectedSlot.endAt,
-        srNoPeople: Number(srNoPeople),
-      });
-      if (inlineMode && onSuccess) {
-        onSuccess();
-      } else {
-        nav('/me?tab=space&sub=list');
+      const result = await reservationApi.recommendSpaceSlot({
+        buildingId: Number(buildingId), spaceId: currentSpace.spaceId, date, srNoPeople: people,
+      }, request.signal);
+      if (request.signal.aborted) return;
+      const results = result?.metadata?.recommendations;
+      const now = Date.now();
+      const match = Array.isArray(results) && availableSlots.find(slot => slotStartTime(slot) > now && results.some(result =>
+        Number(result.space_id) === Number(spaceId) &&
+        Number(result.building_id) === Number(buildingId) &&
+        slotMinute(result.start_at) === slotMinute(slot.startAt) &&
+        slotMinute(result.end_at) === slotMinute(slot.endAt)
+      ));
+      setRecommendation(match || null);
+      if (!match) setRecommendationMessage('추천 시간이 없습니다. 시간표에서 직접 선택할 수 있습니다.');
+    } catch {
+      if (!request.signal.aborted) {
+        setRecommendationMessage('AI 추천을 불러오지 못했습니다. 시간표에서 직접 선택해 예약할 수 있습니다.');
       }
-    } catch (e) {
-      setSubmitError(toKoreanMessage(e));
     } finally {
-      submitRef.current = false;
-      setSubmitLoading(false);
+      if (recommendationRequest.current === request) {
+        recommendationRequest.current = null;
+        setRecommendationLoading(false);
+      }
     }
+  };
+
+
+  const submission = useSpaceReservationSubmission(user?.userId, () => {
+    if (inlineMode && onSuccess) onSuccess();
+    else nav('/me?tab=space&sub=list');
+  }, () => {
+    setSelectedSlot(null);
+    setAvailabilityVersion(version => version + 1);
+  });
+  const { pending, loading: submitLoading, error: submitError } = submission;
+  const booking = !spacesLoading && selectedBuilding && currentSpace && validPeople && availableSlots.includes(selectedSlot)
+    ? {
+        buildingId: Number(buildingId), spaceId: Number(spaceId), srStartAt: selectedSlot.startAt,
+        srEndAt: selectedSlot.endAt, srNoPeople: people,
+      }
+    : null;
+  const canSubmit = booking && (!pending || JSON.stringify(booking) === JSON.stringify(pending.body));
+
+  const selectSlot = (slot) => {
+    const now = Date.now();
+    if (slotStartTime(slot) > now) setSelectedSlot(slot);
+    else setSlotClock(now);
   };
 
   const onSubmit = async (e) => {
     e.preventDefault();
-    if (!canSubmit || submitRef.current) return;
-    await doCreateReservation();
+    if (!canSubmit) return;
+    const now = Date.now();
+    if (slotStartTime(selectedSlot) <= now) {
+      setSlotClock(now);
+      return;
+    }
+    await submission.submit(booking, currentSpace.spaceNm);
+  };
+
+  const changeSpacePage = (page) => {
+    setSelectedSlot(null);
+    submission.clearError();
+    setSpaceListPage(page);
+  };
+
+  const applySpaceSearch = (value) => {
+    const keyword = value.trim();
+    setSpaceSearch(keyword);
+    if (keyword === spaceKeyword) return;
+    changeSpacePage(1);
+    setSpaceTotalPages(0);
+    setSpaceKeyword(keyword);
+  };
+
+  const selectBuilding = (building) => {
+    if (building.buildingId === buildingId) return;
+    changeSpacePage(1);
+    setSpaceTotalPages(0);
+    setSpaceSearch('');
+    setSpaceKeyword('');
+    setSpaceId('');
+    setPickedBuildingId(building.buildingId);
+  };
+
+  const selectDate = (nextDate) => {
+    if (date === nextDate) return;
+    changeSpacePage(1);
+    setSpaceTotalPages(0);
+    setDate(nextDate);
   };
 
   // ── 폼 내용 (공통) ──────────────────────────────────────────
@@ -258,9 +353,32 @@ export default function SpaceReservationCreate({
       className={inlineMode ? styles.formInline : styles.form}
       onSubmit={onSubmit}
     >
+      {pending && (
+        <section className={styles.summaryBox} aria-label="이전 예약 신청" aria-busy={submitLoading}>
+          <p className={styles.summaryTitle}>이전 예약 신청</p>
+          <p className={styles.selectedHint}>
+            {pending.spaceName || '공용공간'} · {slotMinute(pending.body.srStartAt).replace('T', ' ')}~
+            {slotMinute(pending.body.srEndAt).slice(11)} · {pending.body.srNoPeople}명
+          </p>
+          <div className={styles.spaceSearch}>
+            <button type="button" className={styles.refreshBtn} disabled={submitLoading} onClick={submission.check}>
+              예약 결과 확인
+            </button>
+            {submission.canRetry && (
+              <button type="button" className={styles.refreshBtn} disabled={submitLoading} onClick={() => submission.submit()}>
+                같은 요청으로 다시 신청
+              </button>
+            )}
+            <button type="button" className={styles.refreshBtn} disabled={submitLoading} onClick={submission.dismiss}>
+              이전 신청 숨기기
+            </button>
+          </div>
+          {submitError && <div role="alert" className={styles.submitError}>{submitError}</div>}
+        </section>
+      )}
       <section className={styles.section}>
         <div className={styles.sectionHead}>
-          <h2 className={styles.sectionTitle}>1. 건물 선택</h2>
+          <h2 id={buildingHeadingId} className={styles.sectionTitle}>건물 선택</h2>
           <button
             className={styles.refreshBtn}
             type="button"
@@ -270,7 +388,7 @@ export default function SpaceReservationCreate({
             {bLoading ? '조회중…' : '새로고침'}
           </button>
         </div>
-        {bError && <p className={styles.errMsg}>{bError}</p>}
+        {bError && <p role="alert" className={styles.errMsg}>{bError}</p>}
         {!bLoading && buildings.length === 0 && !bError && (
           <p className={styles.errMsg}>
             ⚠ 현재 계약 중인 건물이 없습니다. 공용공간 예약은 활성 계약이 있는
@@ -279,8 +397,9 @@ export default function SpaceReservationCreate({
         )}
         <BuildingSlotButtons
           buildings={buildings}
+          labelledBy={buildingHeadingId}
           selectedId={selectedBuilding?.buildingId}
-          onSelect={setSelectedBuilding}
+          onSelect={selectBuilding}
         />
         {selectedBuilding && (
           <p className={styles.selectedHint}>
@@ -290,43 +409,85 @@ export default function SpaceReservationCreate({
       </section>
 
       <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>2. 공용공간 · 날짜 · 시간 선택</h2>
+        <h2 className={styles.sectionTitle}>공용공간 · 날짜 · 시간 선택</h2>
         <div className={styles.rowGroup}>
           <div className={styles.formGroup}>
-            <label className={styles.label}>날짜</label>
-            <input
-              className={styles.input}
-              type="date"
-              value={date}
-              min={new Date().toISOString().slice(0, 10)}
-              onChange={(e) => setDate(e.target.value)}
-              disabled={!selectedBuilding}
-            />
+            <label className={styles.label}>
+              날짜
+              <input
+                className={styles.input}
+                type="date"
+                value={date}
+                min={today}
+                onChange={(e) => selectDate(e.target.value)}
+                disabled={!selectedBuilding}
+              />
+            </label>
           </div>
           <div className={styles.formGroup}>
             <label className={styles.label}>
-              이용 인원
-              {currentSpace?.spaceCapacity
-                ? ` (최대 ${currentSpace.spaceCapacity}명)`
-                : ''}
+              이용 인원{capacity != null && ` (최대 ${capacity}명)`}
+              <input
+                className={styles.input}
+                type="number"
+                min={1}
+                max={capacity ?? undefined}
+                value={srNoPeople}
+                onChange={(e) => setSrNoPeople(e.target.value)}
+                disabled={!selectedBuilding}
+                aria-invalid={exceedsCapacity}
+                aria-describedby={exceedsCapacity ? capacityMessageId : undefined}
+                style={{ maxWidth: 100 }}
+              />
             </label>
-            <input
-              className={styles.input}
-              type="number"
-              min={1}
-              max={currentSpace?.spaceCapacity || 99}
-              value={srNoPeople}
-              onChange={(e) => setSrNoPeople(Number(e.target.value))}
-              disabled={!selectedBuilding}
-              style={{ maxWidth: 100 }}
-            />
+            {exceedsCapacity && (
+              <p id={capacityMessageId} role="status" className={styles.errMsg}>
+                최대 {capacity}명까지 예약할 수 있습니다.
+              </p>
+            )}
           </div>
         </div>
-        {spacesLoading && <p className={styles.mutedMsg}>공용공간 조회 중…</p>}
-        {spacesError && <p className={styles.errMsg}>{spacesError}</p>}
         <div className={styles.formGroup}>
-          <label className={styles.label}>공용공간 선택</label>
-          {currentSpace &&
+          <label className={styles.label} htmlFor={spaceSearchId}>공용공간 이름 검색</label>
+          <div className={styles.spaceSearch}>
+            <input
+              id={spaceSearchId}
+              className={styles.input}
+              type="search"
+              maxLength={50}
+              value={spaceSearch}
+              disabled={!selectedBuilding || submitLoading}
+              onChange={(e) => setSpaceSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                applySpaceSearch(spaceSearch);
+              }}
+            />
+            <button type="button" className={styles.refreshBtn}
+              disabled={!selectedBuilding || submitLoading}
+              onClick={() => applySpaceSearch(spaceSearch)}>
+              검색
+            </button>
+            {(spaceSearch || spaceKeyword) && (
+              <button type="button" className={styles.refreshBtn}
+                disabled={submitLoading}
+                onClick={() => applySpaceSearch('')}>
+                검색 초기화
+              </button>
+            )}
+          </div>
+          {spaceKeyword && spacesPage && (
+            <p role="status" className={styles.mutedMsg}>
+              {spacesPage.totalElements ? `공용공간 ${spacesPage.totalElements}개` : '검색 결과가 없습니다.'}
+            </p>
+          )}
+        </div>
+        {spacesLoading && <p role="status" className={styles.mutedMsg}>공용공간 조회 중…</p>}
+        {spacesError && <p role="alert" className={styles.errMsg}>{spacesError}</p>}
+        <div className={styles.formGroup}>
+          <label className={styles.label} htmlFor={spaceSelectId}>공용공간 선택</label>
+          {!spaceKeyword && currentSpace &&
             initSpaceId &&
             String(currentSpace.spaceId) === String(initSpaceId) && (
               <p className={styles.autoSelectedBadge}>
@@ -334,34 +495,80 @@ export default function SpaceReservationCreate({
               </p>
             )}
           <select
+            id={spaceSelectId}
             className={styles.select}
             value={spaceId}
             onChange={(e) => setSpaceId(e.target.value)}
-            disabled={!selectedBuilding}
+            disabled={!selectedBuilding || spacesLoading}
           >
             <option value="">선택하세요</option>
             {spaces.map((s) => (
               <option key={s.spaceId} value={s.spaceId}>
                 {s.spaceNm ?? '공용공간'} (#{s.spaceId})
+                {s.spaceCapacity != null && ` · 최대 ${s.spaceCapacity}명`}
               </option>
             ))}
           </select>
+          {spaceTotalPages > 1 && (
+            <div className={styles.spacePager} role="group" aria-label="공용공간 목록 페이지">
+              <button type="button" className={styles.refreshBtn}
+                aria-label="이전 공간 목록"
+                disabled={spacesLoading || submitLoading || spaceListPage === 1}
+                onClick={() => changeSpacePage(spaceListPage - 1)}>
+                이전
+              </button>
+              <span aria-live="polite">{spaceListPage} / {spaceTotalPages} 페이지</span>
+              <button type="button" className={styles.refreshBtn}
+                aria-label="다음 공간 목록"
+                disabled={spacesLoading || submitLoading || spaceListPage >= spaceTotalPages}
+                onClick={() => changeSpacePage(spaceListPage + 1)}>
+                다음
+              </button>
+            </div>
+          )}
         </div>
         <div className={styles.formGroup}>
-          <label className={styles.label}>예약 가능 시간</label>
-          {initStartAt &&
-            selectedSlot &&
-            String(selectedSlot.startAt).slice(0, 16) ===
-              initStartAt.slice(0, 16) && (
-              <p className={styles.autoSelectedBadge}>
-                🤖 AI 추천 시간 자동 선택: {initStartAt.slice(11, 16)} ~{' '}
-                {initEndAt?.slice(11, 16)}
-              </p>
-            )}
+          <span id={timeLabelId} className={styles.label}>예약 가능 시간</span>
+          {suggestedSlot && selectedSlot === suggestedSlot && (
+            <p className={styles.autoSelectedBadge}>
+              🤖 AI 추천 시간 자동 선택: {initStartAt.slice(11, 16)} ~ {initEndAt.slice(11, 16)}
+            </p>
+          )}
+          {recommendationUnavailable && (
+            <p role="status" className={styles.mutedMsg}>
+              추천 시간이 더 이상 예약 가능하지 않습니다. 최신 시간표에서 다른 시간을 선택해 주세요.
+            </p>
+          )}
+          <button
+            type="button"
+            className={styles.refreshBtn}
+            onClick={recommendSlot}
+            disabled={spacesLoading || !availableSlots.length || !validPeople || recommendationLoading}
+          >
+            {recommendationLoading ? '추천 확인 중…' : 'AI 시간 추천'}
+          </button>
+          {recommendationMessage && (
+            <p role="status" className={styles.mutedMsg}>{recommendationMessage}</p>
+          )}
+          {recommendedSlot && (
+            <button
+              type="button"
+              className={styles.refreshBtn}
+              onClick={() => selectSlot(recommendedSlot)}
+            >
+              추천 시간 선택 · {recommendedSlot.label}
+            </button>
+          )}
+          {expiredSelection && (
+            <p role="status" className={styles.mutedMsg}>
+              선택한 시간이 시작되었습니다. 다른 시간을 선택해 주세요.
+            </p>
+          )}
           <TimeSlotButtons
             slots={availableSlots}
+            labelledBy={timeLabelId}
             selectedKey={selectedSlot ? String(selectedSlot.startAt) : ''}
-            onSelect={setSelectedSlot}
+            onSelect={selectSlot}
           />
         </div>
       </section>
@@ -387,8 +594,8 @@ export default function SpaceReservationCreate({
         </div>
       )}
 
-      {submitError && (
-        <div className={styles.submitError}>⚠️ {submitError}</div>
+      {!pending && submitError && (
+        <div role="alert" className={styles.submitError}>{submitError}</div>
       )}
       <div className={styles.btnRow}>
         <button
@@ -448,6 +655,7 @@ export default function SpaceReservationCreate({
       <div className={styles.topBar}>
         <button
           className={styles.backBtn}
+          aria-label="뒤로 가기"
           type="button"
           onClick={() => nav(-1)}
         >

@@ -28,9 +28,10 @@ public final class AiDataContract {
     /** Replaced by the signed-in user's id, as an escaped SQL string literal. */
     static final String USER_ID = "{userId}";
 
-    /** Credentials, biometrics and login tokens: no AI query reads them. */
+    /** Credentials, biometrics, login tokens and internal request receipts. */
     static final Set<String> SECRET_TABLES = Set.of(
-        "face_descriptor", "face_match_token", "refresh_tokens", "password_reset_tokens", "social_accounts"
+        "face_descriptor", "face_match_token", "refresh_tokens", "password_reset_tokens", "social_accounts",
+        "space_reservation_requests", "tour_reservation_requests", "tour_credential_attempts", "tour_contact_booking_locks"
     );
 
     /** Public listings without personal columns, read as stored by public and signed-in queries. */
@@ -84,8 +85,10 @@ public final class AiDataContract {
         "building", "SELECT building_id, building_nm, building_addr, building_desc, land_category, build_size,"
             + " building_usage, exist_elv, parking_capacity, building_lessor_nm, building_lessor_tel,"
             + " building_lessor_addr, created_at, updated_at, delete_yn FROM building",
-        "room_reservation", "SELECT tour_id, building_id, room_id, tour_start_at, tour_end_at, tour_nm, tour_tel,"
-            + " created_at, updated_at, tour_st FROM room_reservation"
+        "room_reservation", PUBLIC_PROJECTIONS.get("room_reservation"),
+        "notification", "SELECT notification_id, receiver_id, code, sender_id,"
+            + " CASE WHEN target = 'tour' THEN NULL ELSE message END AS message,"
+            + " created_at, is_read, is_read_at, target_id, target, url_path FROM notification"
     );
 
     private AiDataContract() {

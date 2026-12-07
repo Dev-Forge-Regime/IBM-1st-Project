@@ -395,6 +395,44 @@
   box-shadow: 0 3px 10px rgba(192, 96, 58, 0.15);
 }
 
+.bookingCriteria {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+  gap: 6px 8px;
+  padding: 8px 14px;
+  border-top: 1px solid #eed9ca;
+}
+
+.bookingCriteria label {
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #713d2c;
+}
+
+.bookingCriteria input,
+.bookingCriteria select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid #e0b898;
+  border-radius: 8px;
+  background: #fff;
+  color: #3a1808;
+  font: inherit;
+}
+
+.bookingPeriod {
+  grid-column: 1 / -1;
+}
+
+.bookingCriteria button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
 /* ── 말풍선 ── */
 .rowUser {
   display: flex;

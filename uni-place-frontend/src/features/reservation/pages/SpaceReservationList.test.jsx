@@ -1,0 +1,85 @@
+import React from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { reservationApi } from '../api/reservationApi';
+import SpaceReservationList from './SpaceReservationList';
+
+vi.mock('../api/reservationApi', () => ({
+  reservationApi: { mySpaceReservations: vi.fn(), cancelSpaceReservation: vi.fn() },
+}));
+vi.mock('../../../app/layouts/components/Header', () => ({ default: () => null }));
+vi.mock('../../../app/layouts/components/Footer', () => ({ default: () => null }));
+
+beforeEach(() => vi.resetAllMocks());
+afterEach(() => vi.restoreAllMocks());
+
+const entry = (reservationId, spaceNm, srSt) => ({ reservationId, spaceNm, srSt });
+const page = (content, totalPages = 1) => ({ content, totalPages });
+
+function openList() {
+  render(<MemoryRouter><SpaceReservationList inlineMode /></MemoryRouter>);
+}
+
+it('returns to page one on filter changes and discards a delayed response from the old page', async () => {
+  let resolveOldPage;
+  const oldPage = new Promise(resolve => { resolveOldPage = resolve; });
+  reservationApi.mySpaceReservations
+    .mockResolvedValueOnce(page([entry(3, '첫 페이지', 'ended')], 2))
+    .mockReturnValueOnce(oldPage)
+    .mockResolvedValueOnce(page([entry(1, '찾은 예약', 'confirmed')]));
+  openList();
+
+  await screen.findByText('첫 페이지');
+  fireEvent.click(screen.getByRole('button', { name: '다음', exact: true }));
+  const oldSignal = reservationApi.mySpaceReservations.mock.lastCall[1];
+  expect(reservationApi.mySpaceReservations).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 }), oldSignal);
+  fireEvent.click(screen.getByRole('button', { name: '확정', exact: true }));
+  expect(oldSignal.aborted).toBe(true);
+  expect(reservationApi.mySpaceReservations).toHaveBeenLastCalledWith(
+    expect.objectContaining({ page: 1, status: 'confirmed' }), expect.any(AbortSignal),
+  );
+  expect(await screen.findByText('찾은 예약')).toBeInTheDocument();
+  await act(async () => resolveOldPage(page([entry(2, '이전 요청 결과', 'ended')], 2)));
+  expect(screen.queryByText('이전 요청 결과')).not.toBeInTheDocument();
+});
+
+it('shows a fetch failure separately from an empty reservation list and allows a refresh', async () => {
+  reservationApi.mySpaceReservations.mockRejectedValueOnce(new Error('조회가 지연되었습니다.'))
+    .mockResolvedValueOnce(page([]));
+  openList();
+  expect(await screen.findByRole('alert')).toHaveTextContent('조회가 지연되었습니다.');
+  expect(screen.queryByText('예약 내역이 없습니다.')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: '새로고침' }));
+  expect(await screen.findByText('예약 내역이 없습니다.')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('moves to the last remaining page when cancellation removes the final filtered row', async () => {
+  const earlier = entry(2, '남은 예약', 'confirmed');
+  const closing = entry(1, '마지막 페이지 예약', 'confirmed');
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  vi.spyOn(window, 'alert').mockImplementation(() => {});
+  reservationApi.mySpaceReservations
+    .mockResolvedValueOnce(page([]))
+    .mockResolvedValueOnce(page([earlier], 2))
+    .mockResolvedValueOnce(page([closing], 2))
+    .mockResolvedValueOnce(page([], 1))
+    .mockResolvedValueOnce(page([earlier]));
+  reservationApi.cancelSpaceReservation.mockResolvedValue({ srSt: 'cancelled' });
+  openList();
+
+  await screen.findByText('예약 내역이 없습니다.');
+  fireEvent.click(screen.getByRole('button', { name: '확정', exact: true }));
+  await screen.findByText('남은 예약');
+  fireEvent.click(screen.getByRole('button', { name: '다음', exact: true }));
+  await screen.findByText('마지막 페이지 예약');
+  fireEvent.click(screen.getByRole('button', { name: '예약 취소' }));
+  expect(await screen.findByText('남은 예약')).toBeInTheDocument();
+  expect(screen.getByText('1페이지', { exact: true })).toBeInTheDocument();
+  expect(reservationApi.cancelSpaceReservation).toHaveBeenCalledExactlyOnceWith(closing.reservationId);
+  expect(reservationApi.mySpaceReservations).toHaveBeenLastCalledWith(
+    expect.objectContaining({ page: 1, status: 'confirmed' }), expect.any(AbortSignal),
+  );
+});

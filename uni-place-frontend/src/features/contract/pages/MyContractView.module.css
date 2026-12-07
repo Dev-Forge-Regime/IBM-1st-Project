@@ -91,6 +91,13 @@
 .payHistoryBtn:hover { border-color:var(--primary,#b8945a); color:var(--primary,#b8945a); }
 .reviewBtn { background:transparent; border-color:#e8e2d6; color:#484848; }
 .reviewBtn:hover { border-color:#5a7ab8; color:#5a7ab8; }
+.reviewBtn:disabled { cursor:wait; opacity:.65; transform:none; }
+
+.renewalResults { flex:0 0 100%; font-size:13px; line-height:1.6; }
+.renewalResults p { margin:4px 0; white-space:pre-line; }
+.renewalResults ul { margin:0; padding:0; list-style:none; }
+.renewalResults li { display:flex; flex-wrap:wrap; gap:4px 12px; padding:8px 0; border-bottom:1px solid #eee8df; }
+.renewalResults a { color:#554028; font-weight:700; }
 
 .roomLoading { display:flex; align-items:center; gap:10px; color:#9a9080; font-size:13px; padding:32px 0; }
 .roomError { color:#c03030; font-size:13.5px; font-weight:700; margin:20px 0; }

@@ -7,6 +7,7 @@ import org.myweb.uniplace.domain.reservation.api.dto.request.CancelSpaceReservat
 import org.myweb.uniplace.domain.reservation.api.dto.request.CreateSpaceReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.response.SpaceReservableResponse;
 import org.myweb.uniplace.domain.reservation.api.dto.response.SpaceReservationResponse;
+import org.myweb.uniplace.domain.reservation.domain.enums.SpaceReservationStatus;
 import org.myweb.uniplace.global.security.AuthUser;
 
 import org.springframework.data.domain.Page;
@@ -14,13 +15,20 @@ import org.springframework.data.domain.Pageable;
 
 public interface SpaceReservationService {
 
-    Page<SpaceReservableResponse> reservableSpaces(Integer buildingId, LocalDate date, Pageable pageable);
+    Page<SpaceReservableResponse> reservableSpaces(AuthUser me, Integer buildingId, LocalDate date, Pageable pageable);
+
+    Page<SpaceReservableResponse> reservableSpaces(AuthUser me, Integer buildingId, LocalDate date,
+            String spaceName, Pageable pageable);
+
+    SpaceReservableResponse reservableSpace(AuthUser me, Integer buildingId, Integer spaceId, LocalDate date);
 
     SpaceReservationResponse create(AuthUser me, CreateSpaceReservationRequest request);
 
+    SpaceReservationResponse findByRequestKey(AuthUser me, String key);
+
     SpaceReservationResponse cancel(AuthUser me, Integer reservationId);
 
-    Page<SpaceReservationResponse> myReservations(AuthUser me, Pageable pageable);
+    Page<SpaceReservationResponse> myReservations(AuthUser me, SpaceReservationStatus status, Pageable pageable);
 
     /* =========================
        ✅ ADMIN

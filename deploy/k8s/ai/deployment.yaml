@@ -6,6 +6,8 @@ metadata:
     app: ai
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: ai
@@ -23,6 +25,8 @@ spec:
           env:
             - name: TZ
               value: "Asia/Seoul"
+            - name: PAYMENT_ORDER_OUTPUT_DIR
+              value: "/var/lib/uniplace-ai/order-forms"
           envFrom:
             - configMapRef:
                 name: ai-config
@@ -59,3 +63,10 @@ spec:
             limits:
               cpu: "1000m"
               memory: "6Gi"
+          volumeMounts:
+            - name: order-forms
+              mountPath: /var/lib/uniplace-ai/order-forms
+      volumes:
+        - name: order-forms
+          persistentVolumeClaim:
+            claimName: ai-order-forms-pvc

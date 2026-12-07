@@ -2,10 +2,15 @@ package org.myweb.uniplace.global.exception;
 
 import org.myweb.uniplace.domain.ai.exception.AiServiceException;
 import org.myweb.uniplace.domain.payment.application.gateway.exception.PaymentGatewayException;
+import org.myweb.uniplace.domain.reservation.application.TourCredentialAttempts;
 import org.myweb.uniplace.global.response.ApiResponse;
+import org.myweb.uniplace.global.web.RequestIdFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
@@ -21,9 +26,14 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiResponse<Void>> handleBusiness(BusinessException e) {
         ErrorCode ec = e.getErrorCode();
-        return ResponseEntity
-                .status(ec.getStatus())
-                .body(ApiResponse.error(ec));
+        var response = ResponseEntity.status(ec.getStatus());
+        if (ec == ErrorCode.AI_DOCUMENT_EXPIRED) {
+            response.cacheControl(CacheControl.noStore());
+        }
+        if (ec == ErrorCode.TOUR_CREDENTIAL_ATTEMPTS_EXCEEDED) {
+            response.header(HttpHeaders.RETRY_AFTER, String.valueOf(TourCredentialAttempts.WINDOW_SECONDS));
+        }
+        return response.body(ApiResponse.error(ec));
     }
 
     @ExceptionHandler(PaymentGatewayException.class)
@@ -63,10 +73,11 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(AiServiceException.class)
     public ResponseEntity<ApiResponse<Void>> handleAiServiceException(AiServiceException e) {
-        log.error("[AI_GATEWAY] {}", safeMessage(e.getMessage()), e);
+        log.error("[AI_GATEWAY] request_id={} reason={} upstream_status={}",
+            MDC.get(RequestIdFilter.MDC_KEY), e.getReason(), e.getUpstreamStatus());
         return ResponseEntity
             .status(ErrorCode.INTERNAL_ERROR.getStatus())
-            .body(ApiResponse.error(ErrorCode.INTERNAL_ERROR, safeMessage(e.getMessage())));
+            .body(ApiResponse.error(ErrorCode.INTERNAL_ERROR));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -96,6 +107,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiResponse<Void>> handleDataIntegrityViolation(DataIntegrityViolationException e) {
         String message = rootMessage(e).toLowerCase();
+
+        if (message.contains("uq_space_active_slot")) {
+            return ResponseEntity.status(ErrorCode.SPACE_RESERVATION_TIME_CONFLICT.getStatus())
+                .body(ApiResponse.error(ErrorCode.SPACE_RESERVATION_TIME_CONFLICT));
+        }
 
         if (message.contains("uq_users_email") || message.contains("user_email")) {
             return ResponseEntity

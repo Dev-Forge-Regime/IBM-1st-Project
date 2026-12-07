@@ -33,6 +33,7 @@ public class FileServiceImpl implements FileService {
 
     private final UploadFileRepository uploadFileRepository;
     private final StorageService storageService;   // 로컬 or S3 자동 주입
+    private final AiDocumentAccess aiDocuments;
 
     private static final List<String> ALLOWED_EXT = List.of(
             ".png", ".jpg", ".jpeg", ".gif", ".webp",
@@ -44,6 +45,15 @@ public class FileServiceImpl implements FileService {
 
     @Override
     public FileUploadResponse uploadFiles(FileUploadRequest request) {
+        return uploadFiles(request, false, null);
+    }
+
+    @Override
+    public FileUploadResponse uploadFromAi(FileUploadRequest request, String ownerId) {
+        return uploadFiles(request, true, ownerId);
+    }
+
+    private FileUploadResponse uploadFiles(FileUploadRequest request, boolean internal, String ownerId) {
         List<FileResponse> uploaded = new ArrayList<>();
 
         if (request == null) {
@@ -51,6 +61,9 @@ public class FileServiceImpl implements FileService {
         }
 
         String parentType = normalizeParentType(request.getFileParentType());
+        boolean privateDocument = AiDocumentAccess.isAiDocument(parentType);
+        if (privateDocument && !internal) throw new BusinessException(ErrorCode.FORBIDDEN);
+        if (!privateDocument && ownerId != null) throw new BusinessException(ErrorCode.BAD_REQUEST);
         Integer parentId = request.getFileParentId();
         if (parentId == null) {
             throw new IllegalArgumentException("fileParentId는 필수입니다.");
@@ -70,8 +83,9 @@ public class FileServiceImpl implements FileService {
             for (MultipartFile file : request.getFiles()) {
                 if (file == null || file.isEmpty()) continue;
 
-                UploadFile saved = saveSingle(parentType, parentId, file, stored);
-                uploaded.add(FileResponse.fromEntity(saved, storageService));
+                UploadFile saved = saveSingle(parentType, parentId, file, stored, ownerId);
+                var response = FileResponse.fromEntity(saved, storageService);
+                uploaded.add(privateDocument ? response.withoutStorageLocation() : response);
             }
         } catch (Exception e) {
             // 업로드 성공한 파일 롤백
@@ -133,6 +147,9 @@ public class FileServiceImpl implements FileService {
     public FileResponse getFileForAdmin(Integer fileId) {
         UploadFile file = uploadFileRepository.findById(fileId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.FILE_NOT_FOUND));
+        if (AiDocumentAccess.isAiDocument(file.getFileParentType()) && !NOT_DELETED.equals(file.getDeleteYn())) {
+            throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
+        }
         return FileResponse.fromEntity(file, storageService);
     }
 
@@ -165,7 +182,8 @@ public class FileServiceImpl implements FileService {
             String parentType,
             Integer parentId,
             MultipartFile file,
-            List<String[]> stored
+            List<String[]> stored,
+            String ownerId
     ) throws IOException {
 
         String original = safeOriginalFilename(file);
@@ -179,10 +197,6 @@ public class FileServiceImpl implements FileService {
         String renamed = FileNameChange.change(original);
         String relativeDir = buildRelativeDir(parentType, parentId);
 
-        // 실제 저장 (로컬 or S3)
-        storageService.store(file, relativeDir, renamed);
-        stored.add(new String[]{relativeDir, renamed});
-
         UploadFile entity = UploadFile.builder()
                 .fileParentType(parentType)
                 .fileParentId(parentId)
@@ -193,6 +207,14 @@ public class FileServiceImpl implements FileService {
                 .fileType(extension)
                 .build();
 
+        if (AiDocumentAccess.isAiDocument(parentType)) {
+            UploadFile saved = uploadFileRepository.save(entity);
+            aiDocuments.store(saved.getFileId(), ownerId, original, file);
+            return saved;
+        }
+
+        storageService.store(file, relativeDir, renamed);
+        stored.add(new String[]{relativeDir, renamed});
         return uploadFileRepository.save(entity);
     }
 
