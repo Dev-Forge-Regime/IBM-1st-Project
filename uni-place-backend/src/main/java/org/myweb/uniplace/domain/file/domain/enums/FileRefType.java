@@ -28,6 +28,10 @@ public enum FileRefType {
         return value;
     }
 
+    public boolean matches(String input) {
+        return input != null && value.equalsIgnoreCase(input.trim());
+    }
+
     // ✅ name() 기준으로도, value 기준으로도 찾을 수 있게 수정
     public static FileRefType from(String input) {
         if (input == null || input.isBlank()) {

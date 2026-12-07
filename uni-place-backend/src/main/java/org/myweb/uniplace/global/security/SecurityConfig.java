@@ -127,7 +127,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.PUT, "/qna/**").hasAnyRole("ADMIN", "TENANT")
                 .requestMatchers(HttpMethod.PATCH, "/qna/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.DELETE, "/qna/**").hasAnyRole("ADMIN", "TENANT")
-                .requestMatchers("/static-files/AI_DOCUMENT/**").denyAll()
+                .requestMatchers("/static-files/AI_DOCUMENT/**", "/static-files/CONTRACT/**").denyAll()
                 .requestMatchers(HttpMethod.GET, "/files/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/files").permitAll()            
                 .requestMatchers(HttpMethod.POST, "/files").permitAll()
