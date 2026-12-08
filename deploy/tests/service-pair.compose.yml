@@ -1,0 +1,92 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: pair
+      MYSQL_USER: pair
+      MYSQL_PASSWORD: fixture-password
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u pair -e 'SELECT 1' pair"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  spring:
+    image: ${SPRING_IMAGE:?Set the Spring image digest}
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Seoul
+      JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Seoul"
+      DB_URL: "jdbc:mysql://mysql:3306/pair?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=Asia/Seoul"
+      DB_USERNAME: pair
+      DB_PASSWORD: fixture-password
+      APP_ENV_FILE: /tmp/service-pair-fixture
+      STORAGE_TYPE: local
+      FILE_UPLOAD_PATH: /tmp/pair-uploads
+      MAIL_USERNAME: fixture@example.invalid
+      MAIL_PASSWORD: fixture-password
+      SLACK_WEBHOOK_URL: ""
+      PAYMENT_RECONCILE_ENABLED: "false"
+      AI_INTERNAL_TOKEN: fixture-service-pair-token
+      AI_FASTAPI_BASE_URL: http://ai:8000
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/api/buildings?size=1', timeout=2).close()"
+      interval: 4s
+      timeout: 3s
+      retries: 60
+
+  ai:
+    image: ${AI_IMAGE:?Set the FastAPI image digest}
+    environment:
+      TZ: Asia/Seoul
+      SPRING_BASE_URL: http://spring:8080
+      AI_INTERNAL_TOKEN: fixture-service-pair-token
+      PAYMENT_ORDER_OUTPUT_DIR: /pair/orders
+      DOCUMENT_OUTPUT_DIR: /tmp/pair-drafts
+      RAG_SOURCE_DIR: /tmp/pair-rag
+      RAG_MANIFEST_PATH: /tmp/pair-manifest.json
+      MILVUS_URI: ""
+      ACTION_WEBHOOK_URL: ""
+      LLM_PROVIDER: openai
+      OPENAI_API_KEY: ""
+      EMBEDDING_PROVIDER: openai
+      LEGACY_EXECUTE_ENABLED: "${LEGACY_EXECUTE_ENABLED:-true}"
+      NO_PROXY: spring,localhost,127.0.0.1
+      no_proxy: spring,localhost,127.0.0.1
+    volumes:
+      - order-forms:/pair/orders
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"
+      interval: 4s
+      timeout: 3s
+      retries: 60
+
+  smoke:
+    image: python:3.11-slim
+    profiles: [tools]
+    entrypoint: ["python", "/fixture/service_pair_smoke.py"]
+    environment:
+      NO_PROXY: spring,localhost,127.0.0.1
+      no_proxy: spring,localhost,127.0.0.1
+    volumes:
+      - ./service_pair_smoke.py:/fixture/service_pair_smoke.py:ro
+      - smoke-state:/state
+
+networks:
+  default:
+    internal: true
+
+volumes:
+  order-forms:
+  smoke-state:

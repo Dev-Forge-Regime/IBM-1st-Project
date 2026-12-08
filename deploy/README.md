@@ -19,7 +19,7 @@
 - `backend-secrets` in namespace `uniplace`
 - `ai-secrets` in namespace `uniplace`
 
-Use the same `AI_INTERNAL_TOKEN` in both secrets. For purchase orders, payment summaries and
+Use the same `AI_INTERNAL_TOKEN` in both secrets. The AI ConfigMap sets `SPRING_BASE_URL` to the Spring Service so the AI can upload documents and run internal lookups. The AI Deployment reads that key directly from the ConfigMap. For purchase orders, payment summaries and
 administrator chat, deploy the Spring version that forwards the token and authenticated account before
 the FastAPI version that requires them.
 
@@ -57,6 +57,20 @@ kubectl -n uniplace apply -k deploy/k8s/ai
 kubectl -n uniplace rollout restart deployment/ai
 kubectl -n uniplace rollout status deployment/ai
 ```
+
+## Verify Spring and FastAPI images together
+
+1. Build the Spring commit with the **backend-docker** workflow using `candidate_only`. It publishes the full commit tag without moving `latest`. The AI **Image** workflow records its commit and digest without promoting `latest` by default. Use the full commit and digest recorded by each build.
+2. Run **Verify published Spring and AI images** in this repository with those four values. The job pulls by digest and checks each image's source revision. It runs real Spring and FastAPI containers with a fresh MySQL database and synthetic logins. It checks payment workbook upload and ownership, an administrator chat query that reads synthetic stock from Spring, and the original order receipt, retry and XLSX after replacing the AI container with its volume attached.
+3. Use the image references in the successful run's `verified-service-pair` artifact for the deployment change. Set the corresponding Kubernetes `image` values to the full `repository@sha256:…` references and review the rendered resources before changing the Argo CD revision. Keep the previous verified pair for rollback.
+
+To run the same image tests locally, authenticate Docker to ECR, set `SPRING_IMAGE` and `AI_IMAGE` to the full digest references, and set `SPRING_REVISION` and `AI_REVISION` to the matching commits.
+
+```bash
+PAIR_RECORD_PATH="$PWD/service-pair.json" bash deploy/tests/verify-service-pair.sh
+```
+
+The test uses an isolated Docker network and disposable volumes. Production uses the existing AI order-form PVC. Keep the order XLSX files and their hidden request, lock and expiration records together during replacement or restore. The deployment test exercises a deterministic administrator stock query. Live model-provider verification can use a separate staging request with the deployed credentials.
 
 ## MySQL restore check
 

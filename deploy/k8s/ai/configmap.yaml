@@ -7,4 +7,5 @@ data:
   APP_HOST: "0.0.0.0"
   APP_PORT: "8000"
   LLM_PROVIDER: "openai"
+  SPRING_BASE_URL: "http://backend-service"
   EMBEDDING_PROVIDER: "openai"

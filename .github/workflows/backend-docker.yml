@@ -12,9 +12,15 @@ on:
       - "uni-place-backend/gradle/**"
       - "uni-place-backend/Dockerfile"
   workflow_dispatch:
+    inputs:
+      candidate_only:
+        description: Publish the commit tag without creating a release or moving latest
+        type: boolean
+        default: true
 
 jobs:
   makeTagAndRelease:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.candidate_only }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -44,6 +50,7 @@ jobs:
   buildImageAndPush:
     name: Build and Push Backend Docker Image
     needs: makeTagAndRelease
+    if: ${{ always() && (needs.makeTagAndRelease.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.candidate_only && needs.makeTagAndRelease.result == 'skipped')) }}
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -63,12 +70,36 @@ jobs:
       - name: Login to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
+      - name: Select image tags
+        id: tags
+        env:
+          IMAGE_REPOSITORY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/uniplace-backend
+          RELEASE_TAG: ${{ needs.makeTagAndRelease.outputs.tag_name }}
+        shell: bash
+        run: |
+          {
+            echo 'list<<EOF'
+            echo "$IMAGE_REPOSITORY:$GITHUB_SHA"
+            if [[ -n "$RELEASE_TAG" ]]; then
+              echo "$IMAGE_REPOSITORY:$RELEASE_TAG"
+              echo "$IMAGE_REPOSITORY:latest"
+            fi
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build and Push
         uses: docker/build-push-action@v6
+        id: build
         with:
           context: ./uni-place-backend
           file: ./uni-place-backend/Dockerfile
           push: true
-          tags: |
-            ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/uniplace-backend:${{ needs.makeTagAndRelease.outputs.tag_name }}
-            ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/uniplace-backend:latest
+          tags: ${{ steps.tags.outputs.list }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Record the published image digest
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          echo "Spring revision: \`$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image digest: \`$IMAGE_DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
