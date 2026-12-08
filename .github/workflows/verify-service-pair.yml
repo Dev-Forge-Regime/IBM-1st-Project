@@ -1,0 +1,49 @@
+name: Verify published Spring and AI images
+
+on:
+  workflow_dispatch:
+    inputs:
+      spring_digest:
+        description: Published uniplace-backend digest (sha256:...)
+        required: true
+      spring_revision:
+        description: Full IBM-1st-Project commit built into the Spring image
+        required: true
+      ai_digest:
+        description: Published uniplace-ai digest (sha256:...)
+        required: true
+      ai_revision:
+        description: Full uniplace-ai commit built into the AI image
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  service-pair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: registry
+      - name: Verify paired digests with fresh MySQL and replace AI
+        env:
+          SPRING_IMAGE: ${{ steps.registry.outputs.registry }}/uniplace-backend@${{ inputs.spring_digest }}
+          SPRING_REVISION: ${{ inputs.spring_revision }}
+          AI_IMAGE: ${{ steps.registry.outputs.registry }}/uniplace-ai@${{ inputs.ai_digest }}
+          AI_REVISION: ${{ inputs.ai_revision }}
+          PAIR_RECORD_PATH: ${{ runner.temp }}/service-pair.json
+        run: bash deploy/tests/verify-service-pair.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-service-pair
+          path: ${{ runner.temp }}/service-pair.json
+          if-no-files-found: error
