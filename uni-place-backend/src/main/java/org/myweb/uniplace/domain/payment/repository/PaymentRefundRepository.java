@@ -7,7 +7,9 @@ import org.springframework.data.repository.query.Param;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 public interface PaymentRefundRepository extends JpaRepository<PaymentRefund, Integer> {
 
@@ -15,10 +17,34 @@ public interface PaymentRefundRepository extends JpaRepository<PaymentRefund, In
 
     Optional<PaymentRefund> findTopByPaymentIdOrderByRefundIdDesc(Integer paymentId);
 
-    List<PaymentRefund> findByPaymentIdAndRefundSt(Integer paymentId, PaymentRefund.RefundSt refundSt);
-
     Optional<PaymentRefund> findByPaymentIdAndRefundStAndRequestFingerprintIsNotNull(
         Integer paymentId, PaymentRefund.RefundSt refundSt);
+
+    interface ItemQuantity {
+        Integer getOrderItemId();
+        Long getQuantity();
+    }
+
+    @Query("""
+        select key(item) as orderItemId, sum(value(item)) as quantity
+        from PaymentRefund r join r.itemQuantities item
+        where r.paymentId = :paymentId and r.refundSt = :state
+        group by key(item)
+        """)
+    List<ItemQuantity> sumItemQuantities(@Param("paymentId") Integer paymentId,
+                                        @Param("state") PaymentRefund.RefundSt state);
+
+    default Map<Integer, Long> confirmedItemQuantities(Integer paymentId) {
+        return sumItemQuantities(paymentId, PaymentRefund.RefundSt.done).stream()
+            .collect(Collectors.toMap(ItemQuantity::getOrderItemId, ItemQuantity::getQuantity));
+    }
+
+    @Query("""
+        select count(r) > 0 from PaymentRefund r
+        where r.paymentId = :paymentId and r.refundSt = :state and r.itemQuantities is empty
+        """)
+    boolean hasRefundWithoutItems(@Param("paymentId") Integer paymentId,
+                                  @Param("state") PaymentRefund.RefundSt state);
 
     interface ConfirmedTotal {
         Integer getPaymentId();

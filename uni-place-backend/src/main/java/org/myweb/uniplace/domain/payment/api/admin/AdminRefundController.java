@@ -59,6 +59,8 @@ public class AdminRefundController {
         Order order = orderRepository.findByIdWithItems(payment.getTargetId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
 
+        var refunded = paymentRefundRepository.confirmedItemQuantities(payment.getPaymentId());
+        boolean refundable = "paid".equalsIgnoreCase(payment.getPaymentSt());
         List<Map<String, Object>> items = order.getOrderItems().stream()
                 .map(item -> Map.<String, Object>of(
                         "orderItemId",    item.getOrderItemId(),
@@ -66,6 +68,8 @@ public class AdminRefundController {
                         "prodNm",         item.getProduct().getProdNm(),
                         "buildingId",     item.getBuildingId() != null ? item.getBuildingId() : "",
                         "orderQuantity",  item.getOrderQuantity(),
+                        "refundableQuantity", refundable ? Math.max(0, item.getOrderQuantity()
+                                - refunded.getOrDefault(item.getOrderItemId(), 0L)) : 0L,
                         "orderPrice",     item.getOrderPrice()
                 ))
                 .collect(Collectors.toList());

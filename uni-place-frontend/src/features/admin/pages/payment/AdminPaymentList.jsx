@@ -270,11 +270,13 @@ function GeneralRefundModal({ payment, userName, onClose, onSuccess }) {
 }
 
 // ── 룸서비스 주문 상품별 환불 모달 ───────────────────────────
+const refundableQuantity = (item) => item.refundableQuantity ?? item.orderQuantity;
+const refundUnitPrice = (item) => Math.floor(Number(item.orderPrice) / item.orderQuantity);
+
 function OrderRefundModal({ payment, userName, onClose, onSuccess }) {
   const [orderItems, setOrderItems] = useState([]);
   const [loadingItems, setLoadingItems] = useState(true);
   const [selected, setSelected] = useState({}); // orderItemId → qty (0 = 미선택)
-  const [selectAll, setSelectAll] = useState(false);
   const [reason, setReason] = useState('');
   const [restoreStock, setRestoreStock] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -296,34 +298,25 @@ function OrderRefundModal({ payment, userName, onClose, onSuccess }) {
         // 초기 선택 상태: 전체 선택
         const init = {};
         list.forEach((item) => {
-          init[item.orderItemId] = item.orderQuantity;
+          init[item.orderItemId] = refundableQuantity(item);
         });
         setSelected(init);
-        setSelectAll(true);
       })
       .catch(() => setOrderItems([]))
       .finally(() => setLoadingItems(false));
   }, [payment.paymentId]);
 
   const toggleAll = (checked) => {
-    setSelectAll(checked);
     const next = {};
     orderItems.forEach((item) => {
-      next[item.orderItemId] = checked ? item.orderQuantity : 0;
+      next[item.orderItemId] = checked ? refundableQuantity(item) : 0;
     });
     setSelected(next);
   };
 
   const setItemQty = (orderItemId, qty, maxQty) => {
     const safeQty = Math.max(0, Math.min(Number(qty) || 0, maxQty));
-    setSelected((prev) => {
-      const next = { ...prev, [orderItemId]: safeQty };
-      const allFull = orderItems.every(
-        (i) => next[i.orderItemId] === i.orderQuantity
-      );
-      setSelectAll(allFull);
-      return next;
-    });
+    setSelected((prev) => ({ ...prev, [orderItemId]: safeQty }));
   };
 
   // 환불 금액 계산
@@ -331,8 +324,7 @@ function OrderRefundModal({ payment, userName, onClose, onSuccess }) {
     return orderItems.reduce((sum, item) => {
       const qty = selected[item.orderItemId] ?? 0;
       if (qty <= 0) return sum;
-      const unitPrice = Number(item.orderPrice) / item.orderQuantity;
-      return sum + unitPrice * qty;
+      return sum + refundUnitPrice(item) * qty;
     }, 0);
   }, [selected, orderItems]);
 
@@ -340,8 +332,8 @@ function OrderRefundModal({ payment, userName, onClose, onSuccess }) {
     (i) => (selected[i.orderItemId] ?? 0) > 0
   );
   const isFullRefund =
-    selectedItems.length === orderItems.length &&
-    orderItems.every((i) => selected[i.orderItemId] === i.orderQuantity);
+    selectedItems.length > 0 &&
+    orderItems.every((i) => selected[i.orderItemId] === refundableQuantity(i));
 
   const handleSubmit = async () => {
     setError('');
@@ -436,7 +428,8 @@ function OrderRefundModal({ payment, userName, onClose, onSuccess }) {
               >
                 <input
                   type="checkbox"
-                  checked={selectAll}
+                  checked={isFullRefund}
+                  disabled={orderItems.every((item) => refundableQuantity(item) === 0)}
                   onChange={(e) => toggleAll(e.target.checked)}
                 />
                 전체 선택
@@ -470,6 +463,7 @@ function OrderRefundModal({ payment, userName, onClose, onSuccess }) {
             <div className={refundStyles.itemList}>
               {orderItems.map((item) => {
                 const qty = selected[item.orderItemId] ?? 0;
+                const remaining = refundableQuantity(item);
                 const isSelected = qty > 0;
                 return (
                   <div
@@ -478,12 +472,14 @@ function OrderRefundModal({ payment, userName, onClose, onSuccess }) {
                   >
                     <input
                       type="checkbox"
+                      aria-label={`${item.prodNm} 환불 선택`}
                       checked={isSelected}
+                      disabled={remaining === 0}
                       onChange={(e) =>
                         setItemQty(
                           item.orderItemId,
-                          e.target.checked ? item.orderQuantity : 0,
-                          item.orderQuantity
+                          e.target.checked ? remaining : 0,
+                          remaining
                         )
                       }
                       style={{ marginTop: 2 }}
@@ -493,10 +489,10 @@ function OrderRefundModal({ payment, userName, onClose, onSuccess }) {
                       <div className={refundStyles.itemMeta}>
                         단가{' '}
                         {formatMoney(
-                          Number(item.orderPrice) / item.orderQuantity,
+                          refundUnitPrice(item),
                           currency
                         )}{' '}
-                        × 주문 {item.orderQuantity}개
+                        × 주문 {item.orderQuantity}개 · 환불 가능 {remaining}개
                         {item.buildingId && (
                           <span style={{ marginLeft: 6, color: '#9ca3af' }}>
                             빌딩 #{item.buildingId}
@@ -509,12 +505,13 @@ function OrderRefundModal({ payment, userName, onClose, onSuccess }) {
                       <div className={refundStyles.itemQtyBox}>
                         <button
                           type="button"
+                          aria-label={`${item.prodNm} 환불 수량 줄이기`}
                           className={refundStyles.qtyBtn}
                           onClick={() =>
                             setItemQty(
                               item.orderItemId,
                               qty - 1,
-                              item.orderQuantity
+                              remaining
                             )
                           }
                           disabled={qty <= 1}
@@ -524,15 +521,16 @@ function OrderRefundModal({ payment, userName, onClose, onSuccess }) {
                         <span className={refundStyles.qtyVal}>{qty}</span>
                         <button
                           type="button"
+                          aria-label={`${item.prodNm} 환불 수량 늘리기`}
                           className={refundStyles.qtyBtn}
                           onClick={() =>
                             setItemQty(
                               item.orderItemId,
                               qty + 1,
-                              item.orderQuantity
+                              remaining
                             )
                           }
-                          disabled={qty >= item.orderQuantity}
+                          disabled={qty >= remaining}
                         >
                           +
                         </button>
@@ -543,13 +541,7 @@ function OrderRefundModal({ payment, userName, onClose, onSuccess }) {
                       style={{ color: isSelected ? '#b8860b' : '#d1d5db' }}
                     >
                       {isSelected
-                        ? formatMoney(
-                            Math.round(
-                              (Number(item.orderPrice) / item.orderQuantity) *
-                                qty
-                            ),
-                            currency
-                          )
+                        ? formatMoney(refundUnitPrice(item) * qty, currency)
                         : '-'}
                     </div>
                   </div>
