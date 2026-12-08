@@ -105,14 +105,35 @@ GROUP BY payment_st;
 ```
 
 The reconciler checks the provider and updates the payment and all linked charges in one transaction. Review
-disputed payments against the provider's history. After a Kakao refund times out or the database commit fails,
-compare the provider's refund history and remaining balance before retrying.
+disputed payments against the provider's history.
 
 To verify with synthetic accounts and MySQL, run from `uni-place-backend` with JDK 21 and Docker.
 
 ```bash
 bash gradlew test --tests '*PaymentDeliveryMySqlTest' --tests '*PartialRefundMySqlTest'
 ```
+
+## Kakao refund recovery
+
+Flyway V25 adds two nullable refund columns. Move refund traffic to the release that reads these columns
+before enabling refunds during a rollout. An older release can issue a refund while a recorded request is
+still unresolved.
+
+Repeat the original refund amount and, for an item refund, the same selection, quantities, and stock setting.
+The retry applies a stored confirmation or checks Kakao's read-only order history. A matching cancellation
+must include the original request reference, transaction IDs, amount, and remaining balance. Keep the request
+under review if the history is incomplete or inconsistent. The application sends no additional cancellation
+for that recorded request.
+
+```sql
+SELECT refund_id, payment_id, refund_price, gateway_confirmed_at
+FROM payment_refund
+WHERE request_fingerprint IS NOT NULL AND refund_st = 'requested'
+ORDER BY refund_id;
+```
+
+Verify in staging with the development merchant that cancellation `payload` is returned in the order
+action history. The MySQL test uses a synthetic Kakao client.
 
 ## Visit reservation PIN migration
 

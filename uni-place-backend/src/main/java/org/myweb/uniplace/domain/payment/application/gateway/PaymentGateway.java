@@ -19,4 +19,8 @@ public interface PaymentGateway {
     PaymentGatewayApproveResponse approve(PaymentGatewayApproveRequest request);
 
     PaymentGatewayRefundResponse refund(PaymentGatewayRefundRequest request);
+
+    default boolean hasConfirmedRefund(PaymentGatewayRefundRequest request) {
+        return false;
+    }
 }
