@@ -17,8 +17,6 @@ import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverAppr
 import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverApproveResponse;
 import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverCancelRequest;
 import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverCancelResponse;
-import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverHistoryByPaymentRequest;
-import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverHistoryResponse;
 import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverReadyRequest;
 import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverReadyResponse;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -127,9 +125,9 @@ public class NaverPayGateway implements PaymentGateway {
     @Override
     public PaymentGatewayRefundResponse refund(PaymentGatewayRefundRequest request) {
         int cancelAmount = toIntExact(request.getRefundPrice(), "refundPrice");
+        int remaining = toIntExact(request.getRefundablePrice(), "refundablePrice");
         RefundTaxSplit split = resolveRefundTaxSplit(request, cancelAmount);
         String paymentId = request.getProviderPaymentId();
-        String orderNo = request.getOrderNo();
 
         NaverCancelResponse naverRes = client.cancel(
             NaverCancelRequest.builder()
@@ -140,25 +138,15 @@ public class NaverPayGateway implements PaymentGateway {
                 .taxScopeAmount(split.taxScopeAmount())
                 .taxExScopeAmount(split.taxExScopeAmount())
                 .environmentDepositAmount(split.environmentDepositAmount())
-                .idempotencyKey("CANCEL-" + paymentId + "-" + cancelAmount)
+                .idempotencyKey(request.getIdempotencyKey())
                 .build()
         );
 
-        boolean success = isCancelSuccess(naverRes, paymentId, cancelAmount);
-        if (!success && isPendingCancelCode(naverRes.getCode()) && hasText(paymentId)) {
-            NaverHistoryResponse historyRes = client.getHistoryByPaymentId(
-                paymentId,
-                NaverHistoryByPaymentRequest.builder()
-                    .approvalType("CANCEL")
-                    .pageNumber(1)
-                    .rowsPerPage(50)
-                    .build()
-            );
-            success = hasSuccessfulCancelHistory(historyRes, paymentId, orderNo, cancelAmount);
-        }
+        Integer confirmed = confirmedCancellation(naverRes, paymentId, remaining, cancelAmount);
 
         return PaymentGatewayRefundResponse.builder()
-            .success(success)
+            .success(confirmed != null)
+            .confirmedRefundPrice(confirmed == null ? null : BigDecimal.valueOf(confirmed))
             .refundResultJson(toJson(naverRes))
             .build();
     }
@@ -281,73 +269,23 @@ public class NaverPayGateway implements PaymentGateway {
         return Math.min(v, max);
     }
 
-    private static boolean isCancelSuccess(NaverCancelResponse response, String paymentId, int cancelAmount) {
-        if (response == null || !equalsIgnoreCase(response.getCode(), "Success")) {
-            return false;
+    private static Integer confirmedCancellation(NaverCancelResponse response, String paymentId, int remaining, int cancelAmount) {
+        if (response == null || !"Success".equalsIgnoreCase(response.getCode())) {
+            return null;
         }
 
         NaverCancelResponse.Body body = response.getBody();
-        if (body == null || !hasText(body.getPaymentId()) || !body.getPaymentId().equals(paymentId)) {
-            return false;
+        if (body == null || !paymentId.equals(body.getPaymentId()) || body.getTotalRestAmount() == null
+                || body.getTotalRestAmount() != remaining - cancelAmount) {
+            return null;
         }
 
-        int canceled = nvl(body.getPrimaryPayCancelAmount())
-            + nvl(body.getNpointCancelAmount())
-            + nvl(body.getGiftCardCancelAmount())
-            + nvl(body.getDiscountCancelAmount());
-
-        return canceled <= 0 || canceled == cancelAmount;
-    }
-
-    private static boolean isPendingCancelCode(String code) {
-        return equalsIgnoreCase(code, "CancelNotComplete")
-            || equalsIgnoreCase(code, "AlreadyOnGoing")
-            || equalsIgnoreCase(code, "PreCancelNotComplete");
-    }
-
-    private static boolean hasSuccessfulCancelHistory(
-        NaverHistoryResponse historyRes,
-        String paymentId,
-        String orderNo,
-        int cancelAmount
-    ) {
-        if (historyRes == null || !equalsIgnoreCase(historyRes.getCode(), "Success")) {
-            return false;
+        long canceled = (long) nvl(body.getPrimaryPayCancelAmount()) + nvl(body.getNpointCancelAmount())
+            + nvl(body.getGiftCardCancelAmount()) + nvl(body.getDiscountCancelAmount());
+        if (canceled != 0 && canceled != cancelAmount) {
+            return null;
         }
-        NaverHistoryResponse.Body body = historyRes.getBody();
-        if (body == null || body.getList() == null || body.getList().isEmpty()) {
-            return false;
-        }
-
-        for (NaverHistoryResponse.HistoryItem item : body.getList()) {
-            if (item == null) {
-                continue;
-            }
-            if (!hasText(item.getPaymentId()) || !item.getPaymentId().equals(paymentId)) {
-                continue;
-            }
-            if (!equalsIgnoreCase(item.getAdmissionState(), "SUCCESS")) {
-                continue;
-            }
-            if (!"03".equals(item.getAdmissionTypeCode()) && !"04".equals(item.getAdmissionTypeCode())) {
-                continue;
-            }
-            if (hasText(orderNo) && !orderNo.equals(item.getMerchantPayKey())) {
-                continue;
-            }
-            if (item.getTotalPayAmount() == null || item.getTotalPayAmount() != cancelAmount) {
-                continue;
-            }
-            return true;
-        }
-        return false;
-    }
-
-    private static boolean equalsIgnoreCase(String a, String b) {
-        if (a == null || b == null) {
-            return false;
-        }
-        return a.equalsIgnoreCase(b);
+        return remaining - body.getTotalRestAmount();
     }
 
     private static int nvl(Integer value) {

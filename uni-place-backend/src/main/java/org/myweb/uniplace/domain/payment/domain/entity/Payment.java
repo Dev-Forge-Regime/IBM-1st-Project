@@ -95,11 +95,29 @@ public class Payment {
     @Column(name = "created_at", insertable = false, updatable = false)
     private LocalDateTime createdAt;
 
+    @Column(name = "approval_requested_at")
+    private LocalDateTime approvalRequestedAt;
+
+    @Column(name = "approval_lookup_ref", length = 100)
+    private String approvalLookupRef;
+
+    public boolean hasUnresolvedApproval() {
+        return isAwaitingApproval() && approvalRequestedAt != null;
+    }
+
+    public void requestApproval(LocalDateTime startedAt, String lookupReference) {
+        this.approvalRequestedAt = startedAt;
+        this.approvalLookupRef = lookupReference;
+        markPending();
+    }
+
     public boolean isAwaitingApproval() {
         return ST_READY.equalsIgnoreCase(paymentSt) || ST_PENDING.equalsIgnoreCase(paymentSt);
     }
 
     public void markPaid(LocalDateTime paidAt, BigDecimal capturedPrice) {
+        approvalRequestedAt = null;
+        approvalLookupRef = null;
         this.paymentSt = ST_PAID;
         this.paidAt = paidAt;
         if (capturedPrice != null) {
@@ -108,10 +126,14 @@ public class Payment {
     }
 
     public void markCanceled() {
+        approvalRequestedAt = null;
+        approvalLookupRef = null;
         this.paymentSt = ST_CANCELLED;
     }
 
     public void markReady() {
+        approvalRequestedAt = null;
+        approvalLookupRef = null;
         this.paymentSt = ST_READY;
     }
 

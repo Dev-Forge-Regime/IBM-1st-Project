@@ -23,10 +23,13 @@ import org.myweb.uniplace.global.exception.ErrorCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
@@ -60,52 +63,52 @@ public class RefundServiceImpl implements RefundService {
         if (!userId.equals(payment.getUserId())) {
             throw new BusinessException(ErrorCode.PAYMENT_ACCESS_DENIED);
         }
+        return refundLockedPayment(payment, request.getRefundPrice(), request.getRefundReason());
+    }
 
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public PaymentRefundResponse refundLockedPayment(Payment payment, BigDecimal requestedPrice, String reason) {
         if (!ST_PAID.equalsIgnoreCase(payment.getPaymentSt())) {
             throw new BusinessException(ErrorCode.PAYMENT_REFUND_NOT_ALLOWED);
         }
-
-        BigDecimal refundPrice = request.getRefundPrice() == null
-            ? payment.getCapturedPrice()
-            : request.getRefundPrice();
-        validateRefundAmount(payment, refundPrice);
-
-        PaymentRefund refund = PaymentRefund.builder()
-            .paymentId(payment.getPaymentId())
-            .refundPrice(refundPrice)
-            .refundSt(PaymentRefund.RefundSt.requested)
-            .refundReason(request.getRefundReason())
-            .build();
-        paymentRefundRepository.save(refund);
-
-        if (hasText(payment.getProvider()) && hasText(payment.getProviderPaymentId())) {
-            PaymentGateway gateway = paymentGatewayFactory.get(payment.getProvider());
-            PaymentGatewayRefundResponse gwRes = gateway.refund(
-                PaymentGatewayRefundRequest.builder()
-                    .paymentId(payment.getPaymentId())
-                    .userId(payment.getUserId())
-                    .providerPaymentId(payment.getProviderPaymentId())
-                    .orderNo(payment.getMerchantUid())
-                    .refundPrice(refundPrice)
-                    .refundReason(request.getRefundReason())
-                    .originalTotalPrice(payment.getCapturedPrice() != null ? payment.getCapturedPrice() : payment.getTotalPrice())
-                    .originalTaxScopePrice(payment.getTaxScopePrice())
-                    .originalTaxExScopePrice(payment.getTaxExScopePrice())
-                    .originalEnvironmentDepositAmount(BigDecimal.ZERO)
-                    .build()
-            );
-
-            if (!gwRes.isSuccess()) {
-                throw new BusinessException(ErrorCode.PAYMENT_GATEWAY_ERROR);
-            }
+        if (reason != null && reason.codePointCount(0, reason.length()) > 255) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
-        refund.markDone(LocalDateTime.now());
-        paymentRefundRepository.save(refund);
+        BigDecimal captured = payment.getCapturedPrice() != null ? payment.getCapturedPrice() : payment.getTotalPrice();
+        BigDecimal outstanding = outstandingAmount(payment, captured);
+        BigDecimal refundPrice = requestedPrice == null ? outstanding : requestedPrice;
+        if (refundPrice.signum() <= 0 || refundPrice.stripTrailingZeros().scale() > 0
+                || refundPrice.compareTo(outstanding) > 0) {
+            throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
+        }
+        boolean fullyRefunded = refundPrice.compareTo(outstanding) == 0;
+        Order order = null;
+        if (fullyRefunded && TARGET_TYPE_ORDER.equals(payment.getTargetType())) {
+            order = orderRepository.findForPaymentUpdate(payment.getTargetId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
+        }
+        List<MonthlyCharge> charges = fullyRefunded && TARGET_TYPE_MONTHLY_CHARGE.equals(payment.getTargetType())
+            ? monthlyChargeRepository.findByPaymentIdOrderByChargeIdAsc(payment.getPaymentId()) : List.of();
 
-        payment.markCanceled();
-        paymentRepository.save(payment);
-        syncTargetCanceled(payment);
+        confirmRefund(payment, captured, outstanding, refundPrice, reason);
+
+        PaymentRefund refund = paymentRefundRepository.save(PaymentRefund.builder()
+            .paymentId(payment.getPaymentId())
+            .refundPrice(refundPrice)
+            .refundSt(PaymentRefund.RefundSt.done)
+            .refundReason(reason)
+            .completedAt(LocalDateTime.now())
+            .build());
+
+        if (fullyRefunded) {
+            payment.markCanceled();
+            if (order != null && (order.getPaymentId() == null || Objects.equals(order.getPaymentId(), payment.getPaymentId()))) {
+                order.markRefunded(payment.getPaymentId());
+            }
+            charges.forEach(MonthlyCharge::markUnpaid);
+        }
         notifyRefundDone(payment, refundPrice);
 
         return PaymentRefundResponse.builder()
@@ -115,45 +118,47 @@ public class RefundServiceImpl implements RefundService {
             .build();
     }
 
-    private void validateRefundAmount(Payment payment, BigDecimal refundPrice) {
-        if (refundPrice == null || refundPrice.signum() <= 0) {
-            throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
+    private void confirmRefund(Payment payment, BigDecimal captured, BigDecimal outstanding, BigDecimal refundPrice, String reason) {
+        if (!hasText(payment.getProvider()) || !hasText(payment.getProviderPaymentId())) {
+            throw new BusinessException(ErrorCode.PAYMENT_GATEWAY_ERROR);
         }
-
-        BigDecimal paidAmount = payment.getCapturedPrice() == null
-            ? payment.getTotalPrice()
-            : payment.getCapturedPrice();
-        if (paidAmount == null) {
-            throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
+        PaymentGatewayRefundResponse result;
+        try {
+            PaymentGateway gateway = paymentGatewayFactory.get(payment.getProvider());
+            result = gateway.refund(
+                PaymentGatewayRefundRequest.builder()
+                    .paymentId(payment.getPaymentId())
+                    .userId(payment.getUserId())
+                    .providerPaymentId(payment.getProviderPaymentId())
+                    .orderNo(payment.getMerchantUid())
+                    .refundPrice(refundPrice)
+                    .refundReason(reason)
+                    .refundablePrice(outstanding)
+                    .idempotencyKey("refund-" + payment.getPaymentId() + "-" + outstanding.toBigIntegerExact()
+                        + "-" + refundPrice.toBigIntegerExact())
+                    .originalTotalPrice(captured)
+                    .originalTaxScopePrice(payment.getTaxScopePrice())
+                    .originalTaxExScopePrice(payment.getTaxExScopePrice())
+                    .originalEnvironmentDepositAmount(BigDecimal.ZERO)
+                    .build()
+            );
+        } catch (RuntimeException e) {
+            log.warn("[PAYMENT] refund gateway failed paymentId={} type={}", payment.getPaymentId(), e.getClass().getSimpleName());
+            throw new BusinessException(ErrorCode.PAYMENT_GATEWAY_ERROR);
         }
-
-        BigDecimal refundedAmount = paymentRefundRepository.sumRefundPriceByPaymentIdAndRefundSt(
-            payment.getPaymentId(),
-            PaymentRefund.RefundSt.done
-        );
-        BigDecimal refundableAmount = paidAmount.subtract(refundedAmount == null ? BigDecimal.ZERO : refundedAmount);
-        if (refundableAmount.signum() <= 0 || refundPrice.compareTo(refundableAmount) > 0) {
-            throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
+        if (result == null || !result.isSuccess() || result.getConfirmedRefundPrice() == null
+                || result.getConfirmedRefundPrice().compareTo(refundPrice) != 0) {
+            throw new BusinessException(ErrorCode.PAYMENT_GATEWAY_ERROR);
         }
     }
 
-    private void syncTargetCanceled(Payment payment) {
-        if (payment.getTargetId() == null || !hasText(payment.getTargetType())) {
-            return;
+    private BigDecimal outstandingAmount(Payment payment, BigDecimal captured) {
+        var totals = paymentRefundRepository.findTotals(List.of(payment.getPaymentId()), PaymentRefund.RefundSt.done);
+        BigDecimal refunded = totals.isEmpty() ? BigDecimal.ZERO : totals.getFirst().getAmount();
+        if (captured == null || refunded == null || refunded.signum() < 0) {
+            throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
         }
-
-        if (TARGET_TYPE_ORDER.equals(payment.getTargetType())) {
-            Order order = orderRepository.findById(payment.getTargetId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
-            order.markRefunded(payment.getPaymentId());
-            return;
-        }
-
-        if (TARGET_TYPE_MONTHLY_CHARGE.equals(payment.getTargetType())) {
-            MonthlyCharge charge = monthlyChargeRepository.findById(payment.getTargetId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.BILLING_CHARGE_NOT_FOUND));
-            charge.markUnpaid();
-        }
+        return captured.subtract(refunded);
     }
 
     private static boolean hasText(String value) {

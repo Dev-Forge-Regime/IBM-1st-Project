@@ -76,11 +76,16 @@ public class PaymentCallbackController {
                 response != null ? response.getPaymentId() : null,
                 response != null ? response.getPaymentSt() : null
             );
-            return redirect(resolveRedirectUrl(httpRequest, paymentId, "success"));
+            String outcome = response == null ? "fail" : switch (response.getPaymentSt()) {
+                case "paid" -> "success";
+                case "pending" -> "pending";
+                default -> "fail";
+            };
+            return redirect(resolveRedirectUrl(httpRequest, paymentId, outcome));
         } catch (Exception e) {
             log.warn("[PAYMENT_CALLBACK][APPROVAL_FAIL] provider={}, pid={}, reason={}",
                 provider, paymentId, e.getMessage());
-            return redirect(resolveRedirectUrl(httpRequest, paymentId, "fail"));
+            return redirect(resolveRedirectUrl(httpRequest, paymentId, callbackOutcome(paymentId, merchantUid, "fail")));
         }
     }
 
@@ -93,7 +98,7 @@ public class PaymentCallbackController {
     ) {
         log.info("[PAYMENT_CALLBACK][CANCEL] provider={}, pid={}, mu={}", provider, paymentId, merchantUid);
         paymentService.cancelFromCallback(paymentId, merchantUid);
-        return redirect(resolveRedirectUrl(httpRequest, paymentId, "cancel"));
+        return redirect(resolveRedirectUrl(httpRequest, paymentId, callbackOutcome(paymentId, merchantUid, "cancel")));
     }
 
     @GetMapping("/{provider}/fail")
@@ -106,7 +111,22 @@ public class PaymentCallbackController {
         @RequestParam(value = "resultMessage", required = false) String resultMessage
     ) {
         paymentService.failFromCallback(paymentId, merchantUid, resultCode, resultMessage);
-        return redirect(resolveRedirectUrl(httpRequest, paymentId, "fail"));
+        return redirect(resolveRedirectUrl(httpRequest, paymentId, callbackOutcome(paymentId, merchantUid, "fail")));
+    }
+
+    private String callbackOutcome(Integer paymentId, String merchantUid, String fallback) {
+        return paymentRepository.findById(paymentId)
+            .filter(payment -> merchantUid.equals(payment.getMerchantUid()))
+            .map(payment -> {
+                if ("paid".equalsIgnoreCase(payment.getPaymentSt())) {
+                    return "success";
+                }
+                if (payment.hasUnresolvedApproval() || "disputed".equalsIgnoreCase(payment.getPaymentSt())) {
+                    return "pending";
+                }
+                return fallback;
+            })
+            .orElse(fallback);
     }
 
     private ResponseEntity<Void> redirect(String url) {
