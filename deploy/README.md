@@ -87,6 +87,33 @@ The AI persistent volume holds locally generated order forms and their replay re
 test from the AI repository to verify that storage separately.
 [Order form restore check](https://github.com/Dev-Forge-Regime/uniplace-ai/blob/main/docs/AI_API_CONTRACT.md#order-form-restore-check)
 
+## Payment approval recovery
+
+Flyway V24 adds two nullable columns to persist the approval request before contacting the payment provider.
+Check `flyway_schema_history` on the deployment database and rehearse the upgrade on a restored copy. Review V5
+and V6 before any upgrade that would apply them because those migrations include data deletion.
+
+Switch payment traffic and scheduled reconciliation to the V24-aware release together. The old release can act
+on a payment without checking its stored approval request. Keep a V24-aware Spring instance available for
+reconciliation before rolling back while any of these rows remain.
+
+```sql
+SELECT payment_st, COUNT(*)
+FROM payment
+WHERE approval_requested_at IS NOT NULL
+GROUP BY payment_st;
+```
+
+The reconciler checks the provider and updates the payment and all linked charges in one transaction. Review
+disputed payments against the provider's history. After a Kakao refund times out or the database commit fails,
+compare the provider's refund history and remaining balance before retrying.
+
+To verify with synthetic accounts and MySQL, run from `uni-place-backend` with JDK 21 and Docker.
+
+```bash
+bash gradlew test --tests '*PaymentDeliveryMySqlTest' --tests '*PartialRefundMySqlTest'
+```
+
 ## Visit reservation PIN migration
 
 1. Roll out the Spring version that applies Flyway V22 and reads both PIN formats. It continues to serve existing reservations.

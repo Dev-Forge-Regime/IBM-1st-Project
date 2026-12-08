@@ -1,8 +1,8 @@
 package org.myweb.uniplace.domain.payment.application;
 
+import jakarta.persistence.EntityManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import org.myweb.uniplace.domain.payment.api.dto.request.PaymentApproveRequest;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.domain.entity.PaymentIntent;
@@ -10,12 +10,12 @@ import org.myweb.uniplace.domain.payment.domain.entity.PaymentIntentStatus;
 import org.myweb.uniplace.domain.payment.repository.PaymentIntentRepository;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Transactional;
+import java.util.function.Supplier;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
-@RequiredArgsConstructor
-@Transactional(isolation = Isolation.READ_COMMITTED)
 public class PaymentWebhookServiceImpl implements PaymentWebhookService {
 
     private final PaymentRepository paymentRepository;
@@ -23,6 +23,29 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
     private final PaymentReconcileService paymentReconcileService;
     private final PaymentService paymentService;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate transactions;
+    private final EntityManager entityManager;
+
+    public PaymentWebhookServiceImpl(PaymentRepository paymentRepository, PaymentIntentRepository paymentIntentRepository,
+                                     PaymentReconcileService paymentReconcileService, PaymentService paymentService,
+                                     ObjectMapper objectMapper, PlatformTransactionManager manager, EntityManager entityManager) {
+        this.paymentRepository = paymentRepository;
+        this.paymentIntentRepository = paymentIntentRepository;
+        this.paymentReconcileService = paymentReconcileService;
+        this.paymentService = paymentService;
+        this.objectMapper = objectMapper;
+        this.entityManager = entityManager;
+        this.transactions = new TransactionTemplate(manager);
+        this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    private <T> T readCommitted(Supplier<T> phase) {
+        return transactions.execute(status -> {
+            entityManager.clear();
+            return phase.get();
+        });
+    }
 
     @Override
     public void handleKakaoWebhook(String payload) {
@@ -34,7 +57,7 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         JsonNode data = root.path("data").isMissingNode() ? root : root.path("data");
         String merchantUid = firstText(data, "partner_order_id", "orderId", "merchant_uid");
         String providerRefId = firstText(data, "tid", "transaction_id", "providerRefId");
-        ingestWebhook("KAKAO", root, payload, merchantUid, providerRefId, false);
+        readCommitted(() -> ingestWebhook("KAKAO", root, payload, merchantUid, providerRefId));
     }
 
     @Override
@@ -48,34 +71,54 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         String status = firstText(data, "status");
         String merchantUid = firstText(data, "orderNo", "orderId", "order_id", "merchantUid");
         String providerRefId = firstText(data, "payToken", "checkoutPaymentId", "checkout_payment_id", "providerRefId", "paymentKey");
-        ingestWebhook("TOSS", root, payload, merchantUid, providerRefId, "PAY_COMPLETE".equalsIgnoreCase(status));
+        if ("PAY_COMPLETE".equalsIgnoreCase(status)) {
+            PaymentApproveRequest approval = readCommitted(() -> tossApproval(root, merchantUid, providerRefId));
+            if (approval != null) {
+                paymentService.approveFromCallback(approval);
+            }
+        }
+        readCommitted(() -> ingestWebhook("TOSS", root, payload, merchantUid, providerRefId));
     }
 
-    private void ingestWebhook(String provider, JsonNode event, String payload, String merchantUid,
-                               String providerRefId, boolean autoApprove) {
+    private PaymentApproveRequest tossApproval(JsonNode event, String merchantUid, String providerRefId) {
+        if (!hasText(merchantUid)) {
+            return null;
+        }
+        Payment payment = findPayment("TOSS", merchantUid, providerRefId);
+        if (payment == null || !payment.isAwaitingApproval()) {
+            return null;
+        }
+        PaymentIntent latest = paymentIntentRepository.findTopByPaymentIdOrderByPaymentIntentIdDesc(payment.getPaymentId())
+            .orElse(null);
+        if (latest == null || (hasText(providerRefId) && !providerRefId.equals(latest.getProviderRefId()))
+                || event.equals(readJson(latest.getReturnedParamsJson()))) {
+            return null;
+        }
+        PaymentApproveRequest approval = new PaymentApproveRequest();
+        approval.setPaymentId(payment.getPaymentId());
+        approval.setMerchantUid(merchantUid);
+        approval.setPayToken(blankToNull(providerRefId));
+        return approval;
+    }
+
+    private Void ingestWebhook(String provider, JsonNode event, String payload, String merchantUid,
+                               String providerRefId) {
         Payment payment = findPayment(provider, merchantUid, providerRefId);
         if (payment == null) {
-            return;
+            return null;
         }
 
         PaymentIntent latest = paymentIntentRepository.findTopByPaymentIdOrderByPaymentIntentIdDesc(payment.getPaymentId())
             .orElse(null);
         PaymentIntent intent = resolveIntent(payment.getPaymentId(), provider, providerRefId, latest);
         if (event.equals(readJson(intent.getReturnedParamsJson()))) {
-            return;
-        }
-
-        if (autoApprove && intent == latest && payment.isAwaitingApproval() && payment.getMerchantUid().equals(merchantUid)) {
-            PaymentApproveRequest request = new PaymentApproveRequest();
-            request.setPaymentId(payment.getPaymentId());
-            request.setMerchantUid(merchantUid);
-            request.setPayToken(blankToNull(providerRefId));
-            paymentService.approveFromCallback(request);
+            return null;
         }
 
         intent.markReturned(payload);
         paymentIntentRepository.save(intent);
         paymentReconcileService.triggerFromWebhook(payment.getPaymentId());
+        return null;
     }
 
     private PaymentIntent resolveIntent(Integer paymentId, String provider, String providerRefId, PaymentIntent latest) {
