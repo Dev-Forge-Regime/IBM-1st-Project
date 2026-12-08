@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - ".github/workflows/pr-verification.yml"
+      - ".github/workflows/backend-docker.yml"
+      - ".github/workflows/verify-service-pair.yml"
+      - "deploy/k8s/ai/**"
+      - "deploy/tests/**"
       - "uni-place-backend/**"
       - "uni-place-frontend/**"
   workflow_dispatch:
@@ -49,6 +53,21 @@ jobs:
       - run: npm ci
       - run: npm test -- --maxWorkers=2
       - run: npm run build
+
+  image-pair-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check isolated image test configuration
+        env:
+          SPRING_IMAGE: fixture/uniplace-backend@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          AI_IMAGE: fixture/uniplace-ai@sha256:1111111111111111111111111111111111111111111111111111111111111111
+        run: |
+          docker compose --env-file /dev/null -f deploy/tests/service-pair.compose.yml config --quiet
+          bash -n deploy/tests/verify-service-pair.sh
+          python3 deploy/tests/service_pair_smoke.py --help
 
   ai-contract:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
