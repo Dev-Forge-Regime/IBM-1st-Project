@@ -17,6 +17,9 @@ public interface PaymentRefundRepository extends JpaRepository<PaymentRefund, In
 
     List<PaymentRefund> findByPaymentIdAndRefundSt(Integer paymentId, PaymentRefund.RefundSt refundSt);
 
+    Optional<PaymentRefund> findByPaymentIdAndRefundStAndRequestFingerprintIsNotNull(
+        Integer paymentId, PaymentRefund.RefundSt refundSt);
+
     interface ConfirmedTotal {
         Integer getPaymentId();
         BigDecimal getAmount();

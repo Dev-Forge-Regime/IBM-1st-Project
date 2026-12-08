@@ -13,7 +13,9 @@ import org.myweb.uniplace.domain.payment.application.gateway.dto.PaymentGatewayR
 import org.myweb.uniplace.domain.payment.application.gateway.dto.PaymentGatewayRefundResponse;
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.KakaoPayClient;
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.KakaoPayGateway;
+import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoCancelRequest;
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoCancelResponse;
+import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoOrderResponse;
 import org.myweb.uniplace.domain.payment.application.gateway.naver.NaverPayClient;
 import org.myweb.uniplace.domain.payment.application.gateway.naver.NaverPayGateway;
 import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverCancelResponse;
@@ -38,6 +40,7 @@ import org.testcontainers.mysql.MySQLContainer;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
@@ -58,7 +61,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Testcontainers(disabledWithoutDocker = true)
 class PartialRefundMySqlTest {
-    @Container static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4");
+    @Container static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4")
+        .withCommand("--log-bin-trust-function-creators=1");
 
     @Autowired JdbcTemplate jdbc;
     @Autowired MockMvc mvc;
@@ -181,6 +185,93 @@ class PartialRefundMySqlTest {
     }
 
     @Test
+    void recoversARefundAfterKakaoLosesTheResponseOnlyWithMatchingHistory() throws Exception {
+        int id = 98610;
+        addKakaoOrder(id);
+        jdbc.update("insert into payment_refund (payment_id, refund_st, refund_price) values (?, 'requested', 60)", id);
+        when(kakao.cancel(any())).thenThrow(new IllegalStateException("synthetic lost response"));
+
+        ownerRefund(id, 250).andExpect(status().isBadGateway());
+        assertThat(refunds(id)).isEmpty();
+        int receipt = currentKakaoReceipt(id);
+
+        ownerRefund(id, 300).andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PAYMENT_409"));
+        send("/admin/refunds/98610", "jinung2", "admin", "{\"refundPrice\":250}").andExpect(status().isConflict());
+        verify(kakao, never()).order(any());
+        send("/payments/refund", "user2", "user", "{\"paymentId\":98610,\"refundPrice\":250}")
+            .andExpect(status().isForbidden());
+
+        var request = ArgumentCaptor.forClass(KakaoCancelRequest.class);
+        verify(kakao).cancel(request.capture());
+        assertThat(request.getValue().getCancel_available_amount()).isEqualTo(1000);
+        assertThat(request.getValue().getCancel_amount()).isEqualTo(250);
+        String payload = request.getValue().getPayload();
+        assertThat(payload).matches("uniplace-refund-" + receipt + "-[0-9a-f]{64}");
+        when(kakao.order(any())).thenReturn(
+            kakaoHistory(id, "external-refund", 250), kakaoHistory(id, payload, 200), kakaoHistory(id, payload, 250));
+        ownerRefund(id, 250).andExpect(status().isConflict());
+        ownerRefund(id, 250).andExpect(status().isConflict());
+        assertThat(refunds(id)).isEmpty();
+        ownerRefund(id, 250).andExpect(status().isOk()).andExpect(jsonPath("$.refundId").value(receipt));
+        assertThat(refunds(id)).containsExactly(250);
+        assertThat(orderState(id)).isEqualTo("paid");
+        verify(kakao).cancel(any());
+        verify(kakao, times(3)).order(any());
+    }
+
+    @Test
+    void retriesConfirmedKakaoSettlementWithoutCancelingAgainAndRestoresStockOnce() throws Exception {
+        int id = 98611;
+        addKakaoOrder(id);
+        jdbc.update("""
+            insert into order_items (order_item_id, order_id, prod_id, building_id, order_quantity, order_price)
+            values (98611, 98611, 1, 1, 2, 1000)
+            """);
+        int originalStock = buildingStock();
+        doAnswer(call -> {
+            jdbc.update("update product_building_stock set stock=stock+? where prod_id=1 and building_id=1", (int) call.getArgument(2));
+            return null;
+        }).when(products).restoreBuildingStock(1, 1, 2);
+        when(kakao.cancel(any())).thenReturn(json.readValue("""
+            {"tid":"token-98611","status":"CANCEL_PAYMENT","approved_cancel_amount":{"total":1000},"cancel_available_amount":{"total":0}}
+            """, KakaoCancelResponse.class));
+
+        String path = "/admin/refunds/98611/order";
+        String request = """
+            {"refundReason":"fixture","restoreStock":true,"refundItems":[{"orderItemId":98611}]}
+            """;
+        jdbc.execute("""
+            create trigger fixture_refund_commit_failure before update on payment_refund
+            for each row begin
+                if new.payment_id = 98611 and new.refund_st = 'done' then
+                    signal sqlstate '45000' set message_text = 'fixture refund settlement write failed';
+                end if;
+            end
+            """);
+        try {
+            send(path, "jinung2", "admin", request).andExpect(status().isInternalServerError());
+        } finally {
+            jdbc.execute("drop trigger fixture_refund_commit_failure");
+        }
+        int receipt = currentKakaoReceipt(id);
+        assertThat(jdbc.queryForObject("select gateway_confirmed_at is not null from payment_refund where refund_id=?",
+            Boolean.class, receipt)).isTrue();
+        assertThat(refunds(id)).isEmpty();
+        assertThat(orderState(id)).isEqualTo("paid");
+        assertThat(buildingStock()).isEqualTo(originalStock);
+
+        send(path, "jinung2", "admin", request.replace("true", "false")).andExpect(status().isConflict());
+        send(path, "jinung2", "admin", request).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.refundId").value(receipt))
+            .andExpect(jsonPath("$.data.paymentSt").value("cancelled"));
+        assertThat(refunds(id)).containsExactly(1000);
+        assertThat(orderState(id)).isEqualTo("cancelled");
+        assertThat(buildingStock()).isEqualTo(originalStock + 2);
+        verify(kakao).cancel(any());
+        verify(kakao, never()).order(any());
+    }
+
+    @Test
     void providerAdaptersRequireEvidenceOfTheSpecificPartialCancellation() {
         var request = PaymentGatewayRefundRequest.builder().paymentId(98605).providerPaymentId("fixture-token")
             .orderNo("fixture-order").refundPrice(BigDecimal.valueOf(300)).refundablePrice(BigDecimal.valueOf(1000))
@@ -226,6 +317,31 @@ class PartialRefundMySqlTest {
     private void addOrder(int id) {
         addPayment(id, "user1", "order", id, 1);
         jdbc.update("insert into orders (order_id, user_id, order_st, total_price, payment_id) values (?, 'user1', 'paid', 1000, ?)", id, id);
+    }
+
+    private void addKakaoOrder(int id) {
+        addOrder(id);
+        jdbc.update("update payment set provider='KAKAO' where payment_id=?", id);
+        when(gateways.get("KAKAO")).thenReturn(kakaoGateway);
+    }
+
+    private int currentKakaoReceipt(int paymentId) {
+        return jdbc.queryForObject("""
+            select refund_id from payment_refund
+            where payment_id=? and refund_st='requested' and request_fingerprint is not null
+            """, Integer.class, paymentId);
+    }
+
+    private int buildingStock() {
+        return jdbc.queryForObject("select stock from product_building_stock where prod_id=1 and building_id=1", Integer.class);
+    }
+
+    private KakaoOrderResponse kakaoHistory(int paymentId, String payload, int actionAmount) {
+        return json.readValue("""
+            {"tid":"token-%d","partner_order_id":"merchant-%d","status":"PART_CANCEL_PAYMENT",
+             "amount":{"total":1000},"cancel_available_amount":{"total":750},"canceled_amount":{"total":250},
+             "payment_action_details":[{"payment_action_type":"CANCEL","aid":"fixture-cancel","amount":%d,"payload":"%s"}]}
+            """.formatted(paymentId, paymentId, actionAmount, payload), KakaoOrderResponse.class);
     }
 
     private void addPayment(int id, String owner, String target, int targetId, int serviceGoods) {

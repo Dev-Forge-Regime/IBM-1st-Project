@@ -1,5 +1,6 @@
 package org.myweb.uniplace.domain.payment.domain.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -38,6 +39,17 @@ public class PaymentRefund {
 
     @Column(name = "completed_at")
     private LocalDateTime completedAt;
+
+    @JsonIgnore
+    @Column(name = "request_fingerprint", length = 64, columnDefinition = "CHAR(64)")
+    private String requestFingerprint;
+
+    @Column(name = "gateway_confirmed_at")
+    private LocalDateTime gatewayConfirmedAt;
+
+    public void markGatewayConfirmed(LocalDateTime confirmedAt) {
+        this.gatewayConfirmedAt = confirmedAt;
+    }
 
     public void markDone(LocalDateTime completedAt) {
         this.refundSt = RefundSt.done;
