@@ -135,6 +135,16 @@ ORDER BY refund_id;
 Verify in staging with the development merchant that cancellation `payload` is returned in the order
 action history. The MySQL test uses a synthetic Kakao client.
 
+## Item refunds and stock quantities
+
+Flyway V26 records each refunded item quantity with its completed refund. Route item refund writes through
+the V26-aware release during a rollout so each newly refunded quantity is recorded. The application keeps
+the original order quantity and calculates the available quantity from completed item refunds.
+
+Earlier refunds without item records still count against the refundable amount. When they exist, the
+application requires an explicit item selection before restoring stock. Historical records alone cannot
+identify which units were previously restored.
+
 ## Visit reservation PIN migration
 
 1. Roll out the Spring version that applies Flyway V22 and reads both PIN formats. It continues to serve existing reservations.

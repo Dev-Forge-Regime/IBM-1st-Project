@@ -1,6 +1,7 @@
 package org.myweb.uniplace.domain.payment.application;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -50,6 +51,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -174,14 +176,53 @@ class PartialRefundMySqlTest {
         verify(products).restoreBuildingStock(1, 1, 2);
         verify(products, never()).restoreBuildingStock(2, 1, 3);
 
-        send("/admin/refunds/98604/order", "jinung2", "admin", "{\"refundReason\":\"fixture\",\"restoreStock\":true}")
-            .andExpect(status().isBadRequest());
+        assertItemBalance(98604, 98604, 0);
+        assertItemBalance(98604, 98605, 3);
         send("/admin/refunds/98604/order", "jinung2", "admin", """
-            {"refundReason":"fixture","restoreStock":true,"refundItems":[{"orderItemId":98605}]}
+            {"refundReason":"fixture","restoreStock":true,"refundItems":[{"orderItemId":98604,"quantity":1}]}
+            """).andExpect(status().isBadRequest());
+        verify(gateway).refund(any());
+        send("/admin/refunds/98604/order", "jinung2", "admin", """
+            {"refundReason":"fixture","restoreStock":true}
             """).andExpect(status().isOk()).andExpect(jsonPath("$.data.paymentSt").value("cancelled"));
         assertThat(refunds(id)).containsExactly(400, 600);
         assertThat(orderState(id)).isEqualTo("cancelled");
+        assertItemBalance(98604, 98605, 0);
+        verify(products).restoreBuildingStock(1, 1, 2);
         verify(products).restoreBuildingStock(2, 1, 3);
+    }
+
+    @Test
+    void leavesStockUntouchedForAnUnattributedRefundAndTracksPartiallyRefundedItemQuantities() throws Exception {
+        int id = 98612;
+        addOrder(id);
+        jdbc.update("""
+            insert into order_items (order_item_id, order_id, prod_id, building_id, order_quantity, order_price)
+            values (98612, 98612, 1, 1, 4, 800), (98613, 98612, 2, 1, 1, 200)
+            """);
+        ownerRefund(id, 200).andExpect(status().isOk());
+        String path = "/admin/refunds/98612/order";
+        send(path, "jinung2", "admin", """
+            {"refundReason":"fixture","restoreStock":true}
+            """).andExpect(status().isBadRequest());
+        verifyNoInteractions(products);
+
+        send(path, "jinung2", "admin", """
+            {"refundReason":"fixture","restoreStock":true,"refundItems":[{"orderItemId":98612,"quantity":2}]}
+            """).andExpect(status().isOk());
+        assertItemBalance(id, 98612, 2);
+        send(path, "jinung2", "admin", """
+            {"refundReason":"fixture","restoreStock":true,"refundItems":[{"orderItemId":98612,"quantity":3}]}
+            """).andExpect(status().isBadRequest());
+        send(path, "jinung2", "admin", """
+            {"refundReason":"fixture","restoreStock":true,"refundItems":[{"orderItemId":98612}]}
+            """).andExpect(status().isOk()).andExpect(jsonPath("$.data.paymentSt").value("cancelled"));
+        assertThat(refunds(id)).containsExactly(200, 400, 400);
+        assertItemBalance(id, 98612, 0);
+        assertItemBalance(id, 98613, 0);
+        verify(gateway, times(3)).refund(any());
+        verify(products, times(2)).restoreBuildingStock(1, 1, 2);
+        verify(products, never()).restoreBuildingStock(2, 1, 1);
     }
 
     @Test
@@ -334,6 +375,19 @@ class PartialRefundMySqlTest {
 
     private int buildingStock() {
         return jdbc.queryForObject("select stock from product_building_stock where prod_id=1 and building_id=1", Integer.class);
+    }
+
+    private void assertItemBalance(int paymentId, int itemId, int expected) throws Exception {
+        var response = mvc.perform(get("/admin/refunds/{paymentId}/order-items", paymentId)
+                .header("Authorization", "Bearer " + jwt.createAccessToken("jinung2", "admin")))
+            .andExpect(status().isOk()).andReturn().getResponse();
+        var quantities = new ArrayList<Integer>();
+        for (var item : json.readTree(response.getContentAsString()).path("data")) {
+            if (item.path("orderItemId").asInt() == itemId) {
+                quantities.add(item.required("refundableQuantity").asInt());
+            }
+        }
+        assertThat(quantities).containsExactly(expected);
     }
 
     private KakaoOrderResponse kakaoHistory(int paymentId, String payload, int actionAmount) {
