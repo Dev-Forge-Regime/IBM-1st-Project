@@ -118,28 +118,34 @@ public class TossGateway implements PaymentGateway {
         if (!hasText(secretKey) || !hasText(orderNo)) {
             throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
         }
+        int cancelAmount = toIntExact(request.getRefundPrice(), "refundPrice");
+        int remaining = toIntExact(request.getRefundablePrice(), "refundablePrice");
 
         JsonNode status = client.getByOrderId(orderNo);
         if (!isApiSuccess(status)) {
             throw new PaymentGatewayException("TOSS", "TOSS_STATUS_FAILED", "toss status failed", status == null ? null : status.toString());
         }
         String paymentKey = firstNonBlank(text(status, "paymentKey"), request.getProviderPaymentId());
-        if (!hasText(paymentKey)) {
-            throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
+        if (!hasText(paymentKey) || !orderNo.equals(text(status, "orderId"))
+                || !Integer.toString(remaining).equals(text(status, "balanceAmount"))) {
+            return PaymentGatewayRefundResponse.builder().success(false).build();
         }
 
         TossCancelRequest cancelReq = TossCancelRequest.builder()
             .cancelReason(nvl(request.getRefundReason(), "refund"))
-            .cancelAmount(toNullableInt(request.getRefundPrice()))
+            .cancelAmount(cancelAmount)
             .build();
 
-        TossCancelResponse tossRes = client.cancel(paymentKey, cancelReq);
+        TossCancelResponse tossRes = client.cancel(paymentKey, cancelReq, request.getIdempotencyKey());
 
-        boolean success = hasText(tossRes.getStatus())
-            && tossRes.getStatus().toUpperCase().startsWith("CANCELED");
+        boolean success = ("CANCELED".equalsIgnoreCase(tossRes.getStatus())
+                || "PARTIAL_CANCELED".equalsIgnoreCase(tossRes.getStatus()))
+            && paymentKey.equals(tossRes.getPaymentKey()) && orderNo.equals(tossRes.getOrderId())
+            && tossRes.getBalanceAmount() != null && tossRes.getBalanceAmount() == remaining - cancelAmount;
 
         return PaymentGatewayRefundResponse.builder()
             .success(success)
+            .confirmedRefundPrice(success ? BigDecimal.valueOf(remaining - tossRes.getBalanceAmount()) : null)
             .refundResultJson(toJson(tossRes))
             .build();
     }
@@ -184,22 +190,6 @@ public class TossGateway implements PaymentGateway {
         } catch (ArithmeticException e) {
             throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
         }
-    }
-
-    private static Integer toNullableInt(BigDecimal v) {
-        if (v == null) {
-            return null;
-        }
-        try {
-            return v.intValueExact();
-        } catch (ArithmeticException e) {
-            throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
-        }
-    }
-
-    private static Integer toNullableInt(BigDecimal v, int defaultValue) {
-        Integer out = toNullableInt(v);
-        return out == null ? defaultValue : out;
     }
 
     private static String firstNonBlank(String... values) {

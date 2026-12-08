@@ -36,6 +36,9 @@ function resolvePaymentToast(search) {
   if (payment === 'success') {
     return '카카오페이 결제가 완료되었습니다. 주문 내역에서 확인하세요.';
   }
+  if (payment === 'pending') {
+    return '결제사에서 승인 여부를 확인 중입니다. 주문 내역을 새로고침해 주세요.';
+  }
   if (payment === 'cancel') {
     return '결제가 취소되었습니다.';
   }

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.myweb.uniplace.domain.notification.application.NotificationService;
+import org.myweb.uniplace.domain.payment.api.dto.request.PaymentApproveRequest;
 import org.myweb.uniplace.domain.payment.api.dto.request.PaymentPrepareMonthlyBatchRequest;
 import org.myweb.uniplace.domain.payment.api.dto.request.PaymentPrepareRequest;
 import org.myweb.uniplace.domain.payment.api.dto.request.PaymentRefundRequest;
@@ -50,7 +51,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {
-    "storage.type=local", "spring.mail.username=fixture@example.invalid", "spring.mail.password=fixture",
+    "storage.type=local", "app.baseUrl=http://fixture.invalid", "spring.mail.username=fixture@example.invalid", "spring.mail.password=fixture",
     "spring.config.import=optional:file:/tmp/payment-delivery-test-unset.properties",
     "payment.toss.webhook_secret=fixture-signing-key", "payment.reconcile.poll-fixed-delay-ms=86400000",
     "payment.reconcile.max-attempts=2", "payment.reconcile.backoff-seconds=3600"
@@ -59,7 +60,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Testcontainers(disabledWithoutDocker = true)
 class PaymentDeliveryMySqlTest {
     @Container
-    static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4");
+    static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4")
+        .withCommand("--log-bin-trust-function-creators=1");
 
     @Autowired JdbcTemplate jdbc;
     @Autowired MockMvc mvc;
@@ -104,7 +106,7 @@ class PaymentDeliveryMySqlTest {
         assertThat(jdbc.queryForObject("select intent_st from payment_intent where payment_id=?", String.class, id))
             .isEqualTo("APPROVE_OK");
 
-        when(gateway.refund(any())).thenReturn(PaymentGatewayRefundResponse.builder().success(true).build());
+        when(gateway.refund(any())).thenReturn(PaymentGatewayRefundResponse.builder().success(true).confirmedRefundPrice(BigDecimal.valueOf(100)).build());
         var request = new PaymentRefundRequest();
         request.setPaymentId(id);
         request.setRefundReason("fixture");
@@ -284,6 +286,105 @@ class PaymentDeliveryMySqlTest {
         assertThatThrownBy(() -> payments.prepareMonthlyChargeBatch("user1", batch)).isInstanceOfSatisfying(BusinessException.class,
             failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_REVIEW_REQUIRED));
         verifyNoInteractions(gateways);
+    }
+
+    @Test
+    void providerApprovalSurvivesAFailedLocalCommitAndReconcilesEveryChargeWithoutSendingAgain() throws Exception {
+        int payment = 98011;
+        jdbc.update("""
+            insert into monthly_charge (charge_id, contract_id, charge_type, billing_dt, price, charge_st)
+            values (98103, 1, 'rent', '2041-01', 40, 'unpaid'), (98104, 1, 'rent', '2041-02', 60, 'unpaid')
+            """);
+        jdbc.update("""
+            insert into payment (payment_id, user_id, service_goods_id, target_type, target_id, total_price,
+                                 provider, merchant_uid, payment_st, idempotency_key)
+            values (?, 'user1', 2, 'monthly_charge', 98103, 100, 'NAVER', 'merchant-98011', 'ready', 'MCB:NAVER:98103,98104')
+            """, payment);
+        jdbc.update("insert into payment_intent (payment_id, provider, intent_st, provider_ref_id) values (?, 'NAVER', 'READY_OK', 'reserve-98011')",
+            payment);
+        var gateway = mock(PaymentGateway.class);
+        when(gateways.get("NAVER")).thenReturn(gateway);
+        when(gateway.approve(any())).thenReturn(PaymentGatewayApproveResponse.builder()
+            .gatewayStatus("SUCCESS").providerPaymentId("captured-98011").merchantUid("merchant-98011")
+            .currency("KRW").capturedPrice(BigDecimal.valueOf(100)).build());
+        var approval = new PaymentApproveRequest();
+        approval.setPaymentId(payment);
+        approval.setPgToken("captured-98011");
+
+        jdbc.execute("""
+            create trigger fixture_payment_commit_failure before update on monthly_charge
+            for each row begin
+                if new.charge_id = 98104 and new.payment_id = 98011 then
+                    signal sqlstate '45000' set message_text = 'fixture settlement write failed';
+                end if;
+            end
+            """);
+        try {
+            assertThatThrownBy(() -> payments.approve("user1", approval))
+                .hasStackTraceContaining("fixture settlement write failed");
+        } finally {
+            jdbc.execute("drop trigger fixture_payment_commit_failure");
+        }
+        assertThat(state(payment)).isEqualTo("pending");
+        assertThat(jdbc.queryForObject("select approval_lookup_ref from payment where payment_id=?", String.class, payment))
+            .isEqualTo("captured-98011");
+        assertThat(jdbc.queryForList("select charge_st from monthly_charge where charge_id in (98103,98104)", String.class))
+            .containsExactly("unpaid", "unpaid");
+        assertThat(attempts(payment, "requested")).isOne();
+        assertThat(attempts(payment, "approved")).isZero();
+        assertThat(payments.approve("user1", approval).getPaymentSt()).isEqualTo("pending");
+        payments.abandonByUser("user1", payment);
+        assertThat(state(payment)).isEqualTo("pending");
+        verify(gateway).approve(any());
+
+        jdbc.update("update payment set approval_requested_at='2026-01-01 00:00:00' where payment_id=?", payment);
+        when(naver.getHistoryByPaymentId(eq("captured-98011"), any())).thenReturn(json.readValue("""
+            {"code":"Success","body":{"list":[
+              {"admissionTypeCode":"01","admissionState":"SUCCESS","paymentId":"captured-98011","merchantPayKey":"merchant-98011","totalPayAmount":100}
+            ]}}
+            """, NaverHistoryResponse.class));
+        reconcile.triggerFromWebhook(payment);
+
+        assertThat(state(payment)).isEqualTo("paid");
+        assertThat(attempts(payment, "approved")).isOne();
+        assertThat(jdbc.queryForList("select charge_id from monthly_charge where payment_id=? and charge_st='paid' order by charge_id",
+            Integer.class, payment)).containsExactly(98103, 98104);
+        assertThat(payments.approve("user1", approval).getPaymentSt()).isEqualTo("paid");
+        verify(gateway).approve(any());
+    }
+
+    @Test
+    void aFailedCheckoutPreparationRestoresTheReservedStockOnce() {
+        jdbc.execute("alter table payment auto_increment = 1000000");
+        int order = 98012;
+        jdbc.update("insert into orders (order_id, user_id, total_price) values (?, 'user1', 100)", order);
+        jdbc.update("""
+            insert into product_building_stock (prod_id, building_id, stock)
+            values (1, 1, 3) on duplicate key update stock=3
+            """);
+        jdbc.update("""
+            insert into order_items (order_id, prod_id, building_id, order_quantity, order_price)
+            values (?, 1, 1, 2, 100)
+            """, order);
+        var gateway = mock(PaymentGateway.class);
+        when(gateways.get("TOSS")).thenReturn(gateway);
+        when(gateway.ready(any())).thenThrow(new IllegalStateException("fixture gateway unavailable"));
+        var request = new PaymentPrepareRequest();
+        request.setOrderId(order);
+        request.setProvider("TOSS");
+        request.setServiceGoodsId(1);
+        assertThatThrownBy(() -> payments.prepare("user1", request)).isInstanceOfSatisfying(BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_GATEWAY_ERROR));
+
+        assertThat(orderState(order)).isEqualTo("cancelled");
+        assertThat(jdbc.queryForList("select payment_st from payment where target_type='order' and target_id=?", String.class, order))
+            .containsExactly("cancelled");
+        assertThat(jdbc.queryForObject("select stock from product_building_stock where prod_id=1 and building_id=1", Integer.class))
+            .isEqualTo(5);
+        assertThatThrownBy(() -> payments.prepare("user1", request)).isInstanceOf(BusinessException.class);
+        assertThat(jdbc.queryForObject("select stock from product_building_stock where prod_id=1 and building_id=1", Integer.class))
+            .isEqualTo(5);
+        verify(gateway).ready(any());
     }
 
     private void addPayment(int id) {

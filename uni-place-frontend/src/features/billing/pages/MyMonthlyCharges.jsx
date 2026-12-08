@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import Modal from '../../../shared/components/Modal/Modal';
 import PaymentOptionPanel from '../../payment/components/PaymentOptionPanel';
 import { contractApi } from '../../contract/api/contractApi';
@@ -186,6 +187,7 @@ function summarizeContract(contract, charges, now) {
 }
 
 export default function MyMonthlyCharges({ focusContractId = null }) {
+  const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [rows, setRows] = useState([]);
@@ -388,6 +390,9 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
 
   return (
     <section className={styles.wrap}>
+      {searchParams.get('payment') === 'pending' && (
+        <p role="status" className={styles.stateBox}>결제사에서 승인 여부를 확인 중입니다. 잠시 뒤 청구 내역을 새로고침해 주세요.</p>
+      )}
       <div className={styles.filterBox}>
         <div className={styles.filterGroup}>
           <strong>계약 필터</strong>
