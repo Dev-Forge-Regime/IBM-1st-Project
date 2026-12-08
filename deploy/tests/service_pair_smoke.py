@@ -1,0 +1,126 @@
+"""Exercise the document and administrator paths through the real Spring HTTP API."""
+
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+from zipfile import ZipFile
+
+
+class Service:
+    def __init__(self, base: str):
+        self.base = base.rstrip("/")
+
+    def request(self, path: str, *, token: str | None = None, data: dict | None = None, status: int = 200) -> bytes:
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        body = json.dumps(data).encode() if data is not None else None
+        try:
+            with urlopen(Request(self.base + path, headers=headers, data=body), timeout=40) as response:
+                if response.status != status:
+                    raise AssertionError(f"{path}: expected HTTP {status}, got {response.status}")
+                return response.read()
+        except HTTPError as error:
+            if error.code != status:
+                raise AssertionError(f"{path}: expected HTTP {status}, got {error.code}") from error
+            return error.read()
+
+    def data(self, path: str, **options) -> dict:
+        payload = json.loads(self.request(path, **options))
+        if not payload.get("success"):
+            raise AssertionError(f"{path}: missing success in response")
+        return payload["data"]
+
+    def login(self, email: str) -> str:
+        return self.data("/api/auth/login", data={
+            "userEmail": email + "@example.invalid", "userPwd": "BookingTest2026!",
+        })["accessToken"]
+
+
+def workbook_sha(body: bytes) -> str:
+    with ZipFile(io.BytesIO(body)) as archive:
+        if "xl/workbook.xml" not in archive.namelist() or archive.testzip() is not None:
+            raise AssertionError("Download is not an intact XLSX workbook")
+    return hashlib.sha256(body).hexdigest()
+
+
+def require_path(url: str, pattern: str) -> str:
+    path = urlsplit(url).path
+    if url != path or not re.fullmatch(pattern, path):
+        raise AssertionError("Unexpected document link")
+    return path
+
+
+def verify_creation(service: Service, state: Path) -> None:
+    tenant = service.login("pair-tenant")
+    admin = service.login("pair-admin")
+    summary_path = "/api/ai/payment/summary"
+    summary_request = {"paymentId": "940001", "userId": "pair-admin", "totalPrice": 1}
+    summary = service.data(summary_path, token=tenant, data=summary_request)
+    amounts = summary["paymentAmounts"]
+    for field, expected in {"requested": "10000", "captured": "10000", "refunded": "5000"}.items():
+        if amounts.get(field) != expected:
+            raise AssertionError(f"Payment summary returned an unexpected {field} amount")
+    summary_link = require_path(summary["downloadUrl"], r"/api/files/[0-9]+/download")
+    summary_sha = workbook_sha(service.request(summary_link, token=tenant))
+    service.request(summary_link, token=admin, status=403)
+
+    admin_chat = "/api/ai/chat/admin-chatbot"
+    chat_request = {"userId": "pair-tenant", "prompt": "재고 부족 상품 보여줘"}
+    service.request(admin_chat, token=tenant, data=chat_request, status=403)
+    if "Service pair stock fixture" not in service.data(admin_chat, token=admin, data=chat_request)["answer"]:
+        raise AssertionError("Administrator stock query did not return the seeded item")
+    print("Payment document upload and ownership, and the administrator tool callback passed")
+
+    order_request = {
+        "requestId": "a" * 32, "buildingId": 1, "approved": True,
+        "approvedItems": [{"prod_nm": "Service pair stock fixture", "order_qty": 2, "unit_price": 1000}],
+    }
+    order = service.data("/api/ai/payment/order-form", data=order_request, token=admin)["metadata"]
+    name = order["file_name"]
+    if not re.fullmatch(r"purchase_order_[0-9a-f]{64}\.xlsx", name):
+        raise AssertionError("Order generation did not return a tracked file")
+    order_link = f"/api/ai/payment/order-form/download/{name}"
+    order_sha = workbook_sha(service.request(order_link, token=admin))
+    service.request(order_link, token=tenant, status=403)
+    state.write_text(json.dumps({
+        "order_request": order_request, "order_link": order_link, "order_sha": order_sha,
+        "summary_link": summary_link, "summary_sha": summary_sha,
+    }), encoding="utf-8")
+    print("Order creation and initial download passed")
+
+
+def verify_restart(service: Service, state: Path) -> None:
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    admin = service.login("pair-admin")
+    tenant = service.login("pair-tenant")
+    order_request = saved["order_request"]
+    request_id = order_request["requestId"]
+    order_link = saved["order_link"]
+    status = service.data(f"/api/ai/payment/order-form/requests/{request_id}", token=admin)
+    if status["status"] != "ready":
+        raise AssertionError("Order receipt was not restored")
+    retried = service.data("/api/ai/payment/order-form", token=admin, data=order_request)["metadata"]
+    if order_link.rsplit("/", 1)[-1] != retried["file_name"]:
+        raise AssertionError("Order retry changed the file")
+    if workbook_sha(service.request(order_link, token=admin)) != saved["order_sha"]:
+        raise AssertionError("Order retry changed the workbook bytes")
+    if workbook_sha(service.request(saved["summary_link"], token=tenant)) != saved["summary_sha"]:
+        raise AssertionError("The existing payment summary link changed after AI replacement")
+    print("After AI replacement, status, retry and existing document downloads passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=["create", "restart"])
+    parser.add_argument("spring_url")
+    parser.add_argument("state", type=Path)
+    options = parser.parse_args()
+    verify = verify_creation if options.phase == "create" else verify_restart
+    verify(Service(options.spring_url), options.state)
