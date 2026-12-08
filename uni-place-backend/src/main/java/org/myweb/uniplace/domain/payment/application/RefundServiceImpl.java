@@ -246,25 +246,31 @@ public class RefundServiceImpl implements RefundService {
         List<OrderItem> allItems = order.getOrderItems();
         var requestedItems = request.getRefundItems();
         boolean fullOrder = requestedItems == null || requestedItems.isEmpty();
-        if (fullOrder && request.isRestoreStock() && !paymentRefundRepository.findByPaymentIdAndRefundSt(
-                payment.getPaymentId(), PaymentRefund.RefundSt.done).isEmpty()) {
+        if (fullOrder && request.isRestoreStock() && paymentRefundRepository.hasRefundWithoutItems(
+                payment.getPaymentId(), PaymentRefund.RefundSt.done)) {
             // Earlier monetary refunds do not identify the quantities already restored.
             throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
         }
 
+        var refunded = paymentRefundRepository.confirmedItemQuantities(payment.getPaymentId());
+        var available = allItems.stream().collect(Collectors.toMap(OrderItem::getOrderItemId, item ->
+            (int) Math.max(0, item.getOrderQuantity() - refunded.getOrDefault(item.getOrderItemId(), 0L))));
         var quantities = new HashMap<Integer, Integer>();
         if (fullOrder) {
-            allItems.forEach(item -> quantities.put(item.getOrderItemId(), item.getOrderQuantity()));
+            available.forEach((itemId, remaining) -> {
+                if (remaining > 0) quantities.put(itemId, remaining);
+            });
         } else {
-            var byId = allItems.stream().collect(Collectors.toMap(OrderItem::getOrderItemId, item -> item));
             for (var selected : requestedItems) {
                 if (selected == null) continue;
-                var item = byId.get(selected.getOrderItemId());
-                if (item != null) {
-                    var quantity = selected.getQuantity();
-                    quantities.putIfAbsent(item.getOrderItemId(), quantity != null && quantity > 0
-                        ? Math.min(quantity, item.getOrderQuantity()) : item.getOrderQuantity());
+                Integer itemId = selected.getOrderItemId();
+                Integer remaining = available.get(itemId);
+                if (remaining == null || quantities.containsKey(itemId)) continue;
+                int quantity = selected.getQuantity() == null ? remaining : selected.getQuantity();
+                if (quantity <= 0 || quantity > remaining) {
+                    throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
                 }
+                quantities.put(itemId, quantity);
             }
         }
         var items = allItems.stream()
@@ -291,6 +297,8 @@ public class RefundServiceImpl implements RefundService {
             ? monthlyChargeRepository.findByPaymentIdOrderByChargeIdAsc(payment.getPaymentId()) : List.of();
 
         refund.markDone(LocalDateTime.now());
+        refund.recordItemQuantities(plan.items().stream()
+            .collect(Collectors.toMap(RefundItem::orderItemId, RefundItem::quantity)));
         paymentRefundRepository.save(refund);
 
         if (fullyRefunded) {
