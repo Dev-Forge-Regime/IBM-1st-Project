@@ -468,6 +468,48 @@ test('filters chat recommendations by date, party size and evening availability'
   expect(booking.srStartAt.slice(0, 16)).toBe(item.start_at.slice(0, 16));
 });
 
+test('offers a real morning slot for a 09:00 request and stops recommending it once booked', async ({ page }) => {
+  const token = await login(page, 'booking-chat');
+  const headers = { Authorization: 'Bearer ' + token };
+  const date = seoulDayAfter(8);
+  const criteria = {
+    buildingId: 1, spaceId: 1, srNoPeople: 2, usagePattern: 'morning',
+    srStartAt: date + 'T09:00+09:00', srEndAt: date + 'T10:00+09:00',
+  };
+  const recommend = async () => {
+    const response = await page.request.post(origin + '/api/ai/common-space/recommend', { headers, data: criteria });
+    expect(response.status()).toBe(200);
+    return (await response.json()).data.metadata.recommendations;
+  };
+  const available = async () => {
+    const response = await page.request.get(origin + '/api/space-reservations/spaces/1', {
+      headers, params: { date, buildingId: 1 },
+    });
+    expect(response.status()).toBe(200);
+    return (await response.json()).data.availableSlots.map(({ startAt, endAt }) =>
+      [startAt.slice(0, 16), endAt.slice(0, 16)]);
+  };
+
+  const recommendations = await recommend();
+  expect(recommendations).toHaveLength(1);
+  const [slot] = recommendations;
+  expect(slot).toMatchObject({
+    space_id: 1, building_id: 1, start_at: date + 'T10:00', end_at: date + 'T12:00',
+  });
+  const time = [slot.start_at, slot.end_at];
+  expect(await available()).toContainEqual(time);
+  const query = new URLSearchParams({ buildingId: 1, spaceId: 1, startAt: slot.start_at, endAt: slot.end_at });
+  await page.goto(origin + '/reservations/space/create?' + query);
+  await expect(page.getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
+  await page.getByRole('spinbutton', { name: /이용 인원/ }).fill('2');
+  const booked = await submit(page);
+  expect(booked.status()).toBe(200);
+  expect((await booked.json()).data.srNoPeople).toBe(2);
+
+  expect(await available()).not.toContainEqual(time);
+  expect(await recommend()).toEqual([]);
+});
+
 test('finds a bookable room beyond the first fifty spaces and opens its exact schedule', async ({ page }) => {
   const token = await login(page, 'booking-deep');
   const headers = { Authorization: 'Bearer ' + token };
@@ -1317,22 +1359,27 @@ test('keeps elapsed and unavailable visits from being confirmed by an administra
   }
 });
 
-test('masks landlord identifiers in property responses and in the contract form', async ({ page, request }) => {
+test('keeps the landlord identification number out of public property data and the tenant form', async ({ page, request }) => {
   const token = await login(page, 'booking-a');
+  const tenantHeaders = { Authorization: 'Bearer ' + token };
   const contracts = await page.request.get(origin + '/api/contracts/me', {
-    headers: { Authorization: 'Bearer ' + token },
+    headers: tenantHeaders,
   });
   expect(contracts.ok()).toBeTruthy();
   const [{ roomId, buildingId }] = (await contracts.json()).data;
   const paths = ['/api/rooms/' + roomId, '/api/buildings/' + buildingId];
   for (const path of paths) {
-    const response = await request.get(origin + path);
-    expect(response.ok()).toBeTruthy();
-    expect((await response.json()).data.buildingLessorRrn).toBe('000000-*******');
+    for (const headers of [{}, tenantHeaders]) {
+      const response = await request.get(origin + path, { headers });
+      expect(response.ok()).toBeTruthy();
+      expect((await response.json()).data).not.toHaveProperty('buildingLessorRrn');
+    }
   }
 
   await page.goto(origin + '/contracts/apply?roomId=' + roomId);
-  await expect(page.getByRole('textbox', { name: '임대인 주민등록번호' })).toHaveValue('000000-*******');
+  await expect(page.getByRole('heading', { name: '3. 계약 당사자' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '임대인 주민등록번호' })).toHaveCount(0);
+  await expect(page.locator('input[value="000000-*******"], input[value="000000-1234567"]')).toHaveCount(0);
 
   const adminLogin = await request.post(origin + '/api/auth/login', {
     data: { userEmail: 'booking-admin@example.invalid', userPwd: 'BookingTest2026!' },
@@ -1342,7 +1389,7 @@ test('masks landlord identifiers in property responses and in the contract form'
   for (const path of paths) {
     const adminPath = path.replace('/api/', '/api/admin/');
     const denied = await request.get(origin + adminPath, {
-      headers: { Authorization: 'Bearer ' + token },
+      headers: tenantHeaders,
     });
     expect(denied.status()).toBe(403);
     const response = await request.get(origin + adminPath, { headers });
