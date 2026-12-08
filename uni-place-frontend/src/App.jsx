@@ -170,6 +170,8 @@ export default function App() {
     if (!pendingPaymentId && !pendingOrderId) return;
     sessionStorage.removeItem('pending_kakao_payment_id');
     sessionStorage.removeItem('pending_kakao_order_id');
+    const outcome = new URLSearchParams(location.search).get('payment');
+    if (outcome === 'success' || outcome === 'pending') return;
     if (pendingPaymentId) {
       commerceApi
         .abandonPayment(Number(pendingPaymentId))

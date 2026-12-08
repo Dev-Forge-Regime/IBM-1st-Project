@@ -19,6 +19,7 @@ import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
+import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -39,6 +40,7 @@ import java.util.stream.Collectors;
 public class OrderServiceImpl implements OrderService {
 
     private final OrderRepository orderRepository;
+    private final PaymentRepository payments;
     private final ProductRepository productRepository;
     private final UserRepository userRepository;
     private final ProductService productService;
@@ -140,6 +142,8 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     public OrderResponse cancelOrder(String userId, Integer orderId) {
+        orderRepository.findForPaymentUpdate(orderId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
         Order order = orderRepository.findByIdWithItems(orderId)
             .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
         orderRepository.findByIdWithRoomServices(orderId);
@@ -151,6 +155,10 @@ public class OrderServiceImpl implements OrderService {
         // 이미 취소된 주문이면 재고 복원 없이 그냥 반환 (중복 취소 방지)
         if (order.getOrderSt() == OrderStatus.cancelled) {
             return OrderResponse.from(order);
+        }
+
+        if (payments.hasUnresolvedApprovalForOrder(orderId)) {
+            throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
         }
 
         for (OrderItem item : order.getOrderItems()) {

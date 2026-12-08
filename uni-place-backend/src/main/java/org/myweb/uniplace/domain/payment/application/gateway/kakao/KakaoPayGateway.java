@@ -105,6 +105,7 @@ public class KakaoPayGateway implements PaymentGateway {
             throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
         }
         int cancelAmount = toIntExact(request.getRefundPrice(), "refundPrice");
+        int remaining = toIntExact(request.getRefundablePrice(), "refundablePrice");
         int cancelTaxFreeAmount = resolveCancelTaxFreeAmount(request, cancelAmount);
 
         KakaoCancelResponse kakaoRes = client.cancel(
@@ -117,13 +118,17 @@ public class KakaoPayGateway implements PaymentGateway {
                 .build()
         );
 
-        boolean success = kakaoRes.getStatus() != null
-            && ("CANCEL_PAYMENT".equalsIgnoreCase(kakaoRes.getStatus())
+        Integer canceled = kakaoRes.getApproved_cancel_amount() == null ? null : kakaoRes.getApproved_cancel_amount().getTotal();
+        Integer available = kakaoRes.getCancel_available_amount() == null ? null : kakaoRes.getCancel_available_amount().getTotal();
+        boolean success = ("CANCEL_PAYMENT".equalsIgnoreCase(kakaoRes.getStatus())
                 || "PART_CANCEL_PAYMENT".equalsIgnoreCase(kakaoRes.getStatus())
-                || "CANCEL".equalsIgnoreCase(kakaoRes.getStatus()));
+                || "CANCEL".equalsIgnoreCase(kakaoRes.getStatus()))
+            && request.getProviderPaymentId().equals(kakaoRes.getTid())
+            && canceled != null && canceled == cancelAmount && available != null && available == remaining - cancelAmount;
 
         return PaymentGatewayRefundResponse.builder()
             .success(success)
+            .confirmedRefundPrice(success ? BigDecimal.valueOf(canceled) : null)
             .refundResultJson(toJson(kakaoRes))
             .build();
     }

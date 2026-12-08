@@ -1,21 +1,13 @@
 package org.myweb.uniplace.domain.payment.api.admin;
 
 import lombok.RequiredArgsConstructor;
-import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
-import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
 import org.myweb.uniplace.domain.commerce.domain.entity.Order;
 import org.myweb.uniplace.domain.commerce.domain.entity.OrderItem;
 import org.myweb.uniplace.domain.commerce.repository.OrderRepository;
-import org.myweb.uniplace.domain.notification.application.NotificationService;
-import org.myweb.uniplace.domain.notification.domain.enums.NotificationType;
-import org.myweb.uniplace.domain.notification.domain.enums.TargetType;
 import org.myweb.uniplace.domain.payment.api.dto.request.AdminOrderRefundRequest;
 import org.myweb.uniplace.domain.payment.api.dto.request.PaymentRefundRequest;
 import org.myweb.uniplace.domain.payment.api.dto.response.PaymentRefundResponse;
-import org.myweb.uniplace.domain.payment.application.gateway.PaymentGateway;
-import org.myweb.uniplace.domain.payment.application.gateway.PaymentGatewayFactory;
-import org.myweb.uniplace.domain.payment.application.gateway.dto.PaymentGatewayRefundRequest;
-import org.myweb.uniplace.domain.payment.application.gateway.dto.PaymentGatewayRefundResponse;
+import org.myweb.uniplace.domain.payment.application.RefundService;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.domain.entity.PaymentRefund;
 import org.myweb.uniplace.domain.payment.repository.PaymentRefundRepository;
@@ -31,7 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+import java.math.RoundingMode;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -43,15 +36,12 @@ public class AdminRefundController {
 
     private static final Logger log = LoggerFactory.getLogger(AdminRefundController.class);
     private static final String TARGET_ORDER          = "order";
-    private static final String TARGET_MONTHLY_CHARGE = "monthly_charge";
 
     private final PaymentRefundRepository       paymentRefundRepository;
     private final PaymentRepository             paymentRepository;
-    private final PaymentGatewayFactory         paymentGatewayFactory;
     private final OrderRepository               orderRepository;
-    private final MonthlyChargeRepository       monthlyChargeRepository;
-    private final NotificationService           notificationService;
     private final ProductService                productService;
+    private final RefundService                 refundService;
 
     // ── 환불 목록 조회 ──────────────────────────────────────────
     @GetMapping
@@ -95,7 +85,7 @@ public class AdminRefundController {
      * 어드민 환불 (전체/일반 부분환불)
      * POST /admin/refunds/{paymentId}
      * Body: { "refundPrice": 10000, "refundReason": "관리자 환불" }
-     * - refundPrice 생략 → 전체 환불
+     * - refundPrice 생략 → 남은 금액 전액 환불
      */
     @PostMapping("/{paymentId}")
     @PreAuthorize("hasRole('ADMIN')")
@@ -107,40 +97,10 @@ public class AdminRefundController {
         Payment payment = paymentRepository.findForUpdateById(paymentId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_NOT_FOUND));
 
-        if (!"paid".equalsIgnoreCase(payment.getPaymentSt())) {
-            throw new BusinessException(ErrorCode.PAYMENT_REFUND_NOT_ALLOWED);
-        }
-
-        BigDecimal refundPrice = (request != null && request.getRefundPrice() != null)
-                ? request.getRefundPrice()
-                : (payment.getCapturedPrice() != null
-                    ? payment.getCapturedPrice() : payment.getTotalPrice());
-
         String refundReason = (request != null && hasText(request.getRefundReason()))
                 ? request.getRefundReason() : "관리자 환불 처리";
-
-        validateRefundAmount(payment, refundPrice);
-
-        PaymentRefund refund = saveRefundRecord(payment.getPaymentId(), refundPrice, refundReason);
-
-        executePgRefund(payment, refundPrice, refundReason, refund);
-
-        refund.markDone(LocalDateTime.now());
-        paymentRefundRepository.save(refund);
-        payment.markCanceled();
-        paymentRepository.save(payment);
-
-        // 월세 상태 동기화 (주문은 재고 복원 없이 cancel만)
-        syncTargetCanceled(payment, false);
-        notifyRefundDone(payment, refundPrice);
-
-        log.info("[AdminRefund] 환불 완료 paymentId={} refundPrice={}", paymentId, refundPrice);
-
-        return ApiResponse.ok(PaymentRefundResponse.builder()
-                .paymentId(payment.getPaymentId())
-                .refundId(refund.getRefundId())
-                .paymentSt(payment.getPaymentSt())
-                .build());
+        BigDecimal refundPrice = request != null ? request.getRefundPrice() : null;
+        return ApiResponse.ok(refundService.refundLockedPayment(payment, refundPrice, refundReason));
     }
 
     /**
@@ -154,7 +114,7 @@ public class AdminRefundController {
      *     { "orderItemId": 2, "quantity": 1 }
      *   ]
      * }
-     * - refundItems 생략/빈 리스트 → 전체 주문 환불
+     * - refundItems 생략/빈 리스트 → 남은 금액 전액 환불
      */
     @PostMapping("/{paymentId}/order")
     @PreAuthorize("hasRole('ADMIN')")
@@ -163,7 +123,7 @@ public class AdminRefundController {
             @PathVariable("paymentId") Integer paymentId,
             @RequestBody AdminOrderRefundRequest request
     ) {
-        if (!hasText(request.getRefundReason())) {
+        if (request == null || !hasText(request.getRefundReason())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
@@ -192,9 +152,12 @@ public class AdminRefundController {
         Map<Integer, Integer> refundQtyByItemId; // orderItemId → 환불수량
 
         if (isFullRefund) {
-            // 전체 환불: capturedPrice 기준
-            refundPrice = payment.getCapturedPrice() != null
-                    ? payment.getCapturedPrice() : payment.getTotalPrice();
+            // 이전 부분 환불의 재고 복원 내역을 알 수 없으면 복원할 상품을 명시해야 한다.
+            if (request.isRestoreStock() && !paymentRefundRepository.findByPaymentIdAndRefundSt(
+                    paymentId, PaymentRefund.RefundSt.done).isEmpty()) {
+                throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
+            }
+            refundPrice = null;
             refundQtyByItemId = allItems.stream()
                     .collect(Collectors.toMap(OrderItem::getOrderItemId, OrderItem::getOrderQuantity));
         } else {
@@ -203,18 +166,18 @@ public class AdminRefundController {
                     .collect(Collectors.toMap(OrderItem::getOrderItemId, i -> i));
 
             refundPrice = BigDecimal.ZERO;
-            refundQtyByItemId = new java.util.HashMap<>();
+            refundQtyByItemId = new HashMap<>();
 
             for (AdminOrderRefundRequest.RefundItem ri : targetItems) {
                 OrderItem item = itemMap.get(ri.getOrderItemId());
-                if (item == null) continue;
+                if (item == null || refundQtyByItemId.containsKey(item.getOrderItemId())) continue;
 
                 int qty = (ri.getQuantity() != null && ri.getQuantity() > 0)
                         ? Math.min(ri.getQuantity(), item.getOrderQuantity())
                         : item.getOrderQuantity();
 
                 BigDecimal unitPrice = item.getOrderPrice()
-                        .divide(BigDecimal.valueOf(item.getOrderQuantity()), 0, java.math.RoundingMode.DOWN);
+                        .divide(BigDecimal.valueOf(item.getOrderQuantity()), 0, RoundingMode.DOWN);
                 refundPrice = refundPrice.add(unitPrice.multiply(BigDecimal.valueOf(qty)));
                 refundQtyByItemId.put(item.getOrderItemId(), qty);
             }
@@ -224,14 +187,7 @@ public class AdminRefundController {
             }
         }
 
-        validateRefundAmount(payment, refundPrice);
-
-        PaymentRefund refund = saveRefundRecord(payment.getPaymentId(), refundPrice, request.getRefundReason());
-
-        executePgRefund(payment, refundPrice, request.getRefundReason(), refund);
-
-        refund.markDone(LocalDateTime.now());
-        paymentRefundRepository.save(refund);
+        PaymentRefundResponse result = refundService.refundLockedPayment(payment, refundPrice, request.getRefundReason());
 
         // ── 재고 복원 (선택한 경우만) ─────────────────────────
         if (request.isRestoreStock()) {
@@ -255,125 +211,7 @@ public class AdminRefundController {
             }
         }
 
-        // ── 전체 환불이면 주문 상태 cancelled 처리 ────────────
-        if (isFullRefund) {
-            payment.markCanceled();
-            paymentRepository.save(payment);
-            order.markRefunded(payment.getPaymentId());
-        } else {
-            // 부분 환불: 결제는 그대로 유지 (추가 부분환불 가능하도록)
-            // 향후 전액 환불됐는지 체크해서 cancelled 처리 고려 가능
-            log.info("[AdminRefund] 부분환불 처리 완료 paymentId={} refundPrice={}", paymentId, refundPrice);
-        }
-
-        notifyRefundDone(payment, refundPrice);
-
-        log.info("[AdminRefund] 주문 환불 완료 paymentId={} orderId={} refundPrice={} restoreStock={}",
-                paymentId, order.getOrderId(), refundPrice, request.isRestoreStock());
-
-        return ApiResponse.ok(PaymentRefundResponse.builder()
-                .paymentId(payment.getPaymentId())
-                .refundId(refund.getRefundId())
-                .paymentSt(payment.getPaymentSt())
-                .build());
-    }
-
-    // ── 내부 헬퍼 ──────────────────────────────────────────────
-
-    private PaymentRefund saveRefundRecord(Integer paymentId, BigDecimal refundPrice, String reason) {
-        PaymentRefund refund = PaymentRefund.builder()
-                .paymentId(paymentId)
-                .refundPrice(refundPrice)
-                .refundSt(PaymentRefund.RefundSt.requested)
-                .refundReason(reason)
-                .build();
-        return paymentRefundRepository.save(refund);
-    }
-
-    private void executePgRefund(Payment payment, BigDecimal refundPrice, String reason, PaymentRefund refund) {
-        if (!hasText(payment.getProvider()) || !hasText(payment.getProviderPaymentId())) return;
-        try {
-            PaymentGateway gateway = paymentGatewayFactory.get(payment.getProvider());
-            PaymentGatewayRefundResponse gwRes = gateway.refund(
-                    PaymentGatewayRefundRequest.builder()
-                            .paymentId(payment.getPaymentId())
-                            .userId(payment.getUserId())
-                            .providerPaymentId(payment.getProviderPaymentId())
-                            .orderNo(payment.getMerchantUid())
-                            .refundPrice(refundPrice)
-                            .refundReason(reason)
-                            .originalTotalPrice(payment.getCapturedPrice() != null ? payment.getCapturedPrice() : payment.getTotalPrice())
-                            .originalTaxScopePrice(payment.getTaxScopePrice())
-                            .originalTaxExScopePrice(payment.getTaxExScopePrice())
-                            .originalEnvironmentDepositAmount(BigDecimal.ZERO)
-                            .build()
-            );
-            if (!gwRes.isSuccess()) {
-                refund.markFailed(LocalDateTime.now());
-                paymentRefundRepository.save(refund);
-                throw new BusinessException(ErrorCode.PAYMENT_GATEWAY_ERROR);
-            }
-        } catch (BusinessException e) {
-            if (e.getErrorCode() != ErrorCode.PAYMENT_INVALID_TARGET
-                    && e.getErrorCode() != ErrorCode.BAD_REQUEST) {
-                refund.markFailed(LocalDateTime.now());
-                paymentRefundRepository.save(refund);
-                throw e;
-            }
-            log.warn("[AdminRefund] PG 미지원 provider={}, 내부 처리만 진행", payment.getProvider());
-        } catch (Exception e) {
-            log.warn("[AdminRefund] PG 환불 실패 paymentId={} reason={}", payment.getPaymentId(), e.getMessage());
-            refund.markFailed(LocalDateTime.now());
-            paymentRefundRepository.save(refund);
-            throw new BusinessException(ErrorCode.PAYMENT_GATEWAY_ERROR);
-        }
-    }
-
-    private void validateRefundAmount(Payment payment, BigDecimal refundPrice) {
-        if (refundPrice == null || refundPrice.signum() <= 0) {
-            throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
-        }
-        BigDecimal paidAmount = payment.getCapturedPrice() != null
-                ? payment.getCapturedPrice() : payment.getTotalPrice();
-        if (paidAmount == null) {
-            throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
-        }
-
-        BigDecimal refundedAmount = paymentRefundRepository.sumRefundPriceByPaymentIdAndRefundSt(
-                payment.getPaymentId(),
-                PaymentRefund.RefundSt.done
-        );
-        BigDecimal refundableAmount = paidAmount.subtract(refundedAmount == null ? BigDecimal.ZERO : refundedAmount);
-        if (refundableAmount.signum() <= 0 || refundPrice.compareTo(refundableAmount) > 0) {
-            throw new BusinessException(ErrorCode.PAYMENT_REFUND_INVALID_AMOUNT);
-        }
-    }
-
-    private void syncTargetCanceled(Payment payment, boolean restoreStock) {
-        if (payment.getTargetId() == null || !hasText(payment.getTargetType())) return;
-        if (TARGET_MONTHLY_CHARGE.equals(payment.getTargetType())) {
-            MonthlyCharge charge = monthlyChargeRepository.findById(payment.getTargetId())
-                    .orElseThrow(() -> new BusinessException(ErrorCode.BILLING_CHARGE_NOT_FOUND));
-            charge.markUnpaid();
-        }
-    }
-
-    private void notifyRefundDone(Payment payment, BigDecimal refundPrice) {
-        if (payment == null || !hasText(payment.getUserId())) return;
-        try {
-            notificationService.notifyUser(
-                    payment.getUserId(),
-                    NotificationType.PAY_REFUND.name(),
-                    "환불이 완료되었습니다. (결제ID=" + payment.getPaymentId()
-                            + ", 환불금액=" + refundPrice.toPlainString() + "원)",
-                    null,
-                    TargetType.payment,
-                    payment.getPaymentId(),
-                    "/payments/" + payment.getPaymentId()
-            );
-        } catch (Exception e) {
-            log.warn("[AdminRefund] 알림 실패 paymentId={} reason={}", payment.getPaymentId(), e.getMessage());
-        }
+        return ApiResponse.ok(result);
     }
 
     private static boolean hasText(String value) {

@@ -33,7 +33,11 @@ public interface PaymentRepository extends JpaRepository<Payment, Integer> {
                                    @Param("fromDate") LocalDateTime fromDate,
                                    @Param("untilDate") LocalDateTime untilDate, Pageable pageable);
 
-    List<Payment> findByUserIdAndTargetTypeAndPaymentSt(String userId, String targetType, String paymentSt);
+    @Query("""
+        select p from Payment p where p.userId = :userId and p.targetType = :target
+        and (p.paymentSt = 'disputed' or (p.paymentSt = 'pending' and p.approvalRequestedAt is not null))
+        """)
+    List<Payment> findUnderReview(@Param("userId") String userId, @Param("target") String target);
 
     List<Payment> findAllByPaymentStOrderByPaymentIdDesc(String paymentSt);
 
@@ -53,7 +57,7 @@ public interface PaymentRepository extends JpaRepository<Payment, Integer> {
     @Query("""
         select p from Payment p where p.userId = :userId and p.targetType = :type and p.targetId = :id
         and p.paymentSt in ('ready', 'pending', 'disputed')
-        order by case when p.paymentSt = 'disputed' then 0 else 1 end, p.paymentId desc limit 1
+        order by case when p.paymentSt = 'disputed' or p.approvalRequestedAt is not null then 0 else 1 end, p.paymentId desc limit 1
         """)
     Optional<Payment> findOpenForPreparation(@Param("userId") String userId, @Param("type") String type,
                                              @Param("id") Integer id);
@@ -70,6 +74,12 @@ public interface PaymentRepository extends JpaRepository<Payment, Integer> {
         and p.paymentId <> :paymentId and p.paymentSt in ('ready', 'pending', 'paid', 'disputed')
         """)
     boolean hasOtherPaymentForOrder(@Param("orderId") Integer orderId, @Param("paymentId") Integer paymentId);
+
+    @Query("""
+        select count(p) > 0 from Payment p where p.targetType = 'order' and p.targetId = :orderId
+        and (p.paymentSt = 'disputed' or (p.paymentSt = 'pending' and p.approvalRequestedAt is not null))
+        """)
+    boolean hasUnresolvedApprovalForOrder(@Param("orderId") Integer orderId);
 
     @Query("select p.paymentId from Payment p where p.paymentSt in :states order by p.paymentId")
     List<Integer> findReconcileCandidateIds(@Param("states") List<String> states, Limit limit);
