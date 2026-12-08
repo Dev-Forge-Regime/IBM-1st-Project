@@ -1,6 +1,7 @@
 package org.myweb.uniplace.domain.payment.application.gateway.kakao;
 
 import java.math.BigDecimal;
+import java.util.Objects;
 
 import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -17,6 +18,8 @@ import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoAppr
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoApproveResponse;
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoCancelRequest;
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoCancelResponse;
+import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoOrderRequest;
+import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoOrderResponse;
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoReadyRequest;
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoReadyResponse;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -115,6 +118,8 @@ public class KakaoPayGateway implements PaymentGateway {
                 .tid(request.getProviderPaymentId())
                 .cancel_amount(cancelAmount)
                 .cancel_tax_free_amount(cancelTaxFreeAmount)
+                .cancel_available_amount(remaining)
+                .payload(request.getIdempotencyKey())
                 .build()
         );
 
@@ -131,6 +136,36 @@ public class KakaoPayGateway implements PaymentGateway {
             .confirmedRefundPrice(success ? BigDecimal.valueOf(canceled) : null)
             .refundResultJson(toJson(kakaoRes))
             .build();
+    }
+
+    @Override
+    public boolean hasConfirmedRefund(PaymentGatewayRefundRequest request) {
+        if (!hasText(request.getIdempotencyKey()) || !hasText(request.getOrderNo())) {
+            return false;
+        }
+        int captured = toIntExact(request.getOriginalTotalPrice(), "originalTotalPrice");
+        int amount = toIntExact(request.getRefundPrice(), "refundPrice");
+        int remaining = toIntExact(request.getRefundablePrice(), "refundablePrice") - amount;
+        KakaoOrderResponse order = client.order(KakaoOrderRequest.builder()
+            .cid(props.getCid()).cid_secret(props.getCid_secret()).tid(request.getProviderPaymentId()).build());
+        if (order == null || !request.getProviderPaymentId().equals(order.getTid())
+                || !request.getOrderNo().equals(order.getPartnerOrderId())
+                || !(remaining == 0 ? "CANCEL_PAYMENT" : "PART_CANCEL_PAYMENT").equals(order.getStatus())
+                || !hasTotal(order.getAmount(), captured)
+                || !hasTotal(order.getCancelAvailableAmount(), remaining)
+                || !hasTotal(order.getCanceledAmount(), captured - remaining)
+                || order.getPaymentActions() == null) {
+            return false;
+        }
+
+        var actions = order.getPaymentActions().stream().filter(Objects::nonNull)
+            .filter(action -> request.getIdempotencyKey().equals(action.getPayload())).toList();
+        return actions.size() == 1 && "CANCEL".equals(actions.getFirst().getActionType())
+            && hasText(actions.getFirst().getAid()) && Objects.equals(amount, actions.getFirst().getAmount());
+    }
+
+    private boolean hasTotal(KakaoOrderResponse.Amount amount, int total) {
+        return amount != null && Objects.equals(total, amount.getTotal());
     }
 
     private String toJson(Object obj) {
