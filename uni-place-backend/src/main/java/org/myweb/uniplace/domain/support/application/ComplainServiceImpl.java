@@ -13,6 +13,7 @@ import org.myweb.uniplace.domain.notification.application.NotificationService;
 import org.myweb.uniplace.domain.notification.domain.enums.NotificationType;
 import org.myweb.uniplace.domain.notification.domain.enums.TargetType;
 import org.myweb.uniplace.domain.support.domain.entity.Complain;
+import org.myweb.uniplace.domain.support.domain.enums.ComplainImportance;
 import org.myweb.uniplace.domain.support.repository.ComplainRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
@@ -33,7 +34,7 @@ public class ComplainServiceImpl implements ComplainService {
     private final ComplainRepository     complainRepository;
     private final CommonCodeRepository   commonCodeRepository;
     private final NotificationService    notificationService;
-    private final ComplainAiAsyncService complainAiAsyncService;
+    private final ComplaintDeliveryQueue deliveryQueue;
     private final BannedWordService bannedWordService;
 
     // -------------------------------------------------------
@@ -90,11 +91,7 @@ public class ComplainServiceImpl implements ComplainService {
                 .build();
         Complain saved = complainRepository.save(complain);
 
-        // 2. AI 분류 + 알림 비동기 처리
-        complainAiAsyncService.classifyAndNotify(
-                saved.getCompId(), userId,
-                request.getCompTitle(), request.getCompCtnt()
-        );
+        deliveryQueue.enqueue(saved.getCompId());
 
         return ComplainResponse.from(saved);
     }
@@ -105,11 +102,16 @@ public class ComplainServiceImpl implements ComplainService {
 
     @Override
     public ComplainResponse update(Integer compId, ComplainUpdateRequest request) {
-        Complain complain = complainRepository.findById(compId)
+        Complain complain = complainRepository.lockForDelivery(compId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.COMPLAIN_NOT_FOUND));
+        boolean wasUrgent = ComplaintPriority.urgent(complain.getCompTitle(), complain.getCompCtnt());
         String filteredTitle = bannedWordService.filter(request.getCompTitle());
-    	String filteredContent = bannedWordService.filter(request.getCompCtnt());
+        String filteredContent = bannedWordService.filter(request.getCompCtnt());
         complain.update(filteredTitle, filteredContent);
+        if (!wasUrgent && complain.getImportance() != ComplainImportance.high
+                && ComplaintPriority.urgent(complain.getCompTitle(), complain.getCompCtnt())) {
+            deliveryQueue.enqueue(compId);
+        }
         return ComplainResponse.from(complain);
     }
 

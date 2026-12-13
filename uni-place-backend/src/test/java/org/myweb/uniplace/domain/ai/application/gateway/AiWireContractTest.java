@@ -63,6 +63,8 @@ import org.myweb.uniplace.domain.reservation.domain.enums.SpaceReservationStatus
 import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
 import org.myweb.uniplace.domain.reservation.repository.SpaceReservationRepository;
 import org.myweb.uniplace.domain.reservation.repository.TourReservationRepository;
+import org.myweb.uniplace.domain.support.domain.enums.ComplainImportance;
+import org.myweb.uniplace.domain.support.infrastructure.ComplainAiClient;
 import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
@@ -110,6 +112,15 @@ class AiWireContractTest {
         client = clients.aiRestClient(properties);
         gateway = new AiGatewayImpl(client, clients.aiRecommendationRestClient(client, properties), properties, users,
             System.getenv().getOrDefault("UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN", ""));
+    }
+
+    @Test
+    void complaintPriorityUsesTheRealSpringRequestAndResponse() {
+        var complaints = new ComplainAiClient(client);
+        var result = complaints.classify("복도 점검", "복도에서 가스 냄새가 납니다.");
+        assertThat(result).isNotNull();
+        assertThat(result.importance()).isEqualTo(ComplainImportance.high);
+        assertThat(result.reason()).isNotBlank().hasSizeLessThanOrEqualTo(500);
     }
 
     @Test

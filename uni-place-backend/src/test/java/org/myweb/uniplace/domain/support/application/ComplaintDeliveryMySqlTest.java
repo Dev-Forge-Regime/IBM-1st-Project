@@ -1,0 +1,310 @@
+package org.myweb.uniplace.domain.support.application;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.myweb.uniplace.domain.support.api.dto.request.ComplainCreateRequest;
+import org.myweb.uniplace.domain.support.api.dto.request.ComplainUpdateRequest;
+import org.myweb.uniplace.domain.support.domain.enums.ComplainImportance;
+import org.myweb.uniplace.domain.support.infrastructure.ComplainAiClient;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.mysql.MySQLContainer;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+@SpringBootTest(properties = {
+    "storage.type=local", "spring.mail.username=fixture@example.invalid", "spring.mail.password=fixture",
+    "spring.config.import=optional:file:/tmp/complaint-test-unset.properties",
+    "support.complaints.retry-cron=-"
+})
+@Testcontainers(disabledWithoutDocker = true)
+@DirtiesContext
+class ComplaintDeliveryMySqlTest {
+    @Container
+    static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4")
+        .withCommand("--log-bin-trust-function-creators=1");
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry properties) {
+        properties.add("spring.datasource.url", MYSQL::getJdbcUrl);
+        properties.add("spring.datasource.username", MYSQL::getUsername);
+        properties.add("spring.datasource.password", MYSQL::getPassword);
+    }
+
+    @Autowired ComplainService complaints;
+    @Autowired ComplaintDeliveryQueue queue;
+    @Autowired JdbcTemplate db;
+    @Autowired TransactionTemplate transactions;
+    @Autowired ObjectMapper json;
+    @MockitoBean ComplainAiClient ai;
+
+    @BeforeEach
+    void recipients() {
+        db.update("update users set user_st='inactive' where user_role='admin'");
+        for (String id : List.of("firstAdmin", "secondAdmin", "removedAdmin")) {
+            db.update("""
+                insert into users (user_id,user_nm,user_email,user_pwd,user_birth,user_tel,user_role,user_st,delete_yn)
+                values (?,?,?,'fixture','2000-01-01','000','admin','active',?)
+                on duplicate key update user_st='active'
+                """, id, id, id + "@example.invalid", id.equals("removedAdmin") ? "Y" : "N");
+        }
+    }
+
+    @Test
+    void rolledBackComplaintNeverLeavesTheTransaction() {
+        int id = transactions.execute(status -> {
+            int created = submit("시설", "분류하지 않을 신고");
+            verify(ai, after(300).never()).classify(any(), any());
+            status.setRollbackOnly();
+            return created;
+        });
+        verify(ai, after(300).never()).classify(any(), any());
+        assertThat(db.queryForObject("select count(*) from complain where comp_id=?", Integer.class, id)).isZero();
+        assertThat(pending(id)).isZero();
+        assertThat(alerts(id)).isEmpty();
+    }
+
+    @Test
+    void gasLeakReachesEveryActiveAdminWithoutWaitingForAi() {
+        int id = submit("복도", "가스 냄새가 납니다");
+        expectDelivery(id, "high", "COMP_URGENT");
+        verifyNoInteractions(ai);
+    }
+
+    @Test
+    void outageStillDeliversOrdinaryQuestionsAfterCommit() {
+        when(ai.classify(any(), any())).thenReturn(null);
+        int id = submit("문의", "가스 누출 경보기 점검 문의");
+        expectDelivery(id, "medium", "COMP_NEW");
+        verify(ai).classify("문의", "가스 누출 경보기 점검 문의");
+    }
+
+    @Test
+    void remoteClassificationRunsOnlyAfterCommitAndWithoutAnOpenTransaction() {
+        var result = new ComplainAiClient.AiClassifyResult(ComplainImportance.low, "안내".repeat(300));
+        when(ai.classify(any(), any())).thenAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return result;
+        });
+        int id = transactions.execute(status -> {
+            int created = submit("문의", "택배 보관 위치");
+            verify(ai, after(200).never()).classify(any(), any());
+            assertThat(pending(created)).isOne();
+            return created;
+        });
+        expectDelivery(id, "low", "COMP_NEW");
+        assertThat(db.queryForObject("select char_length(ai_reason) from complain where comp_id=?", Integer.class, id))
+            .isEqualTo(500);
+        assertThat(queue.claim(id)).isNull();
+    }
+
+    @Test
+    void deletedComplaintCannotBeDeliveredEvenWhenTheModelReturnsLate() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(ai.classify(any(), any())).thenAnswer(call -> {
+            entered.countDown();
+            assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+            return new ComplainAiClient.AiClassifyResult(ComplainImportance.low, "fixture");
+        });
+        int id = submit("문의", "삭제할 내용");
+        try {
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            complaints.delete(id);
+        } finally {
+            release.countDown();
+        }
+        assertThat(pending(id)).isZero();
+        await().during(Duration.ofMillis(400)).atMost(Duration.ofSeconds(3))
+            .untilAsserted(() -> assertThat(alerts(id)).isEmpty());
+    }
+
+    @Test
+    void competingWorkersAndAnExpiredLeaseCannotPublishTwice() throws Exception {
+        int id = pendingFixture();
+        ComplaintDeliveryQueue.Claim first;
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> queue.claim(id));
+            var b = pool.submit(() -> queue.claim(id));
+            var claims = java.util.stream.Stream.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS))
+                .filter(java.util.Objects::nonNull).toList();
+            assertThat(claims).hasSize(1);
+            first = claims.getFirst();
+        }
+        makeDue(id);
+        var current = queue.claim(id);
+        var result = new ComplainAiClient.AiClassifyResult(ComplainImportance.high, "fixture");
+        queue.complete(first, result);
+        assertThat(alerts(id)).isEmpty();
+        queue.complete(current, result);
+        queue.complete(current, result);
+        expectDelivery(id, "high", "COMP_URGENT");
+    }
+
+    @Test
+    void noActiveAdminLeavesWorkForReplayAndHistoricRowsAreNotSent() {
+        db.update("update users set user_st='inactive' where user_role='admin'");
+        int id = pendingFixture();
+        var claim = queue.claim(id);
+        var result = new ComplainAiClient.AiClassifyResult(ComplainImportance.high, "fixture");
+        assertThatThrownBy(() -> queue.complete(claim, result)).isInstanceOf(IllegalStateException.class);
+        assertThat(pending(id)).isOne();
+        assertThat(alerts(id)).isEmpty();
+        recipients();
+        makeDue(id);
+        queue.retryDue();
+        expectDelivery(id, "high", "COMP_URGENT");
+        assertThat(alerts(1)).isEmpty();
+    }
+
+    @Test
+    void failedNotificationInsertRollsBackTheWholeDeliveryBeforeReplay() {
+        int id = pendingFixture();
+        var claim = queue.claim(id);
+        db.execute("""
+            create trigger reject_alert before insert on notification for each row
+            begin
+                if new.receiver_id = 'secondAdmin' then
+                    signal sqlstate '45000' set message_text = 'fixture alert failed';
+                end if;
+            end
+            """);
+        try {
+            assertThatThrownBy(() -> queue.complete(claim,
+                new ComplainAiClient.AiClassifyResult(ComplainImportance.high, "fixture")))
+                .hasStackTraceContaining("fixture alert failed");
+        } finally {
+            db.execute("drop trigger reject_alert");
+        }
+        assertThat(pending(id)).isOne();
+        assertThat(alerts(id)).isEmpty();
+        assertThat(complaints.get(id).getImportance()).isNull();
+        makeDue(id);
+        queue.retryDue();
+        expectDelivery(id, "high", "COMP_URGENT");
+    }
+
+    @Test
+    void escalatingAnAlreadyDeliveredQuestionDoesNotRepeatTheGeneralNotice() {
+        int id = submit("문의", "점검 일정");
+        expectDelivery(id, "medium", "COMP_NEW");
+        var edit = json.convertValue(java.util.Map.of("compCtnt", "창고에 불이 났어요"), ComplainUpdateRequest.class);
+        complaints.update(id, edit);
+        await().atMost(Duration.ofSeconds(6)).untilAsserted(() -> {
+            assertThat(complaints.get(id).getImportance()).isEqualTo(ComplainImportance.high);
+            assertThat(alerts(id)).containsExactlyInAnyOrder(
+                "firstAdmin:COMP_NEW", "secondAdmin:COMP_NEW", "firstAdmin:COMP_URGENT", "secondAdmin:COMP_URGENT");
+            assertThat(pending(id)).isZero();
+        });
+        transactions.executeWithoutResult(status -> {
+            complaints.update(id, edit);
+            assertThat(pending(id)).isZero();
+        });
+        verify(ai, times(1)).classify(any(), any());
+    }
+
+    @Test
+    void urgentEditPreemptsAnUnfinishedRequest() {
+        int id = pendingFixture();
+        db.update("update complain set comp_ctnt='일반 문의' where comp_id=?", id);
+        var slow = queue.claim(id);
+        var edit = json.convertValue(java.util.Map.of("compCtnt", "복도에서 가스 냄새가 납니다"), ComplainUpdateRequest.class);
+        complaints.update(id, edit);
+        expectDelivery(id, "high", "COMP_URGENT");
+        queue.complete(slow, new ComplainAiClient.AiClassifyResult(ComplainImportance.low, "late"));
+        expectDelivery(id, "high", "COMP_URGENT");
+    }
+
+    @Test
+    void staleStatusChangePreservesConcurrentlySavedClassification() {
+        int id = pendingFixture();
+        var claim = queue.claim(id);
+        transactions.executeWithoutResult(status -> {
+            assertThat(complaints.get(id).getImportance()).isNull();
+            var result = new ComplainAiClient.AiClassifyResult(ComplainImportance.high, "fixture");
+            java.util.concurrent.CompletableFuture.runAsync(() -> queue.complete(claim, result))
+                .orTimeout(10, TimeUnit.SECONDS).join();
+            var update = json.convertValue(java.util.Map.of("compSt", "in_progress"), ComplainUpdateRequest.class);
+            complaints.updateStatus(id, update);
+        });
+        expectDelivery(id, "high", "COMP_URGENT");
+        assertThat(db.queryForObject("select comp_st from complain where comp_id=?", String.class, id))
+            .isEqualTo("in_progress");
+        assertThat(db.queryForObject("select ai_reason from complain where comp_id=?", String.class, id))
+            .isEqualTo("fixture");
+    }
+
+    @Test
+    void editedComplaintRequiresFreshClassification() {
+        int id = pendingFixture();
+        var claim = queue.claim(id);
+        db.update("update complain set comp_ctnt='복도에 불이 났어요' where comp_id=?", id);
+        queue.complete(claim, new ComplainAiClient.AiClassifyResult(ComplainImportance.low, "old result"));
+        assertThat(alerts(id)).isEmpty();
+        queue.retryDue();
+        expectDelivery(id, "high", "COMP_URGENT");
+    }
+
+    // Simulate a process stopping after the initial transaction but before event handling.
+    private int pendingFixture() {
+        return transactions.execute(status -> {
+            db.update("""
+                insert into complain (user_id, comp_title, comp_ctnt, code, comp_st)
+                values ('user1', '시설', '가스 냄새가 납니다', 'COMP_SAFETY', 'received')
+                """);
+            var id = db.queryForObject("select last_insert_id()", Integer.class);
+            db.update("insert into complaint_notification_queue (comp_id,next_attempt_at) values (?,utc_timestamp(6))", id);
+            return id;
+        });
+    }
+
+    private void makeDue(int id) {
+        db.update("update complaint_notification_queue set next_attempt_at=utc_timestamp(6) where comp_id=?", id);
+    }
+
+    private int pending(int id) {
+        return db.queryForObject("select count(*) from complaint_notification_queue where comp_id=?", Integer.class, id);
+    }
+
+    private int submit(String title, String text) {
+        var request = json.convertValue(java.util.Map.of("compTitle", title, "compCtnt", text, "code", "COMP_SAFETY"),
+            ComplainCreateRequest.class);
+        return complaints.create("user1", request).getCompId();
+    }
+
+    private void expectDelivery(int id, String level, String code) {
+        await().atMost(Duration.ofSeconds(6)).untilAsserted(() -> {
+            assertThat(db.queryForObject("select importance from complain where comp_id=?", String.class, id))
+                .isEqualTo(level);
+            assertThat(alerts(id)).containsExactly("firstAdmin:" + code, "secondAdmin:" + code);
+            assertThat(pending(id)).isZero();
+        });
+    }
+
+    private List<String> alerts(int id) {
+        return db.queryForList("""
+            select concat(receiver_id,':',code) from notification where target='support' and target_id=?
+            and url_path=? order by receiver_id
+            """, String.class, id, "/admin/support/complain/" + id);
+    }
+}
