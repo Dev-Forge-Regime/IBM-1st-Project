@@ -5,6 +5,7 @@ import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Optional;
+import java.util.Set;
 
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
@@ -46,13 +47,14 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
             @Param("onDate") LocalDate onDate
     );
 
+    // Both dates are tenant days, including the day the contract ends.
     @Query("""
         select count(c) > 0
           from Contract c
          where c.room.roomId = :roomId
            and c.contractSt in :statuses
-           and c.contractStart < :endDt
-           and c.contractEnd   > :startDt
+           and c.contractStart <= :endDt
+           and c.contractEnd >= :startDt
     """)
     boolean existsOverlappedContract(
             @Param("roomId") Integer roomId,
@@ -76,8 +78,8 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
           from Contract c
          where c.user.userId = :userId
            and c.contractSt in :statuses
-           and c.contractStart < :endDt
-           and c.contractEnd   > :startDt
+           and c.contractStart <= :endDt
+           and c.contractEnd >= :startDt
     """)
     boolean existsOverlappedContractByUser(
             @Param("userId") String userId,
@@ -171,6 +173,16 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
             @Param("status") ContractStatus status,
             @Param("today") LocalDate today
     );
+
+    @Query("""
+        select distinct c.room.roomId
+          from Contract c
+         where c.room.roomId in :roomIds
+           and c.contractSt = org.myweb.uniplace.domain.contract.domain.enums.ContractStatus.active
+           and :onDate between c.contractStart and c.contractEnd
+    """)
+    Set<Integer> findOccupiedRoomIds(@Param("roomIds") Collection<Integer> roomIds,
+                                     @Param("onDate") LocalDate onDate);
 
     boolean existsByUser_UserIdAndContractSt(String userId, ContractStatus status);
 
