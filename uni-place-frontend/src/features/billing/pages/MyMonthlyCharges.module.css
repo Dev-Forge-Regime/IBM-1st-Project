@@ -80,6 +80,7 @@
 }
 .payBtn:hover { background: var(--primary,#b8945a); transform: translateY(-1px); }
 .payBtn:active { transform: scale(0.97); }
+.payBtn:disabled, .stepper button:disabled { cursor: not-allowed; opacity: 0.45; }
 
 .stateBox {
   padding: 40px 20px;
@@ -99,20 +100,6 @@
 
 .modalBody { display: flex; flex-direction: column; gap: 12px; }
 .modalAmount { font-size: 15px; color: #1a1a1a; font-weight: 600; }
-.kakaoBtn {
-  border: 0;
-  background: #fee500;
-  color: #2e2e2e;
-  font-weight: 800;
-  padding: 11px 16px;
-  cursor: pointer;
-  font-size: 13.5px;
-  font-family: inherit;
-  transition: filter 0.15s;
-}
-.kakaoBtn:hover { filter: brightness(0.96); }
-.kakaoBtn:disabled { opacity: 0.55; cursor: not-allowed; }
-
 .refreshMiniBtn {
   border: 1px solid #e8e2d6;
   background: #fff;
