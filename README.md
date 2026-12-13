@@ -1,9 +1,206 @@
-Dev with : 설진웅, 이주용, 이정빈, 황현지
+# UniPlace
 
-v1 : 2026.01.13 ~ 2026.03.31
+> 방 찾기, 투어 예약, 계약, 월 청구·결제, 룸서비스, 입주 후 민원까지 코리빙(공유주거) 운영을 한곳에서 처리하는 웹 서비스.
 
-v2 : -
+**푸는 문제.** 코리빙은 방 탐색·방문 예약·계약·월 납부·공용공간 예약·민원이 서로 다른 채널(전화, 메신저, 엑셀)에 흩어지기 쉽다. UniPlace는 입주자용 화면과 운영자용 관리 화면을 한 시스템에 묶고, 운영 문의는 챗봇(AI 서비스)이 보조한다.
 
-## AI 서비스
+- 팀 프로젝트: 설진웅, 이주용, 이정빈, 황현지
+- v1: 2026.01.13 ~ 2026.03.31
+- v2: -
+- 이 브랜치(`docs/review-guide`)는 코드를 바꾸지 않고 **리뷰용 문서와 화면 캡처만** 담는다.
 
-AI 서비스(`AI/`)는 [Dev-Forge-Group/uniplace-ai](https://github.com/Dev-Forge-Group/uniplace-ai)로 이력과 함께 옮겼다. 원본은 그 저장소다. 여기의 `AI/`는 배포(`deploy/k8s/ai`)가 uniplace-ai에서 만든 이미지로 바뀔 때까지 남겨 둔 사본이며, `AI/`를 바꾸는 PR은 `AI moved` 검사에서 실패한다.
+---
+
+## 1. 실행 화면
+
+로컬에서 직접 띄워 찍은 화면이다(Chromium, 1440×900, 해상도 2배, 파일 크기를 줄이기 위해 색 수를 줄임). 데이터는 Flyway가 넣는 데모 자료다.
+방 사진은 외부 이미지 호스트(Unsplash)를 받지 못하는 환경에서 찍어 자리표시 아이콘으로 보인다.
+
+| | |
+|---|---|
+| ![로그인](docs/review/images/01-login.png) | ![방 찾기](docs/review/images/02-rooms.png) |
+| **로그인** — 이메일 로그인, 카카오·Google 소셜 로그인, 얼굴 인식 로그인 진입점. | **방 찾기** — 건물·방 유형·상태 필터와 방 목록(데모 데이터 165개 방). |
+| ![방 상세](docs/review/images/03-room-detail.png) | ![룸서비스](docs/review/images/04-room-service.png) |
+| **방 상세** — 월세·보증금·관리비, 면적·층·방향, 포함 옵션. | **룸서비스 주문(입주자)** — 건물별 상품 목록과 수량 담기. |
+| ![관리자 대시보드](docs/review/images/05-admin-dashboard.png) | ![관리자 시설 관리](docs/review/images/06-admin-property.png) |
+| **관리자 대시보드** — 오늘의 KPI, 매출 추이, 방 입주율. | **관리자 시설 관리** — 건물별 방 현황과 방 목록 필터·등록. |
+| ![관리자 결제 관리](docs/review/images/07-admin-payments.png) | ![관리자 민원 접수](docs/review/images/08-admin-complaints.png) |
+| **관리자 결제 관리** — 매출 트렌드, 결제·환불·정산 탭. | **관리자 민원 접수** — 유형·상태별 민원 목록. |
+
+이 화면에 없는 기능(마이페이지, 공용공간·투어 예약, 계약 신청, 커뮤니티, 챗봇)은 아래 "주요 기능"에 적었다. AI 서비스를 붙이지 않아 챗봇 화면은 찍지 않았다.
+
+## 2. 주요 기능
+
+라우트(`uni-place-frontend/src/App.jsx`)와 백엔드 도메인 패키지(`uni-place-backend/src/main/java/org/myweb/uniplace/domain`)에 있는 것만 적는다.
+
+| 영역 | 내용 |
+|---|---|
+| 계정 | 이메일 가입·로그인, 카카오·Google OAuth2, 얼굴 인식 로그인, 계정·비밀번호 찾기, JWT |
+| 탐색 | 방·건물·공용공간 목록과 상세, 필터 |
+| 예약 | 방문(투어) 예약, 공용공간 예약, 중복·겹침 방지 규칙, 방문 예약 PIN 보호 |
+| 계약·결제 | 계약 신청과 계약서 생성, 월 청구, 카카오페이·네이버페이·토스 결제 연동 코드, 환불 |
+| 룸서비스 | 상품·장바구니·주문·결제, 건물별 재고 |
+| 커뮤니티·고객센터 | 게시판, 공지, FAQ, Q&A, 민원, 리뷰, 알림 |
+| 시설 점검 | 점검 기록과 점검 분석(관리자 화면) |
+| 관리자 | 대시보드, 회원·입주자, 건물·방·공용공간, 예약, 계약, 결제·청구·환불, 룸서비스, 민원·Q&A, 배너·제휴사 |
+| AI 챗봇 | 입주자·관리자 챗봇, 음성 모드, 문서 인용. **AI 서비스(uniplace-ai)가 있어야 동작한다.** |
+
+## 3. 내 역할 (설진웅)
+
+**git 이력 기준**이다(`git shortlog`, 경로별 `git log`). 작성자 이름은 `SeolJhin`, `JinungSeol`(+ 같은 계정의 `JinUng Seol`, `Seoly`, `Seolly`, `Seol`)이고, 다른 팀원의 작업은 넣지 않았다. 병합 커밋을 뺀 커밋 수이며 `main` 기준이다.
+
+- 전체: 저장소 일반 커밋 669개 중 308개. 첫 커밋 2026-01-22, 마지막 2026-12-07.
+- 경로별(내 커밋 / 그 경로를 건드린 전체 커밋):
+
+| 경로 | 내 커밋 / 전체 |
+|---|---|
+| `uni-place-backend` | 172 / 370 |
+| `uni-place-frontend` | 149 / 348 |
+| `deploy` | 34 / 34 |
+| `.github`(워크플로) | 28 / 29 |
+| `DB` | 23 / 24 |
+| `AI`(이전 전) | 49 / 127 |
+
+- 커밋 메시지로 확인되는 작업(일부): 결제 연동과 결제 콜백·환불 처리, 방문(투어)·공용공간 예약 흐름과 중복 방지, 방문 예약 PIN 보호, 소셜 로그인, 관리자 화면, Flyway 마이그레이션, CI/CD·Kubernetes·Argo CD 배포 구성, Spring Boot 4.2 업그레이드, AI 서비스 연동과 저장소 분리.
+- `deploy`와 `.github`는 이력상 거의 전부 내 커밋이다. `uni-place-backend`·`uni-place-frontend`는 이주용(각각 161·159), 황현지(72·57), 이정빈(45·57 이상)도 많은 커밋을 했다.
+
+## 4. 구조
+
+```mermaid
+flowchart LR
+  U[브라우저] -->|HTTPS| FE[Frontend<br/>React + Vite<br/>nginx로 정적 서빙]
+  FE -->|/api| BE[Backend<br/>Spring Boot 4.2 · Java 21]
+  BE -->|JDBC · Flyway| DB[(MySQL 8.4)]
+  BE -->|내부 토큰 + HTTP| AI[AI 서비스<br/>uniplace-ai · FastAPI]
+  AI --> RAG[(Milvus<br/>RAG 검색)]
+  BE -.-> PG[결제·OAuth 외부 서비스<br/>카카오페이 · 네이버페이 · 토스 · Google · Kakao]
+  subgraph Deploy[배포]
+    GH[GitHub Actions / Jenkins] --> IMG[컨테이너 이미지]
+    IMG --> K8S[Kubernetes<br/>Argo CD]
+  end
+```
+
+| 구분 | 기술·버전 |
+|---|---|
+| 백엔드 | Java 21, Spring Boot 4.2.0, Spring Security(JWT), Spring Data JPA, QueryDSL 5.1, Flyway, Gradle 8.14.4(wrapper) |
+| 프런트엔드 | React 19.3.1, Vite, React Router 7, Redux, styled-components, Vitest |
+| DB | MySQL 8.4, 마이그레이션 `V1`~`V23` |
+| AI | FastAPI 기반 별도 저장소, Milvus(RAG) |
+| 배포 | Docker, Kubernetes 매니페스트(`deploy/k8s`), Argo CD(`deploy/argocd`), GitHub Actions·Jenkinsfile |
+
+### AI 서비스
+
+AI 서비스(`AI/`)는 [Dev-Forge-Regime/uniplace-ai](https://github.com/Dev-Forge-Regime/uniplace-ai)로 이력과 함께 옮겼다. 원본은 그 저장소다. 여기의 `AI/`는 배포(`deploy/k8s/ai`)가 uniplace-ai에서 만든 이미지로 바뀔 때까지 남겨 둔 사본이며, `AI/`를 바꾸는 PR은 `AI moved` 검사에서 실패한다.
+
+## 5. 로컬 실행
+
+아래 명령은 Linux 컨테이너에서 실제로 실행해 확인했다(2026-12). 확인하지 못한 것은 해당 위치에 따로 적었다.
+
+### 필요한 도구
+
+| 도구 | 버전 | 비고 |
+|---|---|---|
+| JDK | 21 | Gradle toolchain이 21을 요구한다 |
+| Node.js | 22 (확인: 22.x) | npm 사용 |
+| Docker | 확인: 29.x | 일회용 MySQL 컨테이너와 백엔드 통합 테스트용 |
+| MySQL | 8.4 | 아래처럼 Docker로 띄운다. 로컬에 직접 설치하지 않아도 된다 |
+
+Gradle과 Maven은 설치하지 않아도 된다(`gradlew` 사용).
+
+### 환경 변수 (이름만)
+
+백엔드는 프로세스 환경 변수 또는 `uni-place-backend/.env`(`APP_ENV_FILE`로 경로 변경)에서 읽는다. 예시 파일: `uni-place-backend/.env.example`, `uni-place-frontend/.env.example`. 실제 값은 저장소에 두지 않는다.
+
+- 필수: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`(32자 이상), `MAIL_USERNAME`, `MAIL_PASSWORD`
+- 선택(없어도 기동): `SERVER_PORT`, `SERVER_SERVLET_CONTEXT_PATH`(기본 `/api`), `APP_CORS_ALLOWED_ORIGINS`, `APP_UPLOAD_DIR`, `APP_BASE_URL`, `FRONTEND_URL`, `APP_OAUTH2_REDIRECT_URI`
+- 소셜 로그인: `KAKAO_CLIENT_ID`, `KAKAO_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+- 결제: `PAYMENT_KAKAO_SECRET_KEY`, `PAYMENT_NAVER_CLIENT_ID`, `PAYMENT_NAVER_CLIENT_SECRET`, `PAYMENT_TOSS_API_KEY`, `PAYMENT_TOSS_SECRET_KEY` 등(`.env.example` 참고)
+- AI 연동: `AI_FASTAPI_BASE_URL`, `AI_INTERNAL_TOKEN`
+- 프런트엔드: `FRONTEND_PROXY_TARGET`(개발 서버가 `/api`를 넘길 백엔드 주소), `VITE_BACKEND_BASE_URL`(기본 `/api`)
+
+### 한 번에 띄우는 순서
+
+**1) DB — 새로 만들어 버리는 MySQL 컨테이너.** 운영·공유 DB에는 붙지 않는다.
+
+```bash
+docker run -d --name uniplace-local-mysql -p 127.0.0.1:3307:3306 \
+  -e MYSQL_ROOT_PASSWORD=<임의의 로컬 전용 값> -e MYSQL_DATABASE=student123 \
+  -e MYSQL_USER=student123 -e MYSQL_PASSWORD=<임의의 로컬 전용 값> \
+  mysql:8.4 --character-set-server=utf8mb4
+```
+
+Docker Hub가 429(요청 제한)를 내면 `docker pull mirror.gcr.io/library/mysql:8.4` 후 `docker tag mirror.gcr.io/library/mysql:8.4 mysql:8.4`로 받는다.
+
+스키마와 시드는 **따로 넣지 않는다.** 백엔드가 처음 뜰 때 Flyway가 `src/main/resources/db/migration`의 `V1__init.sql`(스키마)부터 `V23`까지 적용하고, `V2__sample.data.sql`·`V11`이 데모 데이터(회원 58명, 방 165개 등)를 넣는다. 확인한 결과: 빈 DB에서 한 번에 적용되었다. `DB/`의 `.sql` 파일은 수동 작업용 스크립트이고 로컬 실행에는 필요하지 않다.
+
+**2) 백엔드** (포트 8080, 컨텍스트 `/api`)
+
+```bash
+cd uni-place-backend
+bash gradlew bootJar -x test        # 확인: BUILD SUCCESSFUL
+DB_URL='jdbc:mysql://127.0.0.1:3307/student123?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=Asia/Seoul&characterEncoding=UTF-8' \
+DB_USERNAME=student123 DB_PASSWORD=<위에서 정한 값> \
+JWT_SECRET=<32자 이상 임의 값> MAIL_USERNAME=local@example.test MAIL_PASSWORD=local \
+APP_UPLOAD_DIR=/tmp/uniplace-uploads \
+APP_CORS_ALLOWED_ORIGINS=http://localhost:3000 \
+java -jar build/libs/uni-place-backend-0.0.1-SNAPSHOT.jar
+```
+
+확인: `curl "http://localhost:8080/api/auth/check-nickname?nickname=test"`가 200, `GET /api/rooms`가 JSON을 돌려준다. IDE에서 실행할 때의 설정은 [`SPRING_BOOT_APP_RUNBOOK.md`](SPRING_BOOT_APP_RUNBOOK.md)를 본다.
+
+**3) 프런트엔드** (포트 3000)
+
+```bash
+cd uni-place-frontend
+npm ci
+FRONTEND_PROXY_TARGET=http://localhost:8080 VITE_BACKEND_BASE_URL=/api npx vite
+```
+
+### 접속 주소와 데모 계정
+
+- 화면: <http://localhost:3000> · API: <http://localhost:8080/api>
+- 데모 계정(시드 데이터, 비밀번호는 시드 파일 머리말 기준 모두 `12345678`): 입주자 `user1@uniplace.com`, 관리자 `jinung2@uniplace.com` (로그인은 이메일 + 비밀번호). 위 두 계정으로 로그인되는 것을 확인했다. 시드에는 `user1`~`user…`, 팀원 이름을 딴 `*1`(일반)·`*2`(관리자) 계정이 더 있다.
+- 로컬 전용 데모 값이므로 어떤 공유·운영 환경에도 쓰지 않는다.
+
+### AI 서비스 없이 띄우기
+
+`AI_FASTAPI_BASE_URL`을 비워 두면 AI 서비스 없이 백엔드가 정상 기동하고, 위 화면(방·예약·룸서비스·관리자)이 모두 동작한다. 챗봇·AI 추천·점검 분석·문서 생성처럼 AI 서비스를 부르는 기능은 응답을 받지 못한다. 확인한 것: AI 없이 기동 성공. 챗봇 응답은 확인하지 않았다(`POST /api/ai/chat`이 데모 DB에서 HTTP 500을 돌려주는 것을 보았다). 챗봇까지 띄우려면 [uniplace-ai](https://github.com/Dev-Forge-Regime/uniplace-ai)를 따로 실행하고 `AI_FASTAPI_BASE_URL`·`AI_INTERNAL_TOKEN`을 맞춘다. 그 서비스는 이 문서를 쓰며 실행해 보지 않았다.
+
+### 테스트
+
+| 명령 | 결과(확인) |
+|---|---|
+| `cd uni-place-backend && bash gradlew test` | 통과. 클래스 24개, 테스트 118개 중 16개 건너뜀, 실패 0. 약 2분. Docker가 켜져 있어야 한다 |
+| `cd uni-place-frontend && npm test` | 통과, 68개 |
+| `cd uni-place-frontend && npm run lint` | 통과 |
+| `cd uni-place-frontend && npm run build` | 통과 |
+
+실행해 보지 못한 것: `npm run test:e2e:booking`(Playwright 예약 충돌 시나리오, AI 서비스 필요), MySQL 복원 검사 `gradlew test --tests '*BookingBackupRestoreMySqlTest'`를 단독으로 돌리는 것, Docker 이미지 빌드(`Dockerfile`), `docker compose`(`uni-place-backend/compose.yaml`), Kubernetes·Argo CD 배포(`deploy/README.md`).
+
+### 자주 막히는 곳
+
+- **로그인이 403.** 백엔드의 CORS 허용 목록(`APP_CORS_ALLOWED_ORIGINS`)과 브라우저 주소가 달라서다. `localhost:3000`으로 열고 `http://localhost:3000`을 허용했다면 `127.0.0.1:3000`으로 접속하면 403이 난다. 접속 주소와 허용 목록을 같게 쓴다.
+- **방 사진이 안 보인다.** 시드가 외부 이미지 주소를 쓴다. 외부 접속이 막힌 환경에서는 자리표시 아이콘으로 보인다.
+- **API가 404 HTML로 나온다.** 컨텍스트 경로가 `/api`인지, 프런트의 `FRONTEND_PROXY_TARGET`이 맞는지 확인한다. 라우트가 옛 것 같으면 clean 빌드 후 다시 띄운다([런북](SPRING_BOOT_APP_RUNBOOK.md)).
+- **JWT 비밀 키 오류.** `JWT_SECRET`은 32자 이상이어야 한다.
+- **MySQL 429(이미지 받기 제한).** 위 "DB" 단계의 미러 이미지 방법을 쓴다.
+- **포트 충돌.** 3306이 쓰이고 있으면 컨테이너를 다른 호스트 포트(예: 3307)로 열고 `DB_URL`을 맞춘다.
+
+## 6. 저장소 구조
+
+```text
+uni-place-backend/    Spring Boot 백엔드 (도메인별 패키지, Flyway 마이그레이션, 테스트)
+uni-place-frontend/   React + Vite 프런트엔드 (features/<영역>, e2e)
+DB/                   수동 SQL 스크립트와 ERD (런타임 스키마는 Flyway)
+deploy/               Kubernetes 매니페스트, Argo CD Application
+AI/                   AI 서비스 사본 (원본은 uniplace-ai)
+.github/workflows/    PR 검증, 이미지 빌드, 프런트 정적 배포 등
+docs/review/images/   이 README의 실행 화면
+```
+
+## 7. 더 읽을 문서
+
+- [`SPRING_BOOT_APP_RUNBOOK.md`](SPRING_BOOT_APP_RUNBOOK.md) — IDE 실행 설정과 스모크 체크, 예약 PIN 마이그레이션 절차
+- [`deploy/README.md`](deploy/README.md) — Kubernetes·Argo CD 배포, MySQL 복원 검사
+- [`AGENTS.md`](AGENTS.md) — 커밋 작성자 표기 규칙
+- [uniplace-ai](https://github.com/Dev-Forge-Regime/uniplace-ai) — AI 서비스 저장소
