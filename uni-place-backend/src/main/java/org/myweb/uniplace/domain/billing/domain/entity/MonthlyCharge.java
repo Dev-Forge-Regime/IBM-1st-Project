@@ -57,6 +57,10 @@ public class MonthlyCharge {
         if (chargeSt == null || chargeSt.isBlank()) chargeSt = ST_UNPAID;
     }
 
+    public boolean isPayable() {
+        return paymentId == null && (ST_UNPAID.equalsIgnoreCase(chargeSt) || ST_OVERDUE.equalsIgnoreCase(chargeSt));
+    }
+
     public void markPaid(Integer paymentId) {
         this.chargeSt = ST_PAID;
         if (paymentId != null) this.paymentId = paymentId;
@@ -67,7 +71,4 @@ public class MonthlyCharge {
         this.paymentId = null;
     }
 
-    public void markOverdue() {
-        this.chargeSt = ST_OVERDUE;
-    }
 }

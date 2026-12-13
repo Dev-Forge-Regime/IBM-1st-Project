@@ -1,6 +1,8 @@
 package org.myweb.uniplace.domain.billing.application;
 
+import java.time.Clock;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
@@ -36,13 +38,14 @@ public class BillingOverdueScheduler {
     private final ContractRepository contractRepository;
     private final NotificationFactory notificationFactory;
     private final NotificationRepository notificationRepository;
+    private final Clock clock;
 
     private static final DateTimeFormatter YM_FMT = DateTimeFormatter.ofPattern("yyyy-MM");
 
-    @Scheduled(cron = "0 0 0 * * *")
+    @Scheduled(cron = "0 0 0 * * *", zone = "Asia/Seoul")
     @Transactional
     public void checkOverdueAndNotify() {
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(clock.withZone(ZoneId.of("Asia/Seoul")));
         log.info("[BillingScheduler] 연체/미납 체크 시작: {}", today);
 
         List<MonthlyCharge> unpaidCharges = chargeRepository.findByChargeSt(MonthlyCharge.ST_UNPAID);
@@ -50,6 +53,7 @@ public class BillingOverdueScheduler {
         int reminderCount = 0;
 
         for (MonthlyCharge charge : unpaidCharges) {
+            if (!charge.isPayable()) continue;
             Contract contract = contractRepository.findById(charge.getContractId()).orElse(null);
             if (contract == null || contract.getUser() == null) continue;
 
@@ -61,8 +65,8 @@ public class BillingOverdueScheduler {
 
             // 납부일 지남 → overdue
             if (today.isAfter(dueDate)) {
-                charge.markOverdue();
-                chargeRepository.save(charge);
+                // A payment may have committed since the initial scan, or another replica may have won.
+                if (chargeRepository.markOverdueIfUnpaid(charge.getChargeId()) != 1) continue;
                 overdueCount++;
 
                 notificationRepository.save(notificationFactory.create(

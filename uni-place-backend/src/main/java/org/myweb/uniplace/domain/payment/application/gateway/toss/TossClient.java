@@ -109,11 +109,12 @@ public class TossClient {
         }
     }
 
-    public TossCancelResponse cancel(@NonNull String paymentKey, @NonNull TossCancelRequest request) {
+    public TossCancelResponse cancel(@NonNull String paymentKey, @NonNull TossCancelRequest request, @NonNull String idempotencyKey) {
         try {
             TossCancelResponse response = restClient.post()
                 .uri("/v1/payments/{paymentKey}/cancel", paymentKey)
                 .header(HttpHeaders.AUTHORIZATION, basicAuthHeader())
+                .header("Idempotency-Key", idempotencyKey)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .retrieve()

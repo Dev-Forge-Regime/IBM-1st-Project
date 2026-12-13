@@ -1,11 +1,14 @@
 package org.myweb.uniplace.domain.payment.application;
 
 
+import jakarta.persistence.EntityManager;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -43,6 +46,7 @@ import org.myweb.uniplace.domain.user.domain.enums.UserStatus;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -80,11 +84,18 @@ class PaymentServiceImplTest {
     @Mock
     private PaymentGateway paymentGateway;
 
+    @Mock
+    private PlatformTransactionManager transactionManager;
+    @Mock
+    private EntityManager entityManager;
+
     @InjectMocks
     private PaymentServiceImpl paymentService;
 
     @BeforeEach
     void setUp() {
+        ReflectionTestUtils.setField(paymentService, "paymentTargets",
+            new PaymentTargets(orderRepository, monthlyChargeRepository, contractRepository));
         ReflectionTestUtils.setField(paymentService, "objectMapper", new ObjectMapper());
         ReflectionTestUtils.setField(paymentService, "appBaseUrl", "http://dev-host:8080");
     }
@@ -281,7 +292,7 @@ class PaymentServiceImplTest {
         request.setPgToken("pg-token");
 
         given(paymentRepository.findForUpdateById(1)).willReturn(Optional.of(payment));
-        given(orderRepository.findById(10)).willReturn(Optional.of(order));
+        given(orderRepository.findForPaymentUpdate(10)).willReturn(Optional.of(order));
         given(paymentIntentRepository.findTopByPaymentIdOrderByPaymentIntentIdDesc(1)).willReturn(Optional.of(intent));
         given(paymentGatewayFactory.get("TOSS")).willReturn(paymentGateway);
         given(paymentGateway.approve(any(PaymentGatewayApproveRequest.class))).willReturn(approve);
@@ -302,9 +313,10 @@ class PaymentServiceImplTest {
         verify(paymentAttemptService).recordAttemptSt(1, PaymentAttempt.AttemptSt.approved);
     }
 
-    @Test
-    @DisplayName("approve(monthly_charge): 승인 성공 시 charge paid + payment_id 연결")
-    void approveMonthlyChargeSuccess() {
+    @ParameterizedTest
+    @ValueSource(strings = {"unpaid", "overdue"})
+    @DisplayName("approve(monthly_charge): 미납·연체 청구 승인 시 결제 ID 연결")
+    void approveMonthlyChargeSuccess(String status) {
         String userId = "user-1";
         BigDecimal total = new BigDecimal("800000");
 
@@ -328,7 +340,7 @@ class PaymentServiceImplTest {
             .chargeType("rent")
             .billingDt("2026-02")
             .price(total)
-            .chargeSt(MonthlyCharge.ST_UNPAID)
+            .chargeSt(status)
             .build();
 
         PaymentIntent intent = PaymentIntent.builder()
@@ -352,7 +364,7 @@ class PaymentServiceImplTest {
         request.setPgToken("pg-token");
 
         given(paymentRepository.findForUpdateById(2)).willReturn(Optional.of(payment));
-        given(monthlyChargeRepository.findById(20)).willReturn(Optional.of(charge));
+        given(monthlyChargeRepository.findForPaymentUpdate(20)).willReturn(Optional.of(charge));
         given(contractRepository.findById(300)).willReturn(Optional.of(contract(300, ContractStatus.active)));
         given(paymentIntentRepository.findTopByPaymentIdOrderByPaymentIntentIdDesc(2)).willReturn(Optional.of(intent));
         given(paymentGatewayFactory.get("TOSS")).willReturn(paymentGateway);
@@ -369,8 +381,8 @@ class PaymentServiceImplTest {
     }
 
     @Test
-    @DisplayName("approve(monthly_charge): overdue 청구는 결제할 수 없다")
-    void approveMonthlyChargeFailsWhenOverdue() {
+    @DisplayName("approve(monthly_charge): 다른 결제에 연결된 연체 청구는 재승인할 수 없다")
+    void approveMonthlyChargeFailsWhenAlreadyLinked() {
         String userId = "user-1";
         BigDecimal total = new BigDecimal("800000");
 
@@ -395,6 +407,7 @@ class PaymentServiceImplTest {
             .billingDt("2026-02")
             .price(total)
             .chargeSt("overdue")
+            .paymentId(77)
             .build();
 
         PaymentApproveRequest request = new PaymentApproveRequest();
@@ -402,7 +415,7 @@ class PaymentServiceImplTest {
         request.setPgToken("pg-token");
 
         given(paymentRepository.findForUpdateById(22)).willReturn(Optional.of(payment));
-        given(monthlyChargeRepository.findById(220)).willReturn(Optional.of(charge));
+        given(monthlyChargeRepository.findForPaymentUpdate(220)).willReturn(Optional.of(charge));
         given(contractRepository.findById(330)).willReturn(Optional.of(contract(330, ContractStatus.active)));
 
         assertThatThrownBy(() -> paymentService.approve(userId, request))
@@ -447,7 +460,7 @@ class PaymentServiceImplTest {
         request.setPgToken("pg-token");
 
         given(paymentRepository.findForUpdateById(23)).willReturn(Optional.of(payment));
-        given(monthlyChargeRepository.findById(230)).willReturn(Optional.of(charge));
+        given(monthlyChargeRepository.findForPaymentUpdate(230)).willReturn(Optional.of(charge));
         given(contractRepository.findById(331)).willReturn(Optional.of(contract(331, ContractStatus.requested)));
 
         assertThatThrownBy(() -> paymentService.approve(userId, request))
@@ -539,11 +552,10 @@ class PaymentServiceImplTest {
         request.setPgToken("pg-token");
 
         given(paymentRepository.findForUpdateById(4)).willReturn(Optional.of(payment));
-        given(orderRepository.findById(40)).willReturn(Optional.of(order));
+        given(orderRepository.findForPaymentUpdate(40)).willReturn(Optional.of(order));
         given(paymentIntentRepository.findTopByPaymentIdOrderByPaymentIntentIdDesc(4)).willReturn(Optional.of(intent));
         given(paymentGatewayFactory.get("TOSS")).willReturn(paymentGateway);
         given(paymentGateway.approve(any(PaymentGatewayApproveRequest.class))).willReturn(approve);
-        given(paymentIntentRepository.save(any(PaymentIntent.class))).willAnswer(invocation -> invocation.getArgument(0));
 
         assertThatThrownBy(() -> paymentService.approve(userId, request))
             .isInstanceOf(BusinessException.class)
@@ -551,7 +563,8 @@ class PaymentServiceImplTest {
             .isEqualTo(ErrorCode.PAYMENT_INVALID_TARGET);
 
         verify(paymentAttemptService).recordAttemptSt(4, PaymentAttempt.AttemptSt.requested);
-        verify(paymentAttemptService).recordAttemptSt(4, PaymentAttempt.AttemptSt.failed);
+        assertThat(payment.hasUnresolvedApproval()).isTrue();
+        verify(paymentAttemptService, never()).recordAttemptSt(4, PaymentAttempt.AttemptSt.approved);
     }
 
     private static User user(String userId) {
@@ -572,6 +585,7 @@ class PaymentServiceImplTest {
     private static Contract contract(Integer contractId, ContractStatus status) {
         return Contract.builder()
             .contractId(contractId)
+            .user(user("user-1"))
             .contractSt(status)
             .build();
     }

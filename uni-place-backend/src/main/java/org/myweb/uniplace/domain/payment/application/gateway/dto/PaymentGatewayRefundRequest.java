@@ -16,6 +16,8 @@ public class PaymentGatewayRefundRequest {
     private String orderNo; // payment.merchantUid
     private BigDecimal refundPrice;
     private String refundReason;
+    private BigDecimal refundablePrice;
+    private String idempotencyKey;
 
     // Original captured/approved amount snapshots for tax split on partial refund
     private BigDecimal originalTotalPrice;

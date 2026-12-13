@@ -73,6 +73,64 @@ The AI persistent volume holds locally generated order forms and their replay re
 test from the AI repository to verify that storage separately.
 [Order form restore check](https://github.com/Dev-Forge-Regime/uniplace-ai/blob/main/docs/AI_API_CONTRACT.md#order-form-restore-check)
 
+## Payment approval recovery
+
+Flyway V24 adds two nullable columns to persist the approval request before contacting the payment provider.
+Check `flyway_schema_history` on the deployment database and rehearse the upgrade on a restored copy. Review V5
+and V6 before any upgrade that would apply them because those migrations include data deletion.
+
+Switch payment traffic and scheduled reconciliation to the V24-aware release together. The old release can act
+on a payment without checking its stored approval request. Keep a V24-aware Spring instance available for
+reconciliation before rolling back while any of these rows remain.
+
+```sql
+SELECT payment_st, COUNT(*)
+FROM payment
+WHERE approval_requested_at IS NOT NULL
+GROUP BY payment_st;
+```
+
+The reconciler checks the provider and updates the payment and all linked charges in one transaction. Review
+disputed payments against the provider's history.
+
+To verify with synthetic accounts and MySQL, run from `uni-place-backend` with JDK 21 and Docker.
+
+```bash
+bash gradlew test --tests '*PaymentDeliveryMySqlTest' --tests '*PartialRefundMySqlTest'
+```
+
+## Kakao refund recovery
+
+Flyway V25 adds two nullable refund columns. Move refund traffic to the release that reads these columns
+before enabling refunds during a rollout. An older release can issue a refund while a recorded request is
+still unresolved.
+
+Repeat the original refund amount and, for an item refund, the same selection, quantities, and stock setting.
+The retry applies a stored confirmation or checks Kakao's read-only order history. A matching cancellation
+must include the original request reference, transaction IDs, amount, and remaining balance. Keep the request
+under review if the history is incomplete or inconsistent. The application sends no additional cancellation
+for that recorded request.
+
+```sql
+SELECT refund_id, payment_id, refund_price, gateway_confirmed_at
+FROM payment_refund
+WHERE request_fingerprint IS NOT NULL AND refund_st = 'requested'
+ORDER BY refund_id;
+```
+
+Verify in staging with the development merchant that cancellation `payload` is returned in the order
+action history. The MySQL test uses a synthetic Kakao client.
+
+## Item refunds and stock quantities
+
+Flyway V26 records each refunded item quantity with its completed refund. Route item refund writes through
+the V26-aware release during a rollout so each newly refunded quantity is recorded. The application keeps
+the original order quantity and calculates the available quantity from completed item refunds.
+
+Earlier refunds without item records still count against the refundable amount. When they exist, the
+application requires an explicit item selection before restoring stock. Historical records alone cannot
+identify which units were previously restored.
+
 ## Visit reservation PIN migration
 
 1. Roll out the Spring version that applies Flyway V22 and reads both PIN formats. It continues to serve existing reservations.

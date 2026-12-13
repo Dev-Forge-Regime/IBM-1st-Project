@@ -2,11 +2,6 @@ package org.myweb.uniplace.domain.payment.application;
 
 import tools.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
-import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
-import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
-import org.myweb.uniplace.domain.commerce.domain.entity.Order;
-import org.myweb.uniplace.domain.commerce.domain.enums.OrderStatus;
-import org.myweb.uniplace.domain.commerce.repository.OrderRepository;
 import org.myweb.uniplace.domain.notification.application.NotificationService;
 import org.myweb.uniplace.domain.notification.domain.enums.NotificationType;
 import org.myweb.uniplace.domain.notification.domain.enums.TargetType;
@@ -25,7 +20,6 @@ import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverHist
 import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverHistoryResponse;
 import org.myweb.uniplace.domain.payment.application.gateway.toss.TossClient;
 import org.myweb.uniplace.global.exception.BusinessException;
-import org.myweb.uniplace.global.exception.ErrorCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -41,7 +35,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
@@ -53,17 +46,16 @@ public class PaymentReconcileService {
     private static final String ST_READY = "ready";
     private static final String ST_PENDING = "pending";
 
-    private static final String TARGET_TYPE_ORDER = "order";
-    private static final String TARGET_TYPE_MONTHLY_CHARGE = "monthly_charge";
+    // Let the request that just reserved approval begin before a competing webhook polls it.
+    private static final long APPROVAL_START_GRACE_SECONDS = 15;
 
     private final TransactionTemplate transactions;
     private final PaymentRepository paymentRepository;
     private final PaymentIntentRepository paymentIntentRepository;
     private final PaymentAttemptRepository paymentAttemptRepository;
     private final PaymentAttemptService paymentAttemptService;
-    private final OrderRepository orderRepository;
     private final PaymentOrderService paymentOrders;
-    private final MonthlyChargeRepository monthlyChargeRepository;
+    private final PaymentTargets paymentTargets;
     private final TossClient tossClient;
     private final KakaoPayClient kakaoPayClient;
     private final KakaoPayProperties kakaoPayProperties;
@@ -113,6 +105,11 @@ public class PaymentReconcileService {
 
     private void reconcileOne(Payment payment, boolean force) {
         if (!payment.isAwaitingApproval()) {
+            return;
+        }
+
+        if (payment.hasUnresolvedApproval()
+                && payment.getApprovalRequestedAt().plusSeconds(APPROVAL_START_GRACE_SECONDS).isAfter(LocalDateTime.now())) {
             return;
         }
 
@@ -188,6 +185,7 @@ public class PaymentReconcileService {
             BigDecimal captured = firstNonNull(decimal(payload, "amount"), decimal(payload, "totalAmount"));
 
             if (!hasText(paymentKey)
+                || (payment.hasUnresolvedApproval() && (!hasText(orderId) || captured == null))
                 || (hasText(orderId) && !payment.getMerchantUid().equals(orderId))
                 || (captured != null && payment.getTotalPrice() != null && payment.getTotalPrice().compareTo(captured) != 0)
                 || (hasText(currency) && hasText(payment.getCurrency())
@@ -203,11 +201,7 @@ public class PaymentReconcileService {
                 return;
             }
 
-            payment.updateProviderPaymentId(paymentKey);
-            payment.markPaid(LocalDateTime.now(), captured == null ? payment.getTotalPrice() : captured);
-            paymentRepository.save(payment);
-            syncTargetPaid(payment);
-            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.approved);
+            settleApproved(payment, paymentKey, captured == null ? payment.getTotalPrice() : captured);
             return;
         }
 
@@ -223,7 +217,8 @@ public class PaymentReconcileService {
     }
 
     private void reconcileNaver(Payment payment, int requestedCount) {
-        if (!hasText(payment.getProviderPaymentId())) {
+        String lookupId = firstNonBlank(payment.getProviderPaymentId(), payment.getApprovalLookupRef());
+        if (!hasText(lookupId)) {
             handleUnresolved(payment, requestedCount, "NAVER_PAYMENT_ID_EMPTY");
             return;
         }
@@ -231,7 +226,7 @@ public class PaymentReconcileService {
         NaverHistoryResponse payload;
         try {
             payload = naverPayClient.getHistoryByPaymentId(
-                payment.getProviderPaymentId(),
+                lookupId,
                 NaverHistoryByPaymentRequest.builder()
                     .approvalType("ALL")
                     .pageNumber(1)
@@ -250,7 +245,7 @@ public class PaymentReconcileService {
 
         NaverHistoryResponse.HistoryItem cancel = findSuccessfulHistory(payload, "03", "04");
         if (cancel != null) {
-            if (matchesNaverTransaction(payment, cancel)) {
+            if (matchesNaverTransaction(payment, lookupId, cancel)) {
                 payment.markCanceled();
                 paymentRepository.save(payment);
                 paymentOrders.cancel(payment);
@@ -263,16 +258,13 @@ public class PaymentReconcileService {
 
         NaverHistoryResponse.HistoryItem approval = findSuccessfulHistory(payload, "01");
         if (approval != null) {
-            if (!matchesNaverTransaction(payment, approval)) {
+            if (!matchesNaverTransaction(payment, lookupId, approval)) {
                 markDisputed(payment, "NAVER_APPROVE_MISMATCH");
                 paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
                 return;
             }
 
-            payment.markPaid(LocalDateTime.now(), payment.getTotalPrice());
-            paymentRepository.save(payment);
-            syncTargetPaid(payment);
-            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.approved);
+            settleApproved(payment, lookupId, payment.getTotalPrice());
             return;
         }
 
@@ -312,20 +304,18 @@ public class PaymentReconcileService {
             return;
         }
         if (isKakaoApprovedStatus(normalized)) {
-            if (!matchesKakaoApproval(payment, payload, tid)) {
+            if (!matchesKakaoApproval(payment, payload, tid)
+                || (payment.hasUnresolvedApproval() && (!hasText(payload.getPartnerOrderId())
+                    || payload.getAmount() == null || payload.getAmount().getTotal() == null))) {
                 markDisputed(payment, "KAKAO_APPROVE_MISMATCH");
                 paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
                 return;
             }
 
-            payment.updateProviderPaymentId(tid);
             BigDecimal captured = payload.getAmount() != null && payload.getAmount().getTotal() != null
                 ? BigDecimal.valueOf(payload.getAmount().getTotal())
                 : payment.getTotalPrice();
-            payment.markPaid(LocalDateTime.now(), captured);
-            paymentRepository.save(payment);
-            syncTargetPaid(payment);
-            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.approved);
+            settleApproved(payment, tid, captured);
             return;
         }
 
@@ -350,35 +340,29 @@ public class PaymentReconcileService {
         paymentRepository.save(payment);
     }
 
-    private void syncTargetPaid(Payment payment) {
-        if (payment.getTargetId() == null || !hasText(payment.getTargetType())) {
+    private void settleApproved(Payment payment, String providerId, BigDecimal captured) {
+        PaymentTargets.Settlement settlement;
+        try {
+            settlement = paymentTargets.lockForRecovery(payment);
+        } catch (BusinessException e) {
+            markDisputed(payment, "SETTLEMENT_TARGET_MISMATCH");
+            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
             return;
         }
 
-        if (TARGET_TYPE_ORDER.equals(payment.getTargetType())) {
-            Order order = orderRepository.findById(payment.getTargetId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
-            if (order.getOrderSt() != OrderStatus.ordered) {
-                return;
-            }
-            if (order.getPaymentId() != null && !Objects.equals(order.getPaymentId(), payment.getPaymentId())) {
-                return;
-            }
-            order.completePayment(payment.getPaymentId());
+        var existing = paymentRepository.findByProviderAndProviderPaymentId(payment.getProvider(), providerId);
+        if (existing.isPresent() && !existing.get().getPaymentId().equals(payment.getPaymentId())) {
+            markDisputed(payment, "PROVIDER_PAYMENT_ID_MISMATCH");
+            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
             return;
         }
-
-        if (TARGET_TYPE_MONTHLY_CHARGE.equals(payment.getTargetType())) {
-            MonthlyCharge charge = monthlyChargeRepository.findById(payment.getTargetId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.BILLING_CHARGE_NOT_FOUND));
-            if (!MonthlyCharge.ST_UNPAID.equalsIgnoreCase(charge.getChargeSt())) {
-                return;
-            }
-            if (charge.getPaymentId() != null && !Objects.equals(charge.getPaymentId(), payment.getPaymentId())) {
-                return;
-            }
-            charge.markPaid(payment.getPaymentId());
-        }
+        payment.updateProviderPaymentId(providerId);
+        payment.markPaid(LocalDateTime.now(), captured);
+        paymentRepository.save(payment);
+        settlement.markPaid(payment.getPaymentId());
+        paymentIntentRepository.findTopByPaymentIdOrderByPaymentIntentIdDesc(payment.getPaymentId())
+            .ifPresent(intent -> intent.markApproveOk(intent.getPgApproveJson()));
+        paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.approved);
     }
 
     private void markDisputed(Payment payment, String reason) {
@@ -496,11 +480,11 @@ public class PaymentReconcileService {
         return null;
     }
 
-    private static boolean matchesNaverTransaction(Payment payment, NaverHistoryResponse.HistoryItem item) {
+    private static boolean matchesNaverTransaction(Payment payment, String lookupId, NaverHistoryResponse.HistoryItem item) {
         if (payment == null || item == null) {
             return false;
         }
-        if (!hasText(item.getPaymentId()) || !item.getPaymentId().equals(payment.getProviderPaymentId())) {
+        if (!hasText(item.getPaymentId()) || !item.getPaymentId().equals(lookupId)) {
             return false;
         }
         if (!hasText(item.getMerchantPayKey()) || !item.getMerchantPayKey().equals(payment.getMerchantUid())) {
@@ -516,8 +500,9 @@ public class PaymentReconcileService {
         if (payment == null) {
             return null;
         }
-        if (hasText(payment.getProviderPaymentId())) {
-            return payment.getProviderPaymentId();
+        String lookup = firstNonBlank(payment.getProviderPaymentId(), payment.getApprovalLookupRef());
+        if (hasText(lookup)) {
+            return lookup;
         }
         PaymentIntent intent = paymentIntentRepository
             .findTopByPaymentIdOrderByPaymentIntentIdDesc(payment.getPaymentId())
