@@ -132,7 +132,7 @@ public class CommunityContentUseCase extends AbstractForwardUseCase {
             null,
             null,   // importance 필터 없음 (전체)
             keyword,
-            PageRequest.of(0, 8, Sort.by(Sort.Direction.DESC, "updatedAt"))
+            PageRequest.of(0, 8)
         ).getContent();
 
         return notices.stream().map(notice -> {
