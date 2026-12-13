@@ -209,7 +209,7 @@ public class ProductServiceImpl implements ProductService {
     @Transactional
     public void restoreBuildingStock(Integer prodId, Integer buildingId, int quantity) {
         buildingStockRepository
-                .findByProdIdAndBuildingId(prodId, buildingId)
+                .findByProdIdAndBuildingIdWithLock(prodId, buildingId)
                 .ifPresent(s -> s.restoreStock(quantity));
     }
 }
