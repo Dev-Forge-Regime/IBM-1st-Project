@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import tools.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -13,6 +14,7 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -72,12 +74,12 @@ class AiDataContractMySqlTest {
         var executor = new AiToolExecutor(null, publicReads(), null, null, null, null);
         var endpoint = new AiToolController(executor);
         var request = new ObjectMapper().convertValue(Map.of("tool", "list_low_stock_alerts"), AiToolRequest.class);
-        assertThat(endpoint.execute(null, request).getStatusCode().value()).isEqualTo(503);
+        assertThat(endpoint.execute(null, null, request).getStatusCode().value()).isEqualTo(503);
         ReflectionTestUtils.setField(endpoint, "internalToken", "synthetic-alert-token");
-        assertThat(endpoint.execute(null, request).getStatusCode().value()).isEqualTo(401);
-        assertThat(endpoint.execute("incorrect", request).getStatusCode().value()).isEqualTo(401);
+        assertThat(endpoint.execute(null, null, request).getStatusCode().value()).isEqualTo(401);
+        assertThat(endpoint.execute("incorrect", null, request).getStatusCode().value()).isEqualTo(401);
 
-        var response = endpoint.execute("synthetic-alert-token", request);
+        var response = endpoint.execute("synthetic-alert-token", null, request);
         assertThat(response.getStatusCode().value()).isEqualTo(200);
         assertThat(response.getBody().isSuccess()).isTrue();
         assertThat(response.getBody().getData()).filteredOn(row -> ((String) row.get("building_nm")).startsWith("AAA "))
@@ -135,11 +137,11 @@ class AiDataContractMySqlTest {
         var endpoint = new AiToolController(new AiToolExecutor(jdbc, null, null, null, users, null));
         ReflectionTestUtils.setField(endpoint, "internalToken", "billing-report-token");
         var request = billingRequest("billing-admin", Map.of("month", "2031-02"));
-        assertThat(endpoint.execute(null, request).getStatusCode().value()).isEqualTo(401);
+        assertThat(endpoint.execute(null, null, request).getStatusCode().value()).isEqualTo(401);
         var tenant = billingRequest(OTHER_USER, request.getArgs());
-        assertThat(endpoint.execute("billing-report-token", tenant).getStatusCode().value()).isEqualTo(401);
+        assertThat(endpoint.execute("billing-report-token", null, tenant).getStatusCode().value()).isEqualTo(401);
 
-        var result = endpoint.execute("billing-report-token", request).getBody();
+        var result = endpoint.execute("billing-report-token", null, request).getBody();
         assertThat(result.isSuccess()).isTrue();
         @SuppressWarnings("unchecked")
         var charges = (List<Map<String, Object>>) result.getMeta().get("charges");
@@ -155,22 +157,49 @@ class AiDataContractMySqlTest {
             .satisfies(row -> assertThat(row.get("building_nm")).isEqualTo(charges.getFirst().get("building_nm")));
 
         var filtered = billingRequest(request.getUserId(), Map.of("month", "2031-02", "buildingName", deliveryBuilding));
-        var exact = endpoint.execute("billing-report-token", filtered).getBody();
+        var exact = endpoint.execute("billing-report-token", null, filtered).getBody();
         assertThat(exact.getMeta()).containsEntry("charges", List.of()).containsEntry("payments",
             payments.stream().filter(row -> row.get("payment_id").equals(931001)).toList());
         var unmatched = billingRequest(request.getUserId(), Map.of("month", "2031-02", "buildingName", deliveryBuilding + "%"));
-        assertThat(endpoint.execute("billing-report-token", unmatched).getBody().getMeta())
+        assertThat(endpoint.execute("billing-report-token", null, unmatched).getBody().getMeta())
             .containsEntry("charges", List.of()).containsEntry("payments", List.of());
         var invalid = billingRequest(request.getUserId(), Map.of("month", "2031-13"));
-        assertThat(endpoint.execute("billing-report-token", invalid).getBody().getError()).isEqualTo("INVALID_BILLING_MONTH");
+        assertThat(endpoint.execute("billing-report-token", null, invalid).getBody().getError()).isEqualTo("INVALID_BILLING_MONTH");
         jdbc.update("""
             INSERT INTO monthly_charge (contract_id, charge_type, billing_dt, price)
             SELECT 1, 'rent', '2031-03', 1 FROM rooms a CROSS JOIN rooms b LIMIT 1001
             """);
         var oversized = billingRequest(request.getUserId(), Map.of("month", "2031-03"));
-        assertThat(endpoint.execute("billing-report-token", oversized).getBody().getError()).isEqualTo("BILLING_REPORT_TOO_LARGE");
+        assertThat(endpoint.execute("billing-report-token", null, oversized).getBody().getError()).isEqualTo("BILLING_REPORT_TOO_LARGE");
         admin.changeStatus(UserStatus.inactive);
-        assertThat(endpoint.execute("billing-report-token", request).getStatusCode().value()).isEqualTo(401);
+        assertThat(endpoint.execute("billing-report-token", null, request).getStatusCode().value()).isEqualTo(401);
+    }
+
+    @Test
+    void privateLookupRequiresTheVerifiedActiveAccount() {
+        var jdbc = new JdbcTemplate(new DriverManagerDataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword()));
+        var users = mock(UserRepository.class);
+        var owner = User.builder().userId(user).userRole(UserRole.tenant).userSt(UserStatus.active).build();
+        when(users.findById(user)).thenReturn(Optional.of(owner));
+        var endpoint = new AiToolController(new AiToolExecutor(jdbc, null, null, null, users, null));
+        var request = new ObjectMapper().convertValue(
+            Map.of("tool", "query_my_data", "userId", user, "args", Map.of("sql", "SELECT user_id FROM contract")),
+            AiToolRequest.class);
+        String token = "synthetic-private-lookup-token";
+        ReflectionTestUtils.setField(endpoint, "internalToken", token);
+        var encoder = Base64.getUrlEncoder();
+        var actor = encoder.encodeToString(user.getBytes(StandardCharsets.UTF_8));
+        var other = encoder.encodeToString(OTHER_USER.getBytes(StandardCharsets.UTF_8));
+
+        assertThat(endpoint.execute(token, null, request).getStatusCode().value()).isEqualTo(401);
+        assertThat(endpoint.execute(token, other, request).getStatusCode().value()).isEqualTo(401);
+        assertThat(endpoint.execute(null, actor, request).getStatusCode().value()).isEqualTo(401);
+        var permitted = endpoint.execute(token, actor, request);
+        assertThat(permitted.getStatusCode().value()).isEqualTo(200);
+        assertThat(permitted.getBody().getData()).isNotEmpty().extracting(row -> row.get("user_id")).containsOnly(user);
+
+        owner.changeStatus(UserStatus.inactive);
+        assertThat(endpoint.execute(token, actor, request).getStatusCode().value()).isEqualTo(401);
     }
 
     private AiToolRequest billingRequest(String userId, Map<String, Object> args) {
