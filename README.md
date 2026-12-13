@@ -169,7 +169,7 @@ FRONTEND_PROXY_TARGET=http://localhost:8080 VITE_BACKEND_BASE_URL=/api npx vite
 
 ### AI 서비스 없이 띄우기
 
-`AI_FASTAPI_BASE_URL`을 비워 두면 AI 서비스 없이 백엔드가 정상 기동하고, 위 화면(방·예약·룸서비스·관리자)이 모두 동작한다. 챗봇·AI 추천·점검 분석·문서 생성처럼 AI 서비스를 부르는 기능은 응답을 받지 못한다. 확인한 것: AI 없이 기동 성공. 챗봇 응답은 확인하지 않았다(`POST /api/ai/chat`이 데모 DB에서 HTTP 500을 돌려주는 것을 보았다). 챗봇까지 띄우려면 [uniplace-ai](https://github.com/Dev-Forge-Regime/uniplace-ai)를 따로 실행하고 `AI_FASTAPI_BASE_URL`·`AI_INTERNAL_TOKEN`을 맞춘다. 그 서비스는 이 문서를 쓰며 실행해 보지 않았다.
+`AI_FASTAPI_BASE_URL`을 비워 두면 AI 서비스 없이 백엔드가 정상 기동하고, 위 화면(방·예약·룸서비스·관리자)이 모두 동작한다. 챗봇·AI 추천·점검 분석·문서 생성처럼 AI 서비스를 부르는 기능은 응답을 받지 못한다. 확인한 것: AI 없이 기동 성공. 챗봇 응답은 확인하지 않았다(`POST /api/ai/chat`이 공지를 문맥으로 읽을 때 정렬 열 이름 때문에 HTTP 500을 내던 문제는 main의 #57에서 고쳤다). 챗봇까지 띄우려면 [uniplace-ai](https://github.com/Dev-Forge-Regime/uniplace-ai)를 따로 실행하고 `AI_FASTAPI_BASE_URL`·`AI_INTERNAL_TOKEN`을 맞춘다. 그 서비스는 이 문서를 쓰며 실행해 보지 않았다.
 
 ### 테스트
 
