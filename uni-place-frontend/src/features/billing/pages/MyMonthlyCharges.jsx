@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import Modal from '../../../shared/components/Modal/Modal';
 import PaymentOptionPanel from '../../payment/components/PaymentOptionPanel';
 import { contractApi } from '../../contract/api/contractApi';
@@ -10,7 +11,8 @@ const CONTRACT_FILTERS = [
   { key: 'ended', label: '계약 만료' },
 ];
 
-const BILLING_FILTERS = [  { key: 'unpaid', label: '미납내역' },
+const BILLING_FILTERS = [
+  { key: 'unpaid', label: '미납내역' },
   { key: 'paid', label: '결제 완료' },
   { key: 'overdue', label: '연체 내역' },
 ];
@@ -101,6 +103,19 @@ function sortByBillingDtAsc(list) {
   );
 }
 
+function isPayableCharge(charge) {
+  const status = String(charge?.chargeSt || '').toLowerCase();
+  const price = Number(charge?.price);
+  return (
+    (status === 'unpaid' || status === 'overdue') &&
+    charge.paymentId == null &&
+    Number.isSafeInteger(charge.chargeId) &&
+    charge.chargeId > 0 &&
+    Number.isSafeInteger(price) &&
+    price > 0
+  );
+}
+
 function toStatusKey(contractStatus) {
   const key = String(contractStatus || '').toLowerCase();
   if (key === 'active' || key === 'approved' || key === 'requested') return 'ongoing';
@@ -116,28 +131,21 @@ function summarizeContract(contract, charges, now) {
     contractStart && now ? monthDiff(toMonthStart(contractStart), toMonthStart(now)) + 1 : 0;
   const scheduledMonths = Math.max(0, Math.min(totalMonths, elapsedMonthsRaw));
 
-  const rentChargesAll = Array.isArray(charges)
-    ? charges.filter(
-        (c) =>
-          String(c?.chargeType || '').toLowerCase() === 'rent' ||
-          !hasText(c?.chargeType)
-      )
-    : [];
-
   const rentCharges = sortByBillingDtAsc(
-    rentChargesAll.length ? rentChargesAll : Array.isArray(charges) ? charges : []
+    charges.filter(
+      (c) =>
+        String(c?.chargeType || '').toLowerCase() === 'rent' ||
+        !hasText(c?.chargeType)
+    )
   );
 
   const paidCharges = rentCharges.filter(
     (c) => String(c?.chargeSt || '').toLowerCase() === 'paid'
   );
-  const unpaidCharges = rentCharges.filter(
-    (c) => String(c?.chargeSt || '').toLowerCase() === 'unpaid'
-  );
   const overdueCharges = rentCharges.filter(
     (c) => String(c?.chargeSt || '').toLowerCase() === 'overdue'
   );
-  const payableCharges = sortByBillingDtAsc([...unpaidCharges]);
+  const payableCharges = rentCharges.filter(isPayableCharge);
 
   const paidMonths = paidCharges.length;
   const remainingMonths = Math.max(0, totalMonths - paidMonths);
@@ -175,10 +183,9 @@ function summarizeContract(contract, charges, now) {
     billingMonth: targetBillingMonth,
     statusKey,
     statusLabel,
-    monthlyRent: Number(contract.rentPrice || 0),
+    monthlyRent: firstPayable?.price ?? contract.rentPrice,
     maxPlan: Math.min(remainingMonths, payableCharges.length),
-    payableChargeIds: payableCharges.map((c) => c.chargeId).filter(Boolean),
-    selected: false,
+    payableCharges,
     payPlan: 0,
     contractStart: contract?.contractStart || '-',
     contractEnd: contract?.contractEnd || '-',
@@ -186,6 +193,7 @@ function summarizeContract(contract, charges, now) {
 }
 
 export default function MyMonthlyCharges({ focusContractId = null }) {
+  const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [rows, setRows] = useState([]);
@@ -213,18 +221,34 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
         contracts.map(async (contract) => {
           try {
             const charges = await billingApi.listByContract(contract.contractId);
-            return [contract.contractId, Array.isArray(charges) ? charges : []];
+            return [contract.contractId, Array.isArray(charges) ? charges : null];
           } catch {
-            return [contract.contractId, []];
+            return [contract.contractId, null];
           }
         })
       );
       const chargeMap = new Map(chargeResults);
       const now = new Date();
 
-      const nextRows = contracts.map((contract) =>
-        summarizeContract(contract, chargeMap.get(contract.contractId), now)
-      );
+      const nextRows = contracts.map((contract) => {
+        const charges = chargeMap.get(contract.contractId);
+        const row = summarizeContract(contract, charges ?? [], now);
+        if (!charges) {
+          return {
+            ...row,
+            selected: false,
+            statusKey: 'unknown',
+            statusLabel: '청구 조회 실패',
+            monthProgress: '-',
+            billingMonth: '-',
+            monthlyRent: null,
+          };
+        }
+        return {
+          ...row,
+          selected: row.maxPlan > 0 && row.contractId === Number(focusContractId),
+        };
+      });
       setRows(nextRows);
     } catch (e) {
       setError(e?.message || '월세 정보를 불러오지 못했습니다.');
@@ -232,7 +256,7 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [focusContractId]);
 
   useEffect(() => {
     loadData();
@@ -246,36 +270,25 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
     return () => clearInterval(timer);
   }, [loadData, payOpen, qrItems.length]);
 
-  useEffect(() => {
-    if (!focusContractId) return;
-    const targetId = Number(focusContractId);
-    if (!Number.isFinite(targetId) || targetId <= 0) return;
-    setRows((prev) =>
-      prev.map((row) =>
-        row.contractId === targetId ? { ...row, selected: true } : row
-      )
-    );
-  }, [focusContractId]);
-
   const shownRows = useMemo(() => {
     return rows.filter((row) => {
       if (contractFilter.size > 0 && !contractFilter.has(row.contractStatusKey)) {
         return false;
       }
-      if (billingFilter.size > 0) {        if (!billingFilter.has(row.statusKey)) {
-          return false;
-        }
+      if (billingFilter.size > 0 && !billingFilter.has(row.statusKey)) {
+        return false;
       }
       return true;
     });
   }, [rows, contractFilter, billingFilter]);
 
-  const totalAmount = useMemo(
-    () =>
-      shownRows
-        .filter((row) => row.selected)
-        .reduce((sum, row) => sum + row.payPlan * row.monthlyRent, 0),
-    [shownRows]
+  const selectedRows = shownRows.filter((row) => row.selected && row.payPlan > 0);
+  const selectedCharges = selectedRows.flatMap((row) =>
+    row.payableCharges.slice(0, row.payPlan)
+  );
+  const totalAmount = selectedCharges.reduce(
+    (sum, charge) => sum + Number(charge.price),
+    0
   );
 
   const toggleContractFilter = (key) => {
@@ -310,21 +323,8 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
     });
   };
 
-  const selectedRows = shownRows.filter((row) => row.selected && row.payPlan > 0);
-
   const openPay = () => {
-    const payableRemain = shownRows.reduce(
-      (sum, row) => sum + Number(row.maxPlan || 0),
-      0
-    );
-    if (payableRemain <= 0) {
-      setPayError(
-        '모든 월세를 납부하셨습니다. 더이상 지불하실 수 없습니다.'
-      );
-      return;
-    }
-
-    if (selectedRows.length === 0) {
+    if (selectedCharges.length === 0) {
       setPayError('결제할 항목을 선택하고 지불 예정 횟수를 1 이상으로 설정해주세요.');
       return;
     }
@@ -335,6 +335,7 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
   };
 
   const handleProviderPayment = async (provider) => {
+    if (loading || payLoading || !selectedCharges.length) return;
     const providerMap = {
       kakao: 'KAKAO',
       naver: 'NAVER',
@@ -342,7 +343,7 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
     };
     const providerCode = providerMap[String(provider || '').toLowerCase()];
     if (!providerCode) {
-      setPayError('Selected method is not ready yet.');
+      setPayError('선택한 결제 수단을 사용할 수 없습니다.');
       return;
     }
 
@@ -350,28 +351,7 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
     setPayError('');
     setQrItems([]);
     try {
-      const selectedChargeIds = [];
-      const titleParts = [];
-
-      for (const row of selectedRows) {
-        const needed = row.payPlan;
-        const available = row.payableChargeIds.length;
-        if (Number(row.maxPlan || 0) <= 0) {
-          throw new Error(
-            '모든 월세를 납부하셨습니다. 더이상 지불하실 수 없습니다.'
-          );
-        }
-        if (needed > available) {
-          throw new Error(
-            `${row.buildingNm} ${row.roomNo}호는 현재 ${available}개월분만 청구 생성되어 결제할 수 있습니다.`
-          );
-        }
-        titleParts.push(`${row.buildingNm} ${row.roomNo}호 ${needed}개월`);
-        for (let i = 0; i < needed; i += 1) {
-          selectedChargeIds.push(row.payableChargeIds[i]);
-        }
-      }
-
+      const selectedChargeIds = selectedCharges.map((charge) => charge.chargeId);
       const pay = await billingApi.prepareMonthlyBatch(selectedChargeIds, providerCode);
       const openUrl =
         pay?.redirectPcUrl || pay?.redirectMobileUrl || pay?.redirectAppUrl;
@@ -380,7 +360,7 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
       }
       window.location.href = openUrl;
     } catch (e) {
-      setPayError(e?.message || '카카오페이 QR 생성에 실패했습니다.');
+      setPayError(e?.message || '월세 결제 준비에 실패했습니다.');
     } finally {
       setPayLoading(false);
     }
@@ -388,6 +368,9 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
 
   return (
     <section className={styles.wrap}>
+      {searchParams.get('payment') === 'pending' && (
+        <p role="status" className={styles.stateBox}>결제사에서 승인 여부를 확인 중입니다. 잠시 뒤 청구 내역을 새로고침해 주세요.</p>
+      )}
       <div className={styles.filterBox}>
         <div className={styles.filterGroup}>
           <strong>계약 필터</strong>
@@ -446,6 +429,8 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
                     <td>
                       <input
                         type="checkbox"
+                        aria-label={`${row.buildingNm} ${row.roomNo}호 월세 선택`}
+                        disabled={row.maxPlan === 0}
                         checked={row.selected}
                         onChange={(e) =>
                           setRowValue(row.contractId, (current) => ({
@@ -468,6 +453,8 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
                       <div className={styles.stepper}>
                         <button
                           type="button"
+                          aria-label="납부 개월 수 줄이기"
+                          disabled={row.payPlan === 0}
                           onClick={() => updatePlan(row, -1)}
                         >
                           {'<'}
@@ -475,6 +462,8 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
                         <span>{row.payPlan}</span>
                         <button
                           type="button"
+                          aria-label="납부 개월 수 늘리기"
+                          disabled={row.payPlan >= row.maxPlan}
                           onClick={() => updatePlan(row, 1)}
                         >
                           {'>'}
@@ -482,7 +471,7 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
                       </div>
                       <div className={styles.maxText}>최대 {row.maxPlan}</div>
                     </td>
-                    <td>{formatMoney(row.monthlyRent)}</td>
+                    <td>{row.monthlyRent == null ? '-' : formatMoney(row.monthlyRent)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -499,7 +488,12 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
           {payError && <div className={styles.errorBox}>{payError}</div>}
 
           <div className={styles.payRow}>
-            <button type="button" className={styles.payBtn} onClick={openPay}>
+            <button
+              type="button"
+              className={styles.payBtn}
+              disabled={!shownRows.some((row) => row.maxPlan > 0)}
+              onClick={openPay}
+            >
               결제하기
             </button>
           </div>
@@ -520,21 +514,11 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
             결제 예정 금액: <strong>{formatMoney(totalAmount)}</strong>
           </div>
 
-          {false && (
-          <button
-            type="button"
-            className={styles.kakaoBtn}
-            onClick={() => handleProviderPayment('kakao')}
-            disabled={payLoading}
-          >
-            {payLoading ? 'QR 생성 중..' : '카카오페이'}
-          </button>
-          )}
           <PaymentOptionPanel
             options={PAYMENT_OPTIONS}
             selectedOption={payMethod}
             amountText={formatMoney(totalAmount)}
-            subtitle={`${selectedRows.length} contracts selected`}
+            subtitle={`선택한 계약 ${selectedRows.length}건 · 월세 청구 ${selectedCharges.length}건`}
             loading={payLoading}
             error={payError}
             onSelect={(method) => {
@@ -548,7 +532,15 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
             confirmLabel="선택한 수단으로 결제"
           />
 
-          <button type="button" className={styles.refreshMiniBtn} onClick={loadData}>
+          <button
+            type="button"
+            className={styles.refreshMiniBtn}
+            disabled={payLoading}
+            onClick={() => {
+              setPayOpen(false);
+              loadData();
+            }}
+          >
             결제 상태 새로고침
           </button>
 
