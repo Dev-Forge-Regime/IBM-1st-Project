@@ -62,7 +62,7 @@
 | `DB` | 23 / 24 |
 | `AI`(이전 전) | 47 / 125 |
 
-- 이 기간 `uni-place-backend`·`uni-place-frontend`는 이주용(백엔드 161·프런트 159), 황현지(72·57), 이정빈(49·67)도 많은 커밋을 했다(위 표와 달리 이 숫자는 `main` 전체 이력 기준이고, 4월 이후 커밋은 모두 내 것이라 사실상 v1 기간의 숫자다).
+- 이 기간 다른 작성자 계정의 커밋(같은 기준, 병합 제외, 경로별): `uni-place-backend`는 `이주용` 112, `hwangza125` 43, `jungbin845`·`jungbin` 43. `uni-place-frontend`는 `이주용` 114, `hwangza125` 34, `jungbin845`·`jungbin` 51. 내 커밋과 합치면 표의 전체(324, 305)와 같다. 계정과 팀원의 대응(`hwangza125`=황현지, `jungbin845`·`jungbin`=이정빈)은 계정 이름으로 짐작한 것이다.
 - v1 커밋 메시지로 확인되는 내 작업(일부): 결제 연동, 알림·커뮤니티·관리자 화면 수정, OAuth2 소셜 로그인, Flyway 마이그레이션 시작, CI/CD와 Kubernetes 배포 구성, AI 서비스 초기 구성.
 
 **v1 이후 단독 정비 (2026-04-10 ~ 2026-12-07)** — 66 / 66. 경로별(내 커밋 / 전체): `uni-place-backend` 46 / 46, `uni-place-frontend` 43 / 43, `deploy` 7 / 7, `.github` 6 / 6, `AI` 2 / 2.
