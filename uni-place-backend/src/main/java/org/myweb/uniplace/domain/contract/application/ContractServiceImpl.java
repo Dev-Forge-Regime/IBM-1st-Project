@@ -1,9 +1,12 @@
 package org.myweb.uniplace.domain.contract.application;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.myweb.uniplace.domain.contract.api.dto.request.ContractAdminSearchRequest;
 import org.myweb.uniplace.domain.contract.api.dto.request.ContractCreateRequest;
@@ -37,6 +40,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.myweb.uniplace.global.slack.SlackNotificationService;
 
@@ -59,6 +63,7 @@ public class ContractServiceImpl implements ContractService {
     private final ContractImageService contractImageService;
     private final NotificationService notificationService;
     private final SlackNotificationService slackNotificationService;
+    private final Clock clock;
 
     private String currentUserId() {
         var authentication = SecurityContextHolder.getContext().getAuthentication();
@@ -69,6 +74,7 @@ public class ContractServiceImpl implements ContractService {
     }
 
     @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ContractResponse createContract(ContractCreateRequest request) {
         String userId = currentUserId();
         validateContractPeriod(request.getContractStart(), request.getContractEnd());
@@ -76,7 +82,8 @@ public class ContractServiceImpl implements ContractService {
         User user = userRepository.findById(userId)
             .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
 
-        Room room = roomRepository.findById(request.getRoomId())
+        // Lock the same room row as tour bookings before checking and reserving its dates.
+        Room room = roomRepository.findByIdForTourBooking(request.getRoomId())
             .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
 
         if (room.isDeleted()) throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
@@ -202,6 +209,10 @@ public class ContractServiceImpl implements ContractService {
                     && !c.getContractStart().isAfter(today)) {
                 targetStatus = ContractStatus.active;
             }
+            if (targetStatus == ContractStatus.active
+                    && (today.isBefore(c.getContractStart()) || today.isAfter(c.getContractEnd()))) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST);
+            }
 
             justApproved = (targetStatus == ContractStatus.approved && prevStatus != ContractStatus.approved);
             justActivated = (targetStatus == ContractStatus.active && prevStatus != ContractStatus.active);
@@ -210,7 +221,7 @@ public class ContractServiceImpl implements ContractService {
             c.setContractSt(targetStatus);
 
             if ((justApproved || justActivated) && c.getSignAt() == null) {
-                c.setSignAt(LocalDateTime.now(KST));
+                c.setSignAt(LocalDateTime.now(clock.withZone(KST)));
             }
         }
 
@@ -242,6 +253,9 @@ public class ContractServiceImpl implements ContractService {
 
         if (justDeactivatedFromActive) {
             applyDeactivationEffects(c, targetStatus, true);
+        }
+        if (justActivated || justDeactivatedFromActive) {
+            refreshRoomOccupancy(Set.of(c.getRoom()), today);
         }
 
         if ((justApproved || justActivated) && c.getContractPdfFileId() == null) {
@@ -296,13 +310,15 @@ public class ContractServiceImpl implements ContractService {
         LocalDate today = todayKst();
         log.info("[ContractScheduler] transition start today={}", today);
 
+        Set<Room> changedRooms = new LinkedHashSet<>();
         List<Contract> toActivate = contractRepository.findForAutoActivate(ContractStatus.approved, today);
         for (Contract c : toActivate) {
             if (c.getContractSt() != ContractStatus.approved) continue;
             c.setContractSt(ContractStatus.active);
-            if (c.getSignAt() == null) c.setSignAt(LocalDateTime.now(KST));
+            if (c.getSignAt() == null) c.setSignAt(LocalDateTime.now(clock.withZone(KST)));
             c = contractRepository.save(c);
             applyActivationEffects(c, false);
+            changedRooms.add(c.getRoom());
             log.info("[ContractScheduler] approved->active contractId={} userId={}", c.getContractId(),
                 c.getUser() != null ? c.getUser().getUserId() : null);
         }
@@ -313,11 +329,29 @@ public class ContractServiceImpl implements ContractService {
             c.setContractSt(ContractStatus.ended);
             c = contractRepository.save(c);
             applyDeactivationEffects(c, ContractStatus.ended, false);
+            changedRooms.add(c.getRoom());
             log.info("[ContractScheduler] active->ended contractId={} userId={}", c.getContractId(),
                 c.getUser() != null ? c.getUser().getUserId() : null);
         }
 
+        refreshRoomOccupancy(changedRooms, today);
         log.info("[ContractScheduler] transition done activateCount={} endCount={}", toActivate.size(), toEnd.size());
+    }
+
+    // A move-out and move-in can affect the same managed room in one transaction.
+    private void refreshRoomOccupancy(Set<Room> rooms, LocalDate today) {
+        if (rooms.isEmpty()) return;
+        Set<Integer> occupied = contractRepository.findOccupiedRoomIds(
+            rooms.stream().map(Room::getRoomId).toList(), today);
+        for (Room room : rooms) {
+            RoomStatus status = room.getRoomSt();
+            if (room.isDeleted() || status == RoomStatus.repair || status == RoomStatus.cleaning) continue;
+            if (occupied.contains(room.getRoomId())) {
+                room.setRoomSt(RoomStatus.contracted);
+            } else if (status == RoomStatus.contracted) {
+                room.setRoomSt(RoomStatus.available);
+            }
+        }
     }
 
     private void applyActivationEffects(Contract c, boolean notifyUser) {
@@ -338,13 +372,6 @@ public class ContractServiceImpl implements ContractService {
                 );
                 log.info("[Resident] created contractId={} userId={}", c.getContractId(), userId);
             }
-        }
-
-        if (c.getRoom() != null) {
-            Room room = c.getRoom();
-            room.setRoomSt(RoomStatus.contracted);
-            roomRepository.save(room);
-            log.info("[Room] set contracted contractId={} roomId={}", c.getContractId(), room.getRoomId());
         }
 
         if (c.getUser() != null && c.getUser().getUserRole() == UserRole.user) {
@@ -370,14 +397,6 @@ public class ContractServiceImpl implements ContractService {
                 safeNotify(userId, NotificationType.CONTRACT_CAN.name(),
                     "계약 상태가 변경되었습니다. 상태: " + newStatus.name() + ", 계약 번호: " + c.getContractId());
             }
-        }
-
-        if (c.getRoom() != null) {
-            Room room = c.getRoom();
-            room.setRoomSt(RoomStatus.available);
-            roomRepository.save(room);
-            log.info("[Room] set available contractId={} roomId={} status={}",
-                c.getContractId(), room.getRoomId(), newStatus);
         }
 
         if (c.getUser() != null && c.getUser().getUserRole() == UserRole.tenant) {
@@ -413,7 +432,7 @@ public class ContractServiceImpl implements ContractService {
     }
 
     private LocalDate todayKst() {
-        return LocalDate.now(KST);
+        return LocalDate.now(clock.withZone(KST));
     }
 
     private void safeNotify(String userId, String code, String msg) {
