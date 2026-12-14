@@ -4,7 +4,7 @@ package org.myweb.uniplace.domain.property.api.admin;
 import org.myweb.uniplace.domain.property.api.dto.request.RoomCreateRequest;
 import org.myweb.uniplace.domain.property.api.dto.request.RoomStatusUpdateRequest;
 import org.myweb.uniplace.domain.property.api.dto.request.RoomUpdateRequest;
-import org.myweb.uniplace.domain.property.api.dto.response.RoomDetailResponse;
+import org.myweb.uniplace.domain.property.api.dto.response.AdminRoomDetailResponse;
 import org.myweb.uniplace.domain.property.application.RoomService;
 import org.myweb.uniplace.global.response.ApiResponse;
 
@@ -22,17 +22,17 @@ public class AdminRoomController {
     private final RoomService roomService;
 
     @GetMapping("/{roomId}")
-    public ApiResponse<RoomDetailResponse> detail(@PathVariable("roomId") Integer roomId) {
+    public ApiResponse<AdminRoomDetailResponse> detail(@PathVariable("roomId") Integer roomId) {
         return ApiResponse.ok(roomService.getRoomForAdmin(roomId));
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ApiResponse<RoomDetailResponse> create(@Validated @ModelAttribute RoomCreateRequest request) {
+    public ApiResponse<AdminRoomDetailResponse> create(@Validated @ModelAttribute RoomCreateRequest request) {
         return ApiResponse.ok(roomService.createRoom(request));
     }
 
     @PutMapping(value = "/{roomId}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ApiResponse<RoomDetailResponse> update(
+    public ApiResponse<AdminRoomDetailResponse> update(
             @PathVariable("roomId") Integer roomId,
             @Validated @ModelAttribute RoomUpdateRequest request
     ) {

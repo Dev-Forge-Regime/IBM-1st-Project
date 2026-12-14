@@ -12,6 +12,7 @@ import org.myweb.uniplace.domain.file.application.FileService;
 import org.myweb.uniplace.domain.file.domain.enums.FileRefType;
 import org.myweb.uniplace.domain.property.api.dto.request.BuildingCreateRequest;
 import org.myweb.uniplace.domain.property.api.dto.request.BuildingUpdateRequest;
+import org.myweb.uniplace.domain.property.api.dto.response.AdminBuildingDetailResponse;
 import org.myweb.uniplace.domain.property.api.dto.response.BuildingDetailResponse;
 import org.myweb.uniplace.domain.property.api.dto.response.BuildingSummaryResponse;
 import org.myweb.uniplace.domain.property.domain.entity.Building;
@@ -55,12 +56,12 @@ public class BuildingServiceImpl implements BuildingService {
 
     @Override
     @Transactional(readOnly = true)
-    public BuildingDetailResponse getBuildingForAdmin(Integer buildingId) {
+    public AdminBuildingDetailResponse getBuildingForAdmin(Integer buildingId) {
         Building building = buildingRepository.findById(buildingId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.BUILDING_NOT_FOUND));
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.BUILDING.dbValue(), buildingId);
-        return BuildingDetailResponse.fromEntityForAdmin(building, files);
+        return AdminBuildingDetailResponse.fromEntity(building, files);
     }
 
     @Override
@@ -109,7 +110,7 @@ public class BuildingServiceImpl implements BuildingService {
     }
 
     @Override
-    public BuildingDetailResponse createBuilding(BuildingCreateRequest request) {
+    public AdminBuildingDetailResponse createBuilding(BuildingCreateRequest request) {
         List<Building> existing = buildingRepository.findByBuildingNmAndDeleteYn(request.getBuildingNm(), "N");
         if (existing != null && !existing.isEmpty()) {
             throw new BusinessException(ErrorCode.BUILDING_DUPLICATE);
@@ -142,18 +143,18 @@ public class BuildingServiceImpl implements BuildingService {
 
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.BUILDING.dbValue(), saved.getBuildingId());
-        return BuildingDetailResponse.fromEntityForAdmin(saved, files);
+        return AdminBuildingDetailResponse.fromEntity(saved, files);
     }
 
     @Override
-    public BuildingDetailResponse updateBuilding(Integer buildingId, BuildingUpdateRequest request) {
+    public AdminBuildingDetailResponse updateBuilding(Integer buildingId, BuildingUpdateRequest request) {
         Building building = buildingRepository.findByBuildingIdAndDeleteYn(buildingId, "N")
                 .orElseThrow(() -> new BusinessException(ErrorCode.BUILDING_NOT_FOUND));
 
         if (request == null) {
             List<FileResponse> files =
                     fileService.getActiveFiles(FileRefType.BUILDING.dbValue(), buildingId);
-            return BuildingDetailResponse.fromEntityForAdmin(building, files);
+            return AdminBuildingDetailResponse.fromEntity(building, files);
         }
 
         String newNm = request.getBuildingNm();
@@ -202,7 +203,7 @@ public class BuildingServiceImpl implements BuildingService {
         Building saved = buildingRepository.save(building);
         List<FileResponse> files =
                 fileService.getActiveFiles(FileRefType.BUILDING.dbValue(), buildingId);
-        return BuildingDetailResponse.fromEntityForAdmin(saved, files);
+        return AdminBuildingDetailResponse.fromEntity(saved, files);
     }
 
     @Override

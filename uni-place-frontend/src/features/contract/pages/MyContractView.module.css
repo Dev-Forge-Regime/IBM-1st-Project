@@ -127,6 +127,12 @@
 .imgCloseBtn { width:30px; height:30px; display:flex; align-items:center; justify-content:center; background:none; border:1px solid #e8e2d6; cursor:pointer; font-size:13px; color:#9a9080; transition:background .15s, color .15s; }
 .imgCloseBtn:hover { background:#ede8df; color:#1a1a1a; }
 .imgScrollArea { overflow-y:auto; flex:1; padding:16px; background:#f5f2ec; display:flex; flex-direction:column; align-items:center; }
+.contractPdf {
+  width: 100%;
+  min-height: min(70vh, 720px);
+  border: 0;
+}
+
 .contractImg { width:100%; max-width:640px; height:auto; box-shadow:0 4px 20px rgba(0,0,0,.15); display:block; }
 .imgLoadError { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:60px 20px; color:#9a9080; font-size:13.5px; }
 .imgLoadError span { font-size:36px; }

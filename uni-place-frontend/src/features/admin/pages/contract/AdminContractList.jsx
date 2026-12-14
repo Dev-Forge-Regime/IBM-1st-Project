@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { adminApi } from '../../api/adminApi';
-import { withApiPrefix } from '../../../../app/http/apiBase';
+import { downloadDocument } from '../../../chat/api/downloadDocument';
 import styles from '../reservation/AdminReservation.module.css';
 
 const CONTRACT_STATUS_OPTIONS = [
@@ -22,6 +22,33 @@ const STATUS_LABELS = {
   ended: { label: '\uC885\uB8CC', cls: styles.badgeCompleted },
   cancelled: { label: '\uCDE8\uC18C', cls: styles.badgeCancelled },
 };
+
+function ContractDownloadButton({ fileId, children }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+
+  async function save() {
+    setSaving(true);
+    setError(false);
+    try {
+      await downloadDocument(`/files/admin/${fileId}/download`);
+    } catch {
+      setError(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!fileId) return '-';
+  return (
+    <>
+      <button type="button" className={styles.actionBtn} onClick={save} disabled={saving}>
+        {saving ? '다운로드 중…' : children}
+      </button>
+      {error && <span role="alert"> 계약서를 다운로드할 수 없습니다.</span>}
+    </>
+  );
+}
 
 function StatusBadge({ status }) {
   const key = String(status ?? '')
@@ -407,18 +434,7 @@ export default function AdminContractList() {
                   </td>
 
                   <td>
-                    {c.contractPdfUrl ? (
-                      <a
-                        href={withApiPrefix(c.contractPdfUrl)}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{ textDecoration: 'underline' }}
-                      >
-                        다운로드
-                      </a>
-                    ) : (
-                      '-'
-                    )}
+                    <ContractDownloadButton fileId={c.contractPdfFileId}>다운로드</ContractDownloadButton>
                   </td>
 
                   <td>
@@ -540,18 +556,7 @@ export default function AdminContractList() {
                       <div className={styles.detailRow}>
                         <span className={styles.detailLabel}>계약서</span>
                         <span className={styles.detailValue}>
-                          {detail.contractPdfUrl ? (
-                            <a
-                              href={withApiPrefix(detail.contractPdfUrl)}
-                              target="_blank"
-                              rel="noreferrer"
-                              style={{ textDecoration: 'underline' }}
-                            >
-                              다운로드
-                            </a>
-                          ) : (
-                            '-'
-                          )}
+                          <ContractDownloadButton fileId={detail.contractPdfFileId}>계약서 다운로드</ContractDownloadButton>
                         </span>
                       </div>
                     </div>
