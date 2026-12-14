@@ -65,8 +65,9 @@ public class SecurityConfig {
                 .requestMatchers("/auth/check-nickname").permitAll()
                 .requestMatchers("/auth/oauth2/kakao/complete").permitAll()
                 .requestMatchers("/auth/oauth2/google/complete").permitAll()
-                // AI 엔드포인트: 어드민 챗봇은 ADMIN 전용, 나머지는 permitAll
-                .requestMatchers("/ai/chat/admin-chatbot", "/ai/admin/stock-alerts").hasRole("ADMIN")
+                .requestMatchers("/ai/chat/admin-chatbot", "/ai/admin/stock-alerts")
+                        .access((authentication, context) ->
+                                new AuthorizationDecision(currentAdministrator.matches(authentication.get().getPrincipal())))
                 .requestMatchers(HttpMethod.GET, "/ai/payment/order-form/download/**").authenticated()
                 .requestMatchers("/ai/payment/order-form",
                         "/ai/payment/order-form/requests/**",
