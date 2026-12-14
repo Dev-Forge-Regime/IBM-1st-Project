@@ -145,6 +145,7 @@ public enum ErrorCode {
 
     // ===== 추가 본 ===========
     INSPECTION_NOT_FOUND(HttpStatus.NOT_FOUND, "INSPECTION_404", "점검 기록을 찾을 수 없습니다."),
+    INSPECTION_REQUEST_CONFLICT(HttpStatus.CONFLICT, "INSPECTION_409_REQUEST", "같은 요청 번호로 다른 점검을 등록할 수 없습니다."),
     INSPECTION_INVALID_IMAGE(HttpStatus.BAD_REQUEST, "INSPECTION_400", "점검 사진을 읽을 수 없습니다. JPEG, PNG, GIF 또는 WebP 사진을 확인해 주세요."),
     INSPECTION_IMAGE_TOO_LARGE(HttpStatus.PAYLOAD_TOO_LARGE, "INSPECTION_413", "점검 사진은 10MB 이하, 2천만 픽셀 이하여야 합니다."),
     INSPECTION_INVALID_BASELINE(HttpStatus.CONFLICT, "INSPECTION_409", "이전 점검 사진을 읽을 수 없습니다. 이전 점검 기록의 사진을 확인해 주세요."),

@@ -29,6 +29,7 @@ public class InspectionDetailResponse {
 
     private BigDecimal  changePercent;
     private String      inspectionStatus;
+    private String      analysisId;
     private String      inspectionMemo;
     private String      aiSummary;
     private List<MaintenanceTicketResponse> tickets;
@@ -59,6 +60,7 @@ public class InspectionDetailResponse {
                 .diffFileViewUrl(diffViewUrl)
                 .changePercent(inspection.getChangePercent())
                 .inspectionStatus(inspection.getInspectionStatus().name())
+                .analysisId(inspection.getAnalysisId())
                 .inspectionMemo(inspection.getInspectionMemo())
                 .aiSummary(inspection.getAiSummary())
                 .tickets(tickets)

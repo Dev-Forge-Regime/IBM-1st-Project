@@ -1,11 +1,13 @@
 """Exercise the document and administrator paths through the real Spring HTTP API."""
 
 import argparse
+from base64 import b64decode
 import hashlib
 import io
 import json
 from pathlib import Path
 import re
+from time import monotonic, sleep
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -16,11 +18,12 @@ class Service:
     def __init__(self, base: str):
         self.base = base.rstrip("/")
 
-    def request(self, path: str, *, token: str | None = None, data: dict | None = None, status: int = 200) -> bytes:
-        headers = {"Content-Type": "application/json"} if data is not None else {}
+    def request(self, path: str, *, token: str | None = None, data: dict | bytes | None = None,
+                status: int = 200, content_type: str = "application/json") -> bytes:
+        headers = {"Content-Type": content_type} if data is not None else {}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        body = json.dumps(data).encode() if data is not None else None
+        body = json.dumps(data).encode() if isinstance(data, dict) else data
         try:
             with urlopen(Request(self.base + path, headers=headers, data=body), timeout=40) as response:
                 if response.status != status:
@@ -107,6 +110,54 @@ def verify_creation(service: Service, state: Path) -> None:
     print("Spring committed the notice and the workbook remained downloadable after response loss")
 
 
+PHOTO = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+INSPECTIONS = "/api/admin/inspections"
+
+
+def submit_photo(service: Service, admin: str, key: str) -> dict:
+    fields = {"spaceType": "building", "spaceId": "1", "requestId": key}
+    parts = [f'--fixture\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+             for name, value in fields.items()]
+    parts.append(b'--fixture\r\nContent-Disposition: form-data; name="afterImage"; filename="sample.png"\r\n'
+                 b'Content-Type: image/png\r\n\r\n' + PHOTO + b'\r\n--fixture--\r\n')
+    return service.data(INSPECTIONS + "?async=true", token=admin, status=202, data=b"".join(parts),
+                        content_type="multipart/form-data; boundary=fixture")
+
+
+def wait_for_result(service: Service, admin: str, key: str, expected: str) -> dict:
+    deadline = monotonic() + 40
+    while monotonic() < deadline:
+        result = service.data(f"{INSPECTIONS}/requests/{key}", token=admin)
+        status = result["inspectionStatus"]
+        if status not in ("analysis_pending", "analysis_running"):
+            if status != expected or result["tickets"]:
+                raise AssertionError(f"Unexpected inspection result {status}, expected {expected} with no tickets")
+            return result
+        sleep(0.5)
+    raise AssertionError("Inspection worker did not finish")
+
+
+def verify_inspections(service: Service, admin: str, tenant: str) -> None:
+    first_key, second_key = "1" * 32, "2" * 32
+    first = submit_photo(service, admin, first_key)
+    baseline = wait_for_result(service, admin, first_key, "completed")
+    replay = submit_photo(service, admin, first_key)
+    for field in ("inspectionId", "analysisId", "afterFileId"):
+        if first[field] != baseline[field] or first[field] != replay[field]:
+            raise AssertionError(f"Replaying an inspection changed {field}")
+    submit_photo(service, admin, second_key)
+    result = wait_for_result(service, admin, second_key, "no_change")
+    if result["beforeFileId"] != first["afterFileId"] or result["changePercent"] != 0:
+        raise AssertionError("The saved baseline did not reach the comparison service")
+    for field in ("beforeFileId", "afterFileId", "diffFileId"):
+        path = f"/api/files/{result[field]}/view"
+        service.request(path, token=tenant, status=403)
+        image = service.request(path, token=admin)
+        if not image.startswith(b"\x89PNG") or (field != "diffFileId" and image != PHOTO):
+            raise AssertionError(f"Incorrect photo at {field}")
+    print("Queued inspection, receipt recovery, duplicate upload and unchanged photo comparison passed")
+
+
 def verify_restart(service: Service, state: Path) -> None:
     saved = json.loads(state.read_text(encoding="utf-8"))
     admin = service.login("pair-admin")
@@ -138,6 +189,7 @@ def verify_restart(service: Service, state: Path) -> None:
     if workbook_sha(service.request(saved["summary_link"], token=tenant)) != saved["summary_sha"]:
         raise AssertionError("The existing payment summary link changed after AI replacement")
     print("After AI replacement, repeated confirmation kept one notice and both original downloads")
+    verify_inspections(service, admin, tenant)
 
 
 if __name__ == "__main__":

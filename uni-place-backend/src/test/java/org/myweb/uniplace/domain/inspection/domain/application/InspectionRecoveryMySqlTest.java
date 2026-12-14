@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.myweb.uniplace.domain.file.api.dto.response.FileResponse;
 import org.myweb.uniplace.domain.file.domain.entity.UploadFile;
 import org.myweb.uniplace.domain.inspection.api.dto.request.InspectionCreateRequest;
+import org.myweb.uniplace.domain.inspection.domain.repository.InspectionRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.security.JwtProvider;
@@ -36,6 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -59,6 +61,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {
+        "inspection.analysis.dispatch-enabled=false",
         "storage.type=local", "spring.mail.username=acceptance@example.invalid",
         "spring.mail.password=synthetic-mail-password", "payment.reconcile.enabled=false",
         "spring.config.import=optional:file:/tmp/inspection-test-unset.properties"
@@ -74,9 +77,11 @@ class InspectionRecoveryMySqlTest {
     private static final AtomicInteger CALLS = new AtomicInteger();
     private static final AtomicReference<String> LAST_BODY = new AtomicReference<>();
     private static final AtomicReference<Reply> REPLY = new AtomicReference<>();
+    private static final AtomicReference<PausedReply> PAUSE = new AtomicReference<>();
     private static final HttpServer AI = startAiStub();
 
     @Autowired InspectionService inspections;
+    @Autowired InspectionRepository repository;
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper json;
     @Autowired MockMvc mvc;
@@ -108,15 +113,16 @@ class InspectionRecoveryMySqlTest {
         var original = photo(Color.WHITE);
         var changed = photo(Color.BLACK);
 
+        int records = countInspections();
+        int files = countPhotos();
         REPLY.set(new Reply(400, """
                 {"detail":{"code":"INSPECTION_AFTER_INVALID","message":"사진 오류"}}
                 """));
         assertThatThrownBy(() -> inspections.createInspection(request, original, admin))
                 .isInstanceOfSatisfying(BusinessException.class,
                         failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.INSPECTION_INVALID_IMAGE));
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM inspection", Integer.class)).isZero();
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM files WHERE file_parent_type = 'INSPECTION'", Integer.class))
-                .isZero();
+        assertThat(countInspections()).isEqualTo(records);
+        assertThat(countPhotos()).isEqualTo(files);
 
         REPLY.set(Reply.success(0, true, false, "[]", "기준 사진"));
         var baseline = inspections.createInspection(request, original, admin);
@@ -299,6 +305,215 @@ class InspectionRecoveryMySqlTest {
                 .andExpect(status().isNotFound());
     }
 
+    private int countInspections() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM inspection", Integer.class);
+    }
+
+    private int countPhotos() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM files WHERE file_parent_type = 'INSPECTION'", Integer.class);
+    }
+
+    private String activeAdmin() {
+        return jdbc.queryForObject("""
+                SELECT user_id FROM users WHERE user_role = 'admin' AND user_st = 'active'
+                    AND delete_yn = 'N' ORDER BY user_id LIMIT 1
+                """, String.class);
+    }
+
+    private InspectionCreateRequest request(int space, String id) {
+        var request = new InspectionCreateRequest();
+        request.setSpaceType("building");
+        request.setSpaceId(space);
+        request.setRequestId(id);
+        return request;
+    }
+
+    @Test
+    void simultaneousUploadsShareOneRecordAndDeletedRequestsStayDeleted() throws Exception {
+        String admin = activeAdmin();
+        var request = request(302, "a".repeat(32));
+        var original = photo(Color.ORANGE);
+        int records = countInspections();
+        int files = countPhotos();
+        int calls = CALLS.get();
+        var barrier = new CyclicBarrier(2);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var uploads = executor.invokeAll(java.util.Collections.nCopies(2, () -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return inspections.queueInspection(request, original, admin).getInspectionId();
+            }));
+            var saved = inspections.getByRequestId(admin, request.getRequestId());
+            for (var upload : uploads) {
+                assertThat(upload.get()).isEqualTo(saved.getInspectionId());
+            }
+            assertThat(countInspections()).isEqualTo(records + 1);
+            assertThat(countPhotos()).isEqualTo(files + 1);
+            assertThat(saved.getInspectionStatus()).isEqualTo("analysis_pending");
+            assertThat(saved.getAnalysisId()).matches("[0-9a-f]{32}");
+            assertThat(inspections.cancelAnalysis(saved.getInspectionId(), saved.getAnalysisId()).getInspectionStatus())
+                    .isEqualTo("analysis_cancelled");
+            assertThat(inspections.processNextAnalysis()).isFalse();
+            assertThat(CALLS.get()).isEqualTo(calls);
+            inspections.deleteInspection(saved.getInspectionId());
+            assertThatThrownBy(() -> inspections.queueInspection(request, original, admin))
+                    .isInstanceOfSatisfying(BusinessException.class,
+                            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.INSPECTION_NOT_FOUND));
+            assertThat(countInspections()).isEqualTo(records);
+        }
+    }
+
+    @Test
+    @Transactional
+    void recoversLossByCreatorAndRejectsDifferentUploadsAndRevokedAdministrators() throws Exception {
+        jdbc.update("""
+                INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role)
+                VALUES ('queue-admin', 'Admin', 'queue-admin@example.invalid', 'fixture', '2000-01-01', '01099990055', 'admin')
+                """);
+        String owner = "Bearer " + jwt.createAccessToken("queue-admin", "admin");
+        String other = "Bearer " + jwt.createAccessToken(activeAdmin(), "admin");
+        String key = "b".repeat(32);
+        String root = "/admin/inspections";
+        String lookup = root + "/requests/" + key;
+        mvc.perform(multipart(root).file(photo(Color.WHITE)).param("async", "true")
+                        .param("spaceType", "building").param("spaceId", "303").header("Authorization", owner))
+                .andExpect(status().isBadRequest());
+        var created = mvc.perform(multipart(root).file(photo(Color.WHITE)).param("async", "true")
+                        .param("spaceType", "building").param("spaceId", "303").param("requestId", key)
+                        .header("Authorization", owner))
+                .andExpect(status().isAccepted()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.inspectionStatus").value("analysis_pending")).andReturn();
+        var data = json.readTree(created.getResponse().getContentAsString()).path("data");
+        int id = data.path("inspectionId").asInt();
+        String attempt = data.path("analysisId").asText();
+        String cancel = root + "/" + id + "/analysis/" + attempt + "/cancel";
+        mvc.perform(get(lookup).header("Authorization", owner)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.inspectionId").value(id));
+        mvc.perform(get(lookup).header("Authorization", other)).andExpect(status().isNotFound());
+        mvc.perform(get(lookup)).andExpect(status().isUnauthorized());
+        mvc.perform(multipart(root).file(photo(Color.RED)).param("async", "true")
+                        .param("spaceType", "building").param("spaceId", "303").param("requestId", key)
+                        .header("Authorization", owner)).andExpect(status().isConflict());
+        mvc.perform(multipart(root).file(photo(Color.WHITE)).param("async", "true")
+                        .param("spaceType", "building").param("spaceId", "303").param("requestId", key)
+                        .param("inspectionMemo", "다른 점검").header("Authorization", owner)).andExpect(status().isConflict());
+        mvc.perform(post(cancel).header("Authorization", owner)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.inspectionStatus").value("analysis_cancelled"));
+        String retry = root + "/" + id + "/retry?async=true&analysisId=" + attempt;
+        mvc.perform(post(retry).header("Authorization", owner)).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.inspectionStatus").value("analysis_pending"));
+        jdbc.update("UPDATE users SET user_role = 'tenant' WHERE user_id = 'queue-admin'");
+        entityManager.flush();
+        entityManager.clear();
+        mvc.perform(get(lookup).header("Authorization", owner)).andExpect(status().isForbidden());
+        mvc.perform(post(cancel).header("Authorization", owner)).andExpect(status().isForbidden());
+        mvc.perform(post(retry).header("Authorization", owner)).andExpect(status().isForbidden());
+    }
+
+    private record PausedReply(CountDownLatch started, CountDownLatch resume) {
+        static PausedReply next() {
+            var pause = new PausedReply(new CountDownLatch(1), new CountDownLatch(1));
+            PAUSE.set(pause);
+            return pause;
+        }
+    }
+
+    @Test
+    void lateResultCannotReplaceRetryCreateTicketsOrUploadAnotherComparison() throws Exception {
+        String admin = activeAdmin();
+        REPLY.set(Reply.success(0, true, false, "[]", "기준 사진"));
+        var baseline = inspections.createInspection(request(304, null), photo(Color.WHITE), admin);
+        var pending = inspections.queueInspection(request(304, "c".repeat(32)), photo(Color.BLACK), admin);
+        int id = pending.getInspectionId();
+        int files = countPhotos();
+        REPLY.set(new Reply(200, """
+                {"change_percent":34,"is_first_inspection":false,"has_significant_change":true,
+                 "diff_image_b64":"%s","detected_issues":[{"issue_type":"late","severity":"low"}],"ai_summary":"old"}
+                """.formatted(Base64.getEncoder().encodeToString(photo(Color.RED).getBytes()))));
+        var pause = PausedReply.next();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var old = executor.submit(inspections::processNextAnalysis);
+            try {
+                assertThat(pause.started().await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(inspections.getInspection(id).getInspectionStatus()).isEqualTo("analysis_running");
+                assertThat(inspections.processNextAnalysis()).isFalse();
+                assertThat(inspections.cancelAnalysis(id, pending.getAnalysisId()).getInspectionStatus())
+                        .isEqualTo("analysis_cancelled");
+                var retry = inspections.queueRetry(id, pending.getAnalysisId());
+                assertThat(retry.getAnalysisId()).isNotEqualTo(pending.getAnalysisId());
+                assertThat(retry.getBeforeFileId()).isEqualTo(baseline.getAfterFileId());
+                assertThat(retry.getAfterFileId()).isEqualTo(pending.getAfterFileId());
+                assertThat(inspections.cancelAnalysis(id, pending.getAnalysisId()).getInspectionStatus())
+                        .isEqualTo("analysis_pending");
+                REPLY.set(Reply.success(37, false, true, """
+                        [{"issue_type":"new","severity":"medium","description":"새 티켓"}]
+                        """, "new"));
+                assertThat(inspections.processNextAnalysis()).isTrue();
+                assertThat(inspections.getInspection(id).getInspectionStatus()).isEqualTo("issue_detected");
+            } finally {
+                pause.resume().countDown();
+            }
+            assertThat(old.get(5, TimeUnit.SECONDS)).isTrue();
+        }
+        var result = inspections.getByRequestId(admin, "c".repeat(32));
+        assertThat(result.getAiSummary()).isEqualTo("new");
+        assertThat(result.getTickets()).hasSize(1);
+        assertThat(result.getDiffFileId()).isNull();
+        assertThat(countPhotos()).isEqualTo(files);
+    }
+
+    @Test
+    void cancellationReleasesWorkerWithoutWaitingForTheModelResponse() throws Exception {
+        var queued = inspections.queueInspection(request(306, "9".repeat(32)), photo(Color.BLUE), activeAdmin());
+        REPLY.set(Reply.success(0, true, false, "[]", "late"));
+        var pause = PausedReply.next();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var worker = executor.submit(inspections::processNextAnalysis);
+            try {
+                assertThat(pause.started().await(5, TimeUnit.SECONDS)).isTrue();
+                inspections.cancelAnalysis(queued.getInspectionId(), queued.getAnalysisId());
+                assertThat(worker.get(5, TimeUnit.SECONDS)).isTrue();
+                var saved = inspections.getInspection(queued.getInspectionId());
+                assertThat(saved.getInspectionStatus()).isEqualTo("analysis_cancelled");
+                assertThat(saved.getAiSummary()).isNull();
+                assertThat(saved.getTickets()).isEmpty();
+            } finally {
+                pause.resume().countDown();
+            }
+        }
+    }
+
+    @Test
+    void interruptedAndFailedAttemptsRequireExplicitRetryAndNeverBecomeBaselines() throws Exception {
+        String admin = activeAdmin();
+        var pending = inspections.queueInspection(request(305, "d".repeat(32)), photo(Color.RED), admin);
+        int id = pending.getInspectionId();
+        jdbc.update("""
+                UPDATE inspection SET inspection_st='analysis_running', analysis_started_at=UTC_TIMESTAMP(6)
+                WHERE inspection_id=?
+                """, id);
+        assertThat(repository.expireInterruptedAnalyses("expired")).isZero();
+        jdbc.update("UPDATE inspection SET analysis_started_at=UTC_TIMESTAMP(6) - INTERVAL 2 MINUTE WHERE inspection_id=?", id);
+        assertThat(repository.expireInterruptedAnalyses("expired")).isOne();
+        assertThat(inspections.processNextAnalysis()).isFalse();
+        assertThat(inspections.getInspection(id).getInspectionStatus()).isEqualTo("analysis_failed");
+        var retry = inspections.queueRetry(id, pending.getAnalysisId());
+        REPLY.set(new Reply(503, "{}"));
+        assertThat(inspections.processNextAnalysis()).isTrue();
+        assertThat(inspections.queueRetry(id, pending.getAnalysisId()).getInspectionStatus()).isEqualTo("analysis_failed");
+        assertThat(inspections.retryAnalysis(id).getInspectionStatus()).isEqualTo("analysis_failed");
+        var second = inspections.queueInspection(request(305, "e".repeat(32)), photo(Color.RED), admin);
+        assertThat(second.getBeforeFileId()).isNull();
+        inspections.cancelAnalysis(second.getInspectionId(), second.getAnalysisId());
+        var third = inspections.queueInspection(request(305, "f".repeat(32)), photo(Color.WHITE), admin);
+        assertThat(third.getBeforeFileId()).isNull();
+        inspections.cancelAnalysis(third.getInspectionId(), third.getAnalysisId());
+        assertThat(inspections.queueRetry(id, retry.getAnalysisId()).getInspectionStatus()).isEqualTo("analysis_pending");
+        REPLY.set(Reply.success(0, true, false, "[]", "기준 사진"));
+        assertThat(inspections.processNextAnalysis()).isTrue();
+        assertThat(inspections.getInspection(id).getInspectionStatus()).isEqualTo("completed");
+    }
+
     private static MockMultipartFile photo(Color color) throws IOException {
         var png = new BufferedImage(3, 3, BufferedImage.TYPE_INT_RGB);
         png.setRGB(1, 1, color.getRGB());
@@ -310,11 +525,24 @@ class InspectionRecoveryMySqlTest {
     private static HttpServer startAiStub() {
         try {
             var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.setExecutor(command -> Thread.startVirtualThread(command));
             server.createContext("/api/v1/ai/inspections/image-compare", exchange -> {
                 try (exchange) {
                     CALLS.incrementAndGet();
                     LAST_BODY.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                     Reply reply = REPLY.get();
+                    var pause = PAUSE.getAndSet(null);
+                    if (pause != null) {
+                        pause.started().countDown();
+                        try {
+                            if (!pause.resume().await(15, TimeUnit.SECONDS)) {
+                                throw new IOException("Analysis was not released");
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(e);
+                        }
+                    }
                     byte[] response = reply.body().getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     exchange.sendResponseHeaders(reply.status(), response.length);

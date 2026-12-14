@@ -1,6 +1,8 @@
 package org.myweb.uniplace.global.config;
 
 import java.io.IOException;
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
 import org.myweb.uniplace.domain.ai.application.gateway.AiGatewayProperties;
@@ -10,6 +12,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
@@ -67,9 +70,12 @@ public class AiClientConfig {
     public RestClient aiInspectionRestClient(
         @Qualifier("aiRestClient") RestClient aiRestClient
     ) {
-        var requestFactory = new SimpleClientHttpRequestFactory();
-        requestFactory.setConnectTimeout(2000);
-        requestFactory.setReadTimeout(25000);
+        // Interrupting a queued inspection cancels the JDK exchange waiting for FastAPI.
+        var client = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1) // Uvicorn does not support the h2c upgrade.
+                .connectTimeout(Duration.ofSeconds(2)).build();
+        var requestFactory = new JdkClientHttpRequestFactory(client);
+        requestFactory.setReadTimeout(Duration.ofSeconds(25));
         return aiRestClient.mutate().requestFactory(requestFactory).build();
     }
 }
