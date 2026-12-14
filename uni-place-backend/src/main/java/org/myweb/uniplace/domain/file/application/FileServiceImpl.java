@@ -205,10 +205,7 @@ public class FileServiceImpl implements FileService {
     @Override
     public void deleteByParentFromApi(String parentType, Integer parentId, List<Integer> fileIds, AuthUser principal) {
         String normalized = normalizeParentType(parentType);
-        if (FileRefType.CONTRACT.matches(normalized)) {
-            contractFiles.authorizeDelete(principal);
-        }
-        if (FileRefType.INSPECTION.matches(normalized)) {
+        if (FileRefType.CONTRACT.matches(normalized) || FileRefType.INSPECTION.matches(normalized)) {
             currentAdministrator.require(principal);
         }
         if (AiDocumentAccess.isAiDocument(normalized)) {
@@ -219,7 +216,7 @@ public class FileServiceImpl implements FileService {
 
     @Override
     public void deleteByIdsFromApi(List<Integer> fileIds, AuthUser principal) {
-        contractFiles.authorizeDelete(principal);
+        currentAdministrator.require(principal);
         softDeleteFiles(fileIds);
     }
 

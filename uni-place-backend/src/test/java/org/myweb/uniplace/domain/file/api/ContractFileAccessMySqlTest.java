@@ -7,6 +7,10 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
+import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
+import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.file.api.dto.request.FileUploadRequest;
 import org.myweb.uniplace.domain.file.api.dto.response.FileResponse;
 import org.myweb.uniplace.domain.file.api.dto.response.FileUploadResponse;
@@ -17,10 +21,12 @@ import org.myweb.uniplace.global.storage.StorageService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,7 +35,10 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -53,6 +62,7 @@ class ContractFileAccessMySqlTest {
 
     @Container static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4");
     @TempDir static Path uploads;
+    @MockitoBean AiGateway gateway;
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired FileService files;
@@ -148,6 +158,120 @@ class ContractFileAccessMySqlTest {
                 .andExpect(status().isForbidden());
         mvc.perform(get(document.getDownloadUrl()).header("Authorization", admin))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void contractAndPropertyAdministrationRequireBothAnAdminTokenAndACurrentAdminAccount() throws Exception {
+        var document = attachDocuments().getFiles().getFirst();
+        String admin = bearer(ADMIN, "admin");
+        String owner = bearer(OWNER, "tenant");
+        String detail = "/admin/contracts/" + CONTRACT_ID;
+        int room = jdbc.queryForObject("SELECT room_id FROM contract WHERE contract_id=?", Integer.class, CONTRACT_ID);
+        int building = jdbc.queryForObject("SELECT building_id FROM rooms WHERE room_id=?", Integer.class, room);
+        var routes = List.of("/admin/contracts", detail, "/admin/residents", "/admin/buildings/" + building,
+                "/admin/rooms/" + room, "/admin/spaces", "/admin/property/dashboard?buildingId=" + building);
+
+        mvc.perform(get(detail).header("Authorization", admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.contractPdfFileId").value(document.getFileId()));
+        jdbc.update("UPDATE users SET user_role='tenant' WHERE user_id=?", ADMIN);
+        entityManager.clear();
+        for (String route : routes) {
+            mvc.perform(get(route)).andExpect(status().isUnauthorized());
+            mvc.perform(get(route).header("Authorization", admin)).andExpect(status().isForbidden());
+            mvc.perform(get(route).header("Authorization", owner)).andExpect(status().isForbidden());
+        }
+        mvc.perform(multipart(HttpMethod.PUT, detail).param("contractStatus", "cancelled")
+                        .header("Authorization", admin))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/admin/residents").contentType("application/json").content("{}")
+                        .header("Authorization", admin))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(document.getDownloadUrl()).header("Authorization", owner))
+                .andExpect(status().isOk()).andExpect(content().bytes(DOCUMENT));
+
+        // An older, lower-privilege token must not gain the new role from a database promotion.
+        String prior = bearer(ADMIN, "tenant");
+        jdbc.update("UPDATE users SET user_role='admin' WHERE user_id=?", ADMIN);
+        entityManager.clear();
+        for (String route : List.of(detail, document.getDownloadUrl(), document.getAdminDownloadUrl())) {
+            mvc.perform(get(route).header("Authorization", prior)).andExpect(status().isForbidden());
+        }
+        String body = "[" + document.getFileId() + "]";
+        mvc.perform(delete("/files/admin").contentType("application/json").content(body)
+                .header("Authorization", prior)).andExpect(status().isForbidden());
+        mvc.perform(withContract(delete("/files")).contentType("application/json").content(body)
+                .header("Authorization", prior)).andExpect(status().isForbidden());
+        mvc.perform(get(document.getAdminDownloadUrl()).header("Authorization", admin))
+                .andExpect(status().isOk()).andExpect(content().bytes(DOCUMENT));
+        mvc.perform(get(detail).header("Authorization", admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.contractStatus").value("requested"));
+    }
+
+    @Test
+    void contractsStayWithTheirOwnersAcrossBuildingsAndCannotBeReadWithGuestCredentials() throws Exception {
+        var original = attachDocuments().getFiles().getFirst();
+        int otherContract = CONTRACT_ID + 1;
+        int ownerBuilding = jdbc.queryForObject("""
+                SELECT r.building_id FROM contract c JOIN rooms r ON c.room_id = r.room_id
+                WHERE c.contract_id = ?
+                """, Integer.class, CONTRACT_ID);
+        int inserted = jdbc.update("""
+                INSERT INTO contract (contract_id, user_id, room_id, contract_start, contract_end, rent_price,
+                        payment_day, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
+                SELECT ?, ?, r.room_id, '2040-01-01', '2040-06-01', 340, 8, 'Other', '000', 'Other', ?
+                FROM rooms r WHERE r.building_id <> ? ORDER BY r.room_id LIMIT 1
+                """, otherContract, OTHER, SYNTHETIC_NUMBER, ownerBuilding);
+        assertThat(inserted).isOne();
+        var second = files.uploadFiles(FileUploadRequest.builder().fileParentType("CONTRACT").fileParentId(otherContract)
+                .files(List.of(fixture("other.pdf", "application/pdf", DOCUMENT))).build()).getFiles().getFirst();
+        String owner = bearer(OWNER, "tenant");
+        String other = bearer(OTHER, "tenant");
+        mvc.perform(get("/contracts/me").header("Authorization", owner).param("userId", OTHER))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].contractId").value(CONTRACT_ID));
+        mvc.perform(get("/contracts/me").header("Authorization", other).param("userId", OWNER))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].contractId").value(otherContract));
+        mvc.perform(get(original.getDownloadUrl()).header("Authorization", other)).andExpect(status().isForbidden());
+        mvc.perform(get(second.getDownloadUrl()).header("Authorization", owner)).andExpect(status().isForbidden());
+        mvc.perform(get(second.getDownloadUrl()).header("Authorization", other))
+                .andExpect(status().isOk()).andExpect(content().bytes(DOCUMENT));
+        for (String path : List.of(original.getDownloadUrl(), second.getDownloadUrl())) {
+            mvc.perform(get(path).header("Authorization", bearer(ADMIN, "admin")))
+                    .andExpect(status().isOk()).andExpect(content().bytes(DOCUMENT));
+        }
+        String guest = bearer(OWNER, "guest");
+        mvc.perform(get("/contracts/me").header("Authorization", guest)).andExpect(status().isForbidden());
+        mvc.perform(multipart("/contracts").header("Authorization", guest)).andExpect(status().isForbidden());
+        mvc.perform(get(original.getDownloadUrl()).header("Authorization", guest)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void contractAnalysisSendsOnlyTheAuthenticatedAccountsStatusAndTimeHistory() throws Exception {
+        attachDocuments();
+        jdbc.update("UPDATE contract SET created_at='2020-03-03 12:30:00' WHERE contract_id=?", CONTRACT_ID);
+        entityManager.clear();
+        String request = """
+                {"userId":"contract-fixture-other","contractCount":99,"contractSt":"active",
+                 "createdAt":"2030-05-01T00:00:00","patternScore":1.0}
+                """;
+        mvc.perform(post("/ai/contract/anomaly").header("Authorization", bearer("guest", "guest"))
+                        .contentType("application/json").content(request)).andExpect(status().isForbidden());
+        verifyNoInteractions(gateway);
+        when(gateway.execute(any())).thenReturn(AiGatewayResponse.builder().answer("ok").build());
+        mvc.perform(post("/ai/contract/anomaly").header("Authorization", bearer(OWNER, "tenant"))
+                        .contentType("application/json").content(request)).andExpect(status().isOk());
+        var sent = ArgumentCaptor.forClass(AiGatewayRequest.class);
+        verify(gateway).execute(sent.capture());
+        assertThat(sent.getValue().getUserId()).isEqualTo(OWNER);
+        assertThat(sent.getValue().getSlots())
+                .containsOnlyKeys("contractCount", "contractSt", "createdAt", "items", "patternScore")
+                .containsEntry("contractCount", 1)
+                .containsEntry("contractSt", "requested")
+                .containsEntry("createdAt", "2020-03-03T12:30")
+                .containsEntry("patternScore", 0.32)
+                .containsEntry("items", List.of(java.util.Map.of(
+                        "contract_st", "requested", "created_at", "2020-03-03T12:30")));
     }
 
     @Test
