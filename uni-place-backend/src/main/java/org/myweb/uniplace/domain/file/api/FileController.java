@@ -125,8 +125,7 @@ public class FileController {
     // ── private ──────────────────────────────────────────────────────────────
 
     private boolean isPrivateFile(FileResponse meta) {
-        return AiDocumentAccess.isAiDocument(meta.getFileParentType())
-                || FileRefType.CONTRACT.matches(meta.getFileParentType());
+        return FileRefType.requiresAuthenticatedUrl(meta.getFileParentType());
     }
 
     private FileResponse visibleMetadata(FileResponse meta, AuthUser me) {

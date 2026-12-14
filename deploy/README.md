@@ -193,3 +193,20 @@ Before deploying this change to an environment that used direct S3 or CDN links,
 and the CDN origin identity cannot read those objects. Keep the backend's access to the original keys so file-ID
 links continue to work. Invalidate any cached contract objects on the existing CDN and verify the deny decision
 with a synthetic contract attachment. Public property images can retain their existing CDN policy.
+
+## Inspection photos
+
+Deploy the administrator UI with the Spring access checks. The UI requests the previous, current and
+comparison images through authenticated `/api/files/{id}/view` links. Spring checks the current account
+role on each file and inspection request. Existing file IDs and storage keys are preserved.
+
+Before rollout, restrict the `INSPECTION/` prefix at the S3 origin to the backend identity and block
+direct access through the CDN. Invalidate any cached inspection images. Use a synthetic inspection to
+confirm that only an active administrator can read it through the application, including after a role
+change. Keep the public building and room photo prefixes accessible.
+
+Run the local storage and access tests from `uni-place-backend` with JDK 21 and Docker.
+
+```bash
+bash gradlew test --tests '*InspectionRecoveryMySqlTest' --tests '*ContractFileAccessMySqlTest'
+```
