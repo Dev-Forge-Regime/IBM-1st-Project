@@ -89,6 +89,26 @@ class AiDownloadAccessMySqlTest {
     }
 
     @Test
+    void stockAlertsRequireAnAdminTokenAndAnActiveAdminAccount() throws Exception {
+        String route = "/ai/admin/stock-alerts";
+        String admin = bearer(ADMIN, "admin");
+        mvc.perform(get(route)).andExpect(status().isUnauthorized());
+        for (String token : new String[]{bearer("guest", "guest"), bearer(OWNER, "tenant"), bearer(ADMIN, "tenant")}) {
+            mvc.perform(get(route).header("Authorization", token)).andExpect(status().isForbidden());
+        }
+        mvc.perform(get(route).header("Authorization", admin))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.alert").value("low stock"));
+        jdbc.update("UPDATE users SET user_role='tenant' WHERE user_id=?", ADMIN);
+        entityManager.clear();
+        mvc.perform(get(route).header("Authorization", admin))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.data.alert").doesNotExist());
+        mvc.perform(post("/ai/chat/admin-chatbot").header("Authorization", admin)
+                        .contentType("application/json").content("{}"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     void paymentSummaryKeepsTheExistingLinkForOnlyItsOwner() throws Exception {
         String filename = "payment_summary_test.xlsx";
         String uploadPath = "/v1/ai/files/upload";
@@ -298,6 +318,18 @@ class AiDownloadAccessMySqlTest {
     private static HttpServer createAiStub() {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/api/v1/ai/admin/stock-alerts", exchange -> {
+                try (exchange) {
+                    if (!TOKEN.equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"))) {
+                        exchange.sendResponseHeaders(401, -1);
+                        return;
+                    }
+                    byte[] body = "{\"alert\":\"low stock\"}".getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            });
             server.createContext("/api/v1/ai/payments/order-forms/downloads/", exchange -> {
                 try (exchange) {
                     if (!TOKEN.equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"))) {
