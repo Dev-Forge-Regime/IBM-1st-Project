@@ -41,6 +41,9 @@ public class Inspection extends BaseTimeEntity {
     @Column(name = "space_id", nullable = false)
     private Integer spaceId;
 
+    @Column(name = "access_building_id", updatable = false)
+    private Integer accessBuildingId;
+
     /** 점검한 관리자의 user_id */
     @Column(name = "inspector_id", nullable = false, length = 50)
     private String inspectorId;

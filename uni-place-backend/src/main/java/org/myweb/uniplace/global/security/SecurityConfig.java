@@ -152,7 +152,7 @@ public class SecurityConfig {
                 .requestMatchers("/auth/email/verify-code").permitAll()
                 .requestMatchers(HttpMethod.DELETE, "/files").permitAll()
                 .requestMatchers(HttpMethod.GET, "/admin/common-codes/PRODUCT_CATEGORY").permitAll()
-                .requestMatchers("/contracts/**").hasAnyRole("USER", "TENANT", "ADMIN")
+                .requestMatchers("/contracts/**", "/building-access/**").hasAnyRole("USER", "TENANT", "ADMIN")
                 .requestMatchers("/admin/inspections/**", "/admin/contracts/**", "/admin/residents/**",
                         "/admin/buildings/**", "/admin/rooms/**", "/admin/spaces/**", "/admin/property/**")
                         .access((authentication, context) ->

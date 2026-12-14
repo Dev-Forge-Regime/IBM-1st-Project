@@ -201,6 +201,49 @@ the two-building ownership, role-change and analysis input checks. Run
 `python tests/run_spring_wire_contract.py ../IBM-1st-Project/uni-place-backend` from the sibling
 `uniplace-ai` checkout to verify the FastAPI response when the account has no contracts.
 
+## Building status access
+
+An active global administrator opens `/admin/property/buildings` to grant a single active
+member or tenant read access to contract status (`CONTRACT_READ`) or inspection status
+(`INSPECTION_READ`) for one building. Each scope needs its own grant. The administrator
+enters an expiry in Seoul time. Spring records UTC instants and MySQL enforces the exclusive
+expiry. The member opens `/me?tab=building-access` to see active grants and request a summary.
+Residence alone gives no such access. No grants are created on upgrade.
+
+| API under `/api` | Behavior |
+|---|---|
+| `POST /admin/buildings/{id}/delegations` | Send `userId`, `scope`, `expiresAt` (ISO instant) and a fresh 32-character lowercase hexadecimal `requestId`. A retry by the same administrator returns the original grant with its current status. A conflicting payload or duplicate active grant returns 409. |
+| `GET /admin/buildings/{id}/delegations` | Paginated active, expired and revoked grants, newest first. |
+| `POST /admin/buildings/{id}/delegations/{delegationId}/revoke` | Revoke only that grant. Repeating a revoke keeps a later grant intact. |
+| `GET /building-access/me` | List the signed-in account's active grants. |
+| `GET /building-access/{id}/contracts` | Contract and room numbers, status and dates. |
+| `GET /building-access/{id}/inspections` | Inspection number, space type and ID, status and creation time. |
+| `POST /building-access/{id}/summary?scope=INSPECTION_READ` | Pass either scope. Spring calculates the corresponding counts across all pages and rechecks access before returning the answer. |
+
+Paginated requests default to `page=1&size=20` and allow at most 100 records per page.
+These grants exclude edits, documents, signatures, photos, tickets, personal details and payments.
+The internal summary request carries only the scope and status counts. If the summary service is
+unavailable, the summary returns 503 and the ordinary lists remain available.
+
+### Rollout and checks
+
+1. Deploy the FastAPI `/api/v1/ai/buildings/status-summary` endpoint with matching
+   `AI_INTERNAL_TOKEN` values on both services.
+2. Review historical changes to room and shared space assignments before issuing grants. Flyway V30
+   records the building linked at migration time for existing records. It cannot reconstruct earlier
+   moves. Keep any uncertain records outside delegated access by leaving `access_building_id` null.
+   Schedule time for both table updates and index builds on a production-sized database.
+3. Upgrade all Spring writers before enabling the UI. New records retain the building resolved at
+   creation. A moved space no longer matches its original building. Rows written by an older version
+   during rollout may have no snapshot and stay hidden from the status views pending review.
+4. Run the service pair check with both revisions. It verifies a real grant, scoped inspection rows,
+   the FastAPI answer, immediate denial on the next request after revocation and a replay.
+
+From `uni-place-backend` run `bash gradlew test --tests '*BuildingAccess*MySqlTest'` with Docker
+and JDK 21. From `uni-place-frontend` run `npm test -- --run src/features/building-access
+src/features/admin/pages/property/AdminBuildingDelegations.test.jsx`. From the sibling AI checkout
+run `python tests/run_spring_wire_contract.py ../IBM-1st-Project/uni-place-backend`.
+
 ## Contract attachments in S3
 
 Spring authorizes contract attachments against the current account and the parent contract before reading the file.
