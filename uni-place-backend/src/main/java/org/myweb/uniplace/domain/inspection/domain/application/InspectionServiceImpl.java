@@ -98,6 +98,7 @@ public class InspectionServiceImpl implements InspectionService {
                                      InspectionSpaceType spaceType, Integer beforeFileId) {
         return Inspection.builder()
                 .spaceType(spaceType)
+                .accessBuildingId(inspectionRepository.resolveBuilding(spaceType.name(), request.getSpaceId()).orElse(null))
                 .spaceId(request.getSpaceId())
                 .inspectorId(inspectorId)
                 .beforeFileId(beforeFileId)
