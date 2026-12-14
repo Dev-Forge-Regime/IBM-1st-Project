@@ -29,6 +29,7 @@ import org.myweb.uniplace.domain.ai.api.dto.response.RoomSearchResponse;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.application.usecase.CommonSpaceRecommendUseCase;
+import org.myweb.uniplace.domain.ai.application.usecase.ContractAnomalyUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.ContractRenewalRecommendUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.MyTourUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.PaymentStatusUseCase;
@@ -311,6 +312,22 @@ class AiWireContractTest {
         }
         assertThat(paths.path(properties.getPaymentOrderFormStatusPath() + "/{request_id}").has("get")).isTrue();
         assertThat(paths.path(properties.getPaymentOrderFormDownloadPath() + "/{file_name}").has("get")).isTrue();
+    }
+
+    @Test
+    void contractRiskIgnoresCallerScoresAndHistoryEvenWhenThereAreNoContracts() {
+        var contracts = mock(ContractRepository.class);
+        var risk = new ContractAnomalyUseCase(gateway, contracts);
+        var supplied = Map.<String, Object>of("user_id", "unrelated", "contractCount", 40,
+                "pattern_score", 1.0, "items", List.of(Map.of("contract_st", "requested")));
+        assertThatThrownBy(() -> risk.execute(AiGatewayRequest.builder().intent(CONTRACT_ANOMALY_DETECTION)
+                .slots(supplied).build())).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.UNAUTHORIZED));
+        verifyNoInteractions(contracts);
+        var result = risk.execute(request(CONTRACT_ANOMALY_DETECTION, supplied));
+        verify(contracts).findTop30ByUser_UserIdOrderByCreatedAtDescContractIdDesc(USER);
+        assertThat(result.getConfidence()).isEqualTo(0.35);
+        assertThat(result.getMetadata()).containsEntry("action", "ALLOW");
     }
 
     @Test

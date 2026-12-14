@@ -21,6 +21,8 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
 
     boolean existsByContractIdAndUser_UserId(Integer contractId, String userId);
 
+    java.util.List<Contract> findTop30ByUser_UserIdOrderByCreatedAtDescContractIdDesc(String userId);
+
     @Query("""
         select c
           from Contract c
