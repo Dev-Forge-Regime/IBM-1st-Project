@@ -44,18 +44,29 @@ export const inspectionApi = {
    * 점검 생성 - 이미지 파일 업로드 + AI 분석
    * @param {FormData} formData - afterImage(File), spaceType, spaceId, inspectionMemo
    */
-  createInspection: async (formData) => {
+  createInspection: async (formData, signal) => {
     const res = await fetchWithAuthRetry(
-      '/admin/inspections',
+      '/admin/inspections?async=true',
       {
         method: 'POST',
         headers: { Authorization: `Bearer ${getAccessToken()}` },
         body: formData, // Content-Type은 브라우저가 자동으로 multipart/form-data 설정
+        signal,
       },
       { auth: true }
     );
     const payload = await parsePayload(res);
     return unwrapOrThrow(res, payload);
+  },
+
+  getByRequestId: async (requestId, signal) => {
+    const res = await fetchWithAuthRetry(
+      `/admin/inspections/requests/${encodeURIComponent(requestId)}`,
+      { cache: 'no-store', signal },
+      { auth: true }
+    );
+    if (res.status === 404) return null;
+    return unwrapOrThrow(res, await parsePayload(res));
   },
 
   /**
@@ -85,6 +96,7 @@ export const inspectionApi = {
       {
         method: 'GET',
         headers: { Authorization: `Bearer ${getAccessToken()}` },
+        cache: 'no-store',
         signal,
       },
       { auth: true }
@@ -103,10 +115,20 @@ export const inspectionApi = {
     return res.blob();
   },
 
-  retryAnalysis: async (inspectionId) => {
+  retryAnalysis: async (inspectionId, analysisId) => {
+    const query = buildQuery({ async: true, analysisId });
     const res = await fetchWithAuthRetry(
-      `/admin/inspections/${inspectionId}/retry`,
+      `/admin/inspections/${inspectionId}/retry${query}`,
       { method: 'POST', headers: { Authorization: `Bearer ${getAccessToken()}` } },
+      { auth: true }
+    );
+    return unwrapOrThrow(res, await parsePayload(res));
+  },
+
+  cancelAnalysis: async (inspectionId, analysisId) => {
+    const res = await fetchWithAuthRetry(
+      `/admin/inspections/${inspectionId}/analysis/${encodeURIComponent(analysisId)}/cancel`,
+      { method: 'POST' },
       { auth: true }
     );
     return unwrapOrThrow(res, await parsePayload(res));

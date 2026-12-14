@@ -7,6 +7,8 @@ import org.myweb.uniplace.domain.inspection.domain.enums.InspectionStatus;
 import org.myweb.uniplace.global.common.BaseTimeEntity;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.UUID;
 
 /**
  * 점검 기록 엔티티 (inspection 테이블)
@@ -71,4 +73,24 @@ public class Inspection extends BaseTimeEntity {
 
     @Column(name = "ai_summary", length = 1000)
     private String aiSummary;
+
+    @Column(name = "analysis_id", length = 32)
+    private String analysisId;
+
+    @Column(name = "analysis_started_at")
+    private LocalDateTime analysisStartedAt;
+
+    public void queueAnalysis() {
+        analysisId = UUID.randomUUID().toString().replace("-", "");
+        inspectionStatus = InspectionStatus.analysis_pending;
+        analysisStartedAt = null;
+        aiSummary = null;
+    }
+
+    public void cancelAnalysis(String attempt) {
+        if (inspectionStatus.active() && attempt.equals(analysisId)) {
+            inspectionStatus = InspectionStatus.analysis_cancelled;
+            analysisStartedAt = null;
+        }
+    }
 }

@@ -79,6 +79,8 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.named('test') {
 	useJUnitPlatform()
+	// MySQL tests drive claims explicitly. Cached contexts outlive their disposable databases.
+	systemProperty 'inspection.analysis.dispatch-enabled', 'false'
 }
 
 tasks.register('cleanIdeBin') {

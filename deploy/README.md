@@ -210,3 +210,46 @@ Run the local storage and access tests from `uni-place-backend` with JDK 21 and 
 ```bash
 bash gradlew test --tests '*InspectionRecoveryMySqlTest' --tests '*ContractFileAccessMySqlTest'
 ```
+
+## Inspection analysis and cancellation
+
+Deploy Flyway V28 and Spring to every replica before enabling the new administrator UI. Older Spring
+versions do not recognize the new inspection states. Use MySQL 8 with InnoDB and keep inspection
+photos on storage shared by all replicas. The FastAPI comparison payload stays compatible. Deploy
+the disconnect handling with Spring to release model calls promptly when a comparison is cancelled.
+
+- The new UI submits multipart data to `POST /api/admin/inspections?async=true`. Include a fresh
+  lowercase 32-digit hexadecimal `requestId` per form. The 202 response contains the saved inspection
+  number, photo ID and `analysisId`. A repeated request with the same admin, key and inputs returns
+  the saved inspection. Different inputs return 409. Deleting the inspection invalidates its receipt.
+- Recover a lost response through `GET /api/admin/inspections/requests/{requestId}` as the creating
+  administrator. Poll `GET /api/admin/inspections/{id}` while pending or running. The UI keeps only
+  unresolved request IDs in per-account session storage. The original synchronous create endpoint
+  remains available when `async` is omitted.
+- Cancel using `POST /api/admin/inspections/{id}/analysis/{analysisId}/cancel`. Once the cancellation
+  commits, a late result cannot add a ticket or save a comparison photo. Spring checks for cancellation
+  every second while waiting for FastAPI. A provider may still process a request it already received.
+  If completion won the race, the response contains the completed inspection.
+- Retry a failed or cancelled attempt with `POST /api/admin/inspections/{id}/retry?async=true&analysisId={analysisId}`.
+  Omit the attempt ID only for legacy failures. Stale commands return the current state. A retry
+  keeps both photo IDs, assigns a new attempt ID and does not create a new inspection.
+- Each Spring instance runs two workers. Pending jobs resume on restart. Every 15 seconds the service
+  marks attempts running longer than 90 seconds as failed for explicit retry. It never automatically
+  resubmits an interrupted model request. Set `inspection.analysis.dispatch-enabled=false` to pause
+  processing and timeout recovery on a replica. Keep at least one replica enabled during normal use.
+
+For rollback, stop new asynchronous submissions and let active attempts finish. Resolve cancelled
+records before rolling back to an application that cannot read those states. Preserve the V28 columns
+and request receipts. Check for unrecognized states before switching versions.
+
+```sql
+SELECT inspection_st, COUNT(*) FROM inspection
+WHERE inspection_st IN ('analysis_pending', 'analysis_running', 'analysis_cancelled')
+GROUP BY inspection_st;
+```
+
+Run `bash gradlew test --tests '*InspectionRecoveryMySqlTest'` from `uni-place-backend` with Docker.
+From `uni-place-frontend`, run `npm test -- --run src/features/admin/pages/inspection`.
+The isolated [service pair check](#verify-spring-and-fastapi-images-together) also uploads a synthetic
+photo, recovers its receipt, resubmits it, compares a second identical photo through FastAPI and
+checks administrator and tenant access to the three images. This path needs no model credentials.
