@@ -19,12 +19,17 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/buildings")
 public class BuildingController {
+
+    private static final Set<String> LIST_SORT_FIELDS = Set.of(
+            "buildingId", "buildingNm", "buildingAddr", "buildingDesc", "landCategory",
+            "buildSize", "buildingUsage", "existElv", "parkingCapacity", "createdAt", "updatedAt");
 
     private final BuildingService buildingService;
     private final RoomService roomService;
@@ -51,8 +56,9 @@ public class BuildingController {
         Sort.Direction direction =
                 "ASC".equalsIgnoreCase(direct) ? Sort.Direction.ASC : Sort.Direction.DESC;
 
-        Pageable pageable = PageRequest.of(page - 1, size, direction, sort);
-
+        // Private lessor fields must not affect the ordering of a public page.
+        String field = LIST_SORT_FIELDS.contains(sort) ? sort : "buildingId";
+        Pageable pageable = PageRequest.of(page - 1, size, direction, field);
         Page<BuildingSummaryResponse> result = buildingService.searchPage(pageable);
         return ApiResponse.ok(PageResponse.of(result));
     }

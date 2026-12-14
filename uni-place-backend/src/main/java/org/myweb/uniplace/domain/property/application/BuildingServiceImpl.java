@@ -2,9 +2,6 @@
 package org.myweb.uniplace.domain.property.application;
 
 import java.util.List;
-import java.util.Map;
-import java.util.stream.Collectors;
-import java.util.Set;
 
 import org.myweb.uniplace.domain.file.api.dto.request.FileUploadRequest;
 import org.myweb.uniplace.domain.file.api.dto.response.FileResponse;
@@ -20,6 +17,7 @@ import org.myweb.uniplace.domain.property.domain.entity.Room;
 import org.myweb.uniplace.domain.property.repository.BuildingRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
+import org.myweb.uniplace.global.storage.StorageService;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -35,14 +33,7 @@ public class BuildingServiceImpl implements BuildingService {
 
     private final BuildingRepository buildingRepository;
     private final FileService fileService;
-
-    private static final Set<String> IMAGE_EXTS =
-            Set.of(".png", ".jpg", ".jpeg", ".gif", ".webp");
-
-    private boolean isImageExt(String ext) {
-        if (ext == null) return false;
-        return IMAGE_EXTS.contains(ext.toLowerCase());
-    }
+    private final StorageService storage;
 
     @Override
     @Transactional(readOnly = true)
@@ -67,21 +58,7 @@ public class BuildingServiceImpl implements BuildingService {
     @Override
     @Transactional(readOnly = true)
     public Page<BuildingSummaryResponse> searchPage(Pageable pageable) {
-        Page<Building> page = buildingRepository.findAllByDeleteYn("N", pageable);
-        List<Integer> buildingIds = page.getContent().stream()
-                .map(Building::getBuildingId).toList();
-        Map<Integer, List<FileResponse>> filesMap =
-                fileService.getActiveFilesMap(FileRefType.BUILDING.dbValue(), buildingIds);
-
-        return page.map(b -> {
-            List<FileResponse> files = filesMap.getOrDefault(b.getBuildingId(), List.of());
-            FileResponse firstImage = files.stream()
-                    .filter(f -> f != null && isImageExt(f.getFileType()))
-                    .findFirst().orElse(null);
-            Integer thumbId  = (firstImage != null ? firstImage.getFileId()  : null);
-            String  thumbUrl = (firstImage != null ? firstImage.getViewUrl() : null);
-            return BuildingSummaryResponse.fromEntity(b, thumbId, thumbUrl);
-        });
+        return searchPageWithFilters(null, null, null, pageable);
     }
 
     @Override
@@ -92,21 +69,12 @@ public class BuildingServiceImpl implements BuildingService {
             String keyword,
             Pageable pageable
     ) {
-        Page<Building> page = buildingRepository.searchWithFilters(existElv, minParking, keyword, pageable);
-        List<Integer> buildingIds = page.getContent().stream()
-                .map(Building::getBuildingId).toList();
-        Map<Integer, List<FileResponse>> filesMap =
-                fileService.getActiveFilesMap(FileRefType.BUILDING.dbValue(), buildingIds);
-
-        return page.map(b -> {
-            List<FileResponse> files = filesMap.getOrDefault(b.getBuildingId(), List.of());
-            FileResponse firstImage = files.stream()
-                    .filter(f -> f != null && isImageExt(f.getFileType()))
-                    .findFirst().orElse(null);
-            Integer thumbId  = (firstImage != null ? firstImage.getFileId()  : null);
-            String  thumbUrl = (firstImage != null ? firstImage.getViewUrl() : null);
-            return BuildingSummaryResponse.fromEntity(b, thumbId, thumbUrl);
-        });
+        return buildingRepository.searchWithFilters(existElv, minParking, keyword, pageable)
+                .map(b -> new BuildingSummaryResponse(
+                        b.buildingId(), b.buildingNm(), b.buildingAddr(), b.buildingDesc(),
+                        b.landCategory(), b.buildSize(), b.buildingUsage(), b.existElv(), b.parkingCapacity(),
+                        b.fileId(), b.fileId() == null ? null
+                                : storage.resolveViewUrl(b.fileId(), b.directory(), b.filename())));
     }
 
     @Override
