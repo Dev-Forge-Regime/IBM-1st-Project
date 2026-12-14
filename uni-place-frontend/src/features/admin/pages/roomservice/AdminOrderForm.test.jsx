@@ -18,6 +18,10 @@ const fileName = 'purchase_order_saved.xlsx';
 const item = { prod_nm: '무료 비품', prod_stock: 0, order_qty: 12, unit_price: 0, paid_amount: 250000 };
 const result = (data) => ({ data: { data } });
 const suggestions = (items) => result({ metadata: { suggestions: items } });
+const delivered = (status, retryable) => result({
+  status: 'ready',
+  metadata: { file_name: fileName, event_status: { status, retryable } },
+});
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -133,6 +137,79 @@ test('restores the approved request for the same administrator and building afte
   expect(api.get.mock.calls.map(([path]) => path)).toEqual([statusPath, statusPath, statusPath]);
   expect(downloadDocument).toHaveBeenCalledWith(`${formPath}/download/${fileName}`, expect.any(AbortSignal));
   expect(api.post).toHaveBeenCalledTimes(2);
+});
+
+test('recovers notification delivery without recreating or replacing the saved workbook', async () => {
+  api.post.mockResolvedValueOnce(suggestions([item])).mockResolvedValueOnce(delivered('unconfirmed', true));
+  downloadDocument.mockResolvedValue(undefined);
+  const first = render(<AdminOrderForm adminId="admin-a" />);
+  await selectBuilding();
+  fireEvent.click(screen.getByRole('button', { name: '발주 품목 검토' }));
+  fireEvent.click(await screen.findByRole('button', { name: '확인하고 발주서 생성 및 다운로드' }));
+  expect(await screen.findByText('알림 전송 상태 · 전송 확인 필요')).toBeInTheDocument();
+  const { requestId } = api.post.mock.calls[1][1];
+  first.unmount();
+
+  api.get.mockResolvedValueOnce(delivered('pending', true));
+  api.post.mockRejectedValueOnce({ response: { status: 503 } })
+    .mockResolvedValueOnce(delivered('sent', false));
+  render(<AdminOrderForm adminId="admin-a" />);
+  await selectBuilding();
+  expect(screen.getByText('알림 전송 상태 · 전송 확인 필요')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '알림 상태 새로고침' }));
+  expect(await screen.findByText('알림 전송 상태 · 전송 대기')).toBeInTheDocument();
+  const statusPath = `${formPath}/requests/${requestId}`;
+  expect(api.get).toHaveBeenCalledExactlyOnceWith(statusPath, { signal: expect.any(AbortSignal) });
+  expect(api.post).toHaveBeenCalledTimes(2);
+
+  fireEvent.click(screen.getByRole('button', { name: '알림 전송 다시 시도' }));
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('발주 알림 상태를 확인할 수 없습니다.'));
+  expect(screen.getByText('알림 전송 상태 · 전송 대기')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '기존 발주서 다운로드' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: '알림 전송 다시 시도' }));
+  expect(await screen.findByText('알림 전송 상태 · 전송 완료')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '알림 전송 다시 시도' })).not.toBeInTheDocument();
+  for (const call of api.post.mock.calls.slice(2)) {
+    expect(call).toEqual([`${statusPath}/notification/retry`, undefined, { signal: expect.any(AbortSignal) }]);
+  }
+  expect(downloadDocument).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: '기존 발주서 다운로드' }));
+  await waitFor(() => expect(downloadDocument).toHaveBeenCalledTimes(2));
+  expect(downloadDocument.mock.calls.map(([path]) => path)).toEqual(Array(2).fill(`${formPath}/download/${fileName}`));
+});
+
+test('shows an unconfirmed legacy notification without offering an unsafe retry', async () => {
+  const requestId = 'a'.repeat(32);
+  sessionStorage.setItem('roomservice-order-forms:admin-a', JSON.stringify({ 2: { fileName, requestId } }));
+  api.get.mockResolvedValueOnce(delivered('unconfirmed'));
+  render(<AdminOrderForm adminId="admin-a" />);
+  await selectBuilding();
+  expect(screen.getByText('알림 전송 상태 · 상태 정보 없음')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '알림 상태 새로고침' }));
+  expect(await screen.findByText('알림 전송 상태 · 전송 확인 필요')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '알림 전송 다시 시도' })).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('keeps the selected workbook when a notification link is invalid or unavailable to the account', async () => {
+  const storageKey = 'roomservice-order-forms:admin-a';
+  const saved = JSON.stringify({ 2: { fileName } });
+  sessionStorage.setItem(storageKey, saved);
+  const view = render(<AdminOrderForm adminId="admin-a" />);
+  await selectBuilding();
+  view.rerender(<AdminOrderForm adminId="admin-a" linkedRequestId="invalid-request-id" />);
+  expect(api.get).not.toHaveBeenCalled();
+
+  const requestId = 'c'.repeat(32);
+  api.get.mockResolvedValueOnce(result({ status: 'missing' }));
+  view.rerender(<AdminOrderForm adminId="admin-a" linkedRequestId={requestId} />);
+  await waitFor(() => expect(api.get).toHaveBeenCalledExactlyOnceWith(
+    `${formPath}/requests/${requestId}`, { signal: expect.any(AbortSignal) },
+  ));
+  expect(screen.queryByRole('button', { name: '알림의 발주서 다운로드' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '기존 발주서 다운로드' })).toBeEnabled();
+  expect(sessionStorage.getItem(storageKey)).toBe(saved);
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test.each([404, 503])('keeps an existing download link across a storage error %s', async (status) => {

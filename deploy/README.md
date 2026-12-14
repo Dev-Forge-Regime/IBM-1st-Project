@@ -72,6 +72,29 @@ PAIR_RECORD_PATH="$PWD/service-pair.json" bash deploy/tests/verify-service-pair.
 
 The test uses an isolated Docker network and disposable volumes. Production uses the existing AI order-form PVC. Keep the order XLSX files and their hidden request, lock and expiration records together during replacement or restore. The deployment test exercises a deterministic administrator stock query. Live model-provider verification can use a separate staging request with the deployed credentials.
 
+## Purchase order notification delivery
+
+1. Deploy Spring with Flyway V27 and the administrator UI. Configure the same `AI_INTERNAL_TOKEN`
+   on both services. Preserve the MySQL `ai_order_notification_receipt` table across restarts and restores,
+   including receipts for notices the administrator deleted.
+2. Verify the new Spring and FastAPI builds together using the image test above. Its isolated callback
+   fixture drops the first successful notification response. The test checks that the workbook remains
+   available, replaces FastAPI, then retries twice and checks the original notification ID and XLSX bytes.
+3. Set `PAYMENT_ORDER_NOTIFICATION_VIA_SPRING=true` on FastAPI to deliver new tracked orders to the
+   generating administrator's inbox. This option defaults to `false`. The original webhook remains
+   available for other events. The choice is saved per completed request, so turning off the option
+   affects future orders. Keep the receiver available while earlier requests can still be retried.
+
+An administrator can refresh the notification state or retry a pending or unconfirmed in-app delivery
+from the order form. The original file stays downloadable during recovery. Older webhooks with unknown
+outcomes are never sent again by this action.
+
+Run the receiver, rollback and access tests with JDK 21 and Docker from `uni-place-backend`.
+
+```bash
+bash gradlew test --tests '*OrderFormNotificationMySqlTest' --tests '*AiDownloadAccessMySqlTest'
+```
+
 ## MySQL restore check
 
 Run this check with JDK 21 and Docker from `uni-place-backend`.

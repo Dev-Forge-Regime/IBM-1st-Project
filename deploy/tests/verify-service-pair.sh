@@ -31,7 +31,7 @@ compose() {
 cleanup() {
     local result=$?
     if (( result != 0 )); then
-        compose logs --no-color spring ai mysql >&2 || true
+        compose logs --no-color spring ai mysql callbacks >&2 || true
     fi
     compose down -v --remove-orphans
 }

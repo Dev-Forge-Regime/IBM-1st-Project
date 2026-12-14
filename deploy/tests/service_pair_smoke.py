@@ -57,6 +57,14 @@ def require_path(url: str, pattern: str) -> str:
     return path
 
 
+def order_notice(service: Service, admin: str, request_id: str) -> int:
+    notices = service.data("/api/notifications", token=admin)["notifications"]["content"]
+    matches = [n for n in notices if n["code"] == "ORDER_FORM_READY"]
+    if len(matches) != 1 or matches[0]["urlPath"] != f"/admin/roomservice?orderRequestId={request_id}":
+        raise AssertionError("Expected one administrator notice pointing to the original order")
+    return matches[0]["notificationId"]
+
+
 def verify_creation(service: Service, state: Path) -> None:
     tenant = service.login("pair-tenant")
     admin = service.login("pair-admin")
@@ -83,6 +91,9 @@ def verify_creation(service: Service, state: Path) -> None:
         "approvedItems": [{"prod_nm": "Service pair stock fixture", "order_qty": 2, "unit_price": 1000}],
     }
     order = service.data("/api/ai/payment/order-form", data=order_request, token=admin)["metadata"]
+    if order["event_status"] != {"status": "unconfirmed", "retryable": True}:
+        raise AssertionError("Losing the first receipt must leave a retryable notification")
+    notice_id = order_notice(service, admin, order_request["requestId"])
     name = order["file_name"]
     if not re.fullmatch(r"purchase_order_[0-9a-f]{64}\.xlsx", name):
         raise AssertionError("Order generation did not return a tracked file")
@@ -90,10 +101,10 @@ def verify_creation(service: Service, state: Path) -> None:
     order_sha = workbook_sha(service.request(order_link, token=admin))
     service.request(order_link, token=tenant, status=403)
     state.write_text(json.dumps({
-        "order_request": order_request, "order_link": order_link, "order_sha": order_sha,
+        "order_request": order_request, "order_link": order_link, "order_sha": order_sha, "notice_id": notice_id,
         "summary_link": summary_link, "summary_sha": summary_sha,
     }), encoding="utf-8")
-    print("Order creation and initial download passed")
+    print("Spring committed the notice and the workbook remained downloadable after response loss")
 
 
 def verify_restart(service: Service, state: Path) -> None:
@@ -103,17 +114,30 @@ def verify_restart(service: Service, state: Path) -> None:
     order_request = saved["order_request"]
     request_id = order_request["requestId"]
     order_link = saved["order_link"]
-    status = service.data(f"/api/ai/payment/order-form/requests/{request_id}", token=admin)
+    request_path = f"/api/ai/payment/order-form/requests/{request_id}"
+    status = service.data(request_path, token=admin)
     if status["status"] != "ready":
         raise AssertionError("Order receipt was not restored")
     retried = service.data("/api/ai/payment/order-form", token=admin, data=order_request)["metadata"]
     if order_link.rsplit("/", 1)[-1] != retried["file_name"]:
         raise AssertionError("Order retry changed the file")
+    if status["metadata"] != retried or retried["event_status"] != {"status": "unconfirmed", "retryable": True}:
+        raise AssertionError("Read or form replay unexpectedly changed notification delivery")
+    retry_path = request_path + "/notification/retry"
+    service.request(retry_path, data={}, status=401)
+    service.request(retry_path, token=tenant, data={}, status=403)
+    for _ in range(2):
+        confirmed = service.data(retry_path, token=admin, data={})
+        expected = {**retried, "event_status": {"status": "sent", "retryable": False}}
+        if confirmed["status"] != "ready" or confirmed["metadata"] != expected:
+            raise AssertionError("Notification confirmation must preserve the workbook")
+    if service.data(request_path, token=admin) != confirmed or order_notice(service, admin, request_id) != saved["notice_id"]:
+        raise AssertionError("Notification confirmation must keep the original application notice")
     if workbook_sha(service.request(order_link, token=admin)) != saved["order_sha"]:
         raise AssertionError("Order retry changed the workbook bytes")
     if workbook_sha(service.request(saved["summary_link"], token=tenant)) != saved["summary_sha"]:
         raise AssertionError("The existing payment summary link changed after AI replacement")
-    print("After AI replacement, status, retry and existing document downloads passed")
+    print("After AI replacement, repeated confirmation kept one notice and both original downloads")
 
 
 if __name__ == "__main__":

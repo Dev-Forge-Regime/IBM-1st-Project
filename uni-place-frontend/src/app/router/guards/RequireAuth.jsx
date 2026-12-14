@@ -10,7 +10,8 @@ export default function RequireAuth() {
     return <div style={{ padding: 24, fontWeight: 700 }}>로딩중...</div>;
 
   if (!user) {
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+    const from = `${location.pathname}${location.search}${location.hash}`;
+    return <Navigate to="/login" replace state={{ from }} />;
   }
 
   return <Outlet />;
