@@ -14,6 +14,7 @@ import org.myweb.uniplace.global.response.PageResponse;
 import org.myweb.uniplace.global.security.AuthUser;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -43,12 +44,28 @@ public class InspectionController {
     public ResponseEntity<ApiResponse<InspectionDetailResponse>> createInspection(
             @RequestPart("afterImage") MultipartFile afterImage,
             @Valid @ModelAttribute InspectionCreateRequest request,
+            @RequestParam(name = "async", defaultValue = "false") boolean async,
             @AuthenticationPrincipal AuthUser authUser
     ) {
-        InspectionDetailResponse response = inspectionService.createInspection(
-                request, afterImage, authUser.getUserId()
-        );
-        return ResponseEntity.ok(ApiResponse.ok(response));
+        if (async) {
+            return accepted(inspectionService.queueInspection(request, afterImage, authUser.getUserId()));
+        }
+        return detail(inspectionService.createInspection(request, afterImage, authUser.getUserId()));
+    }
+
+    @GetMapping("/requests/{requestId}")
+    public ResponseEntity<ApiResponse<InspectionDetailResponse>> getByRequestId(
+            @PathVariable("requestId") String requestId, @AuthenticationPrincipal AuthUser authUser
+    ) {
+        return detail(inspectionService.getByRequestId(authUser.getUserId(), requestId));
+    }
+
+    private ResponseEntity<ApiResponse<InspectionDetailResponse>> accepted(InspectionDetailResponse response) {
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(response));
+    }
+
+    private ResponseEntity<ApiResponse<InspectionDetailResponse>> detail(InspectionDetailResponse response) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(response));
     }
 
     /**
@@ -59,14 +76,24 @@ public class InspectionController {
     public ResponseEntity<ApiResponse<InspectionDetailResponse>> getInspection(
             @PathVariable("inspectionId") Integer inspectionId
     ) {
-        return ResponseEntity.ok(ApiResponse.ok(inspectionService.getInspection(inspectionId)));
+        return detail(inspectionService.getInspection(inspectionId));
     }
 
     @PostMapping("/{inspectionId}/retry")
     public ResponseEntity<ApiResponse<InspectionDetailResponse>> retryAnalysis(
-            @PathVariable("inspectionId") Integer inspectionId
+            @PathVariable("inspectionId") Integer inspectionId,
+            @RequestParam(name = "async", defaultValue = "false") boolean async,
+            @RequestParam(name = "analysisId", required = false) String analysisId
     ) {
-        return ResponseEntity.ok(ApiResponse.ok(inspectionService.retryAnalysis(inspectionId)));
+        return async ? accepted(inspectionService.queueRetry(inspectionId, analysisId))
+                : detail(inspectionService.retryAnalysis(inspectionId));
+    }
+
+    @PostMapping("/{inspectionId}/analysis/{analysisId}/cancel")
+    public ResponseEntity<ApiResponse<InspectionDetailResponse>> cancelAnalysis(
+            @PathVariable("inspectionId") Integer inspectionId, @PathVariable("analysisId") String analysisId
+    ) {
+        return detail(inspectionService.cancelAnalysis(inspectionId, analysisId));
     }
 
     /**

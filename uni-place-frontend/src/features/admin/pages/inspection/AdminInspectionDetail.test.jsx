@@ -24,7 +24,7 @@ const fixture = {
 };
 const ticket = { ticketId: 39, ticketStatus: 'open', issueType: 'wall_crack', severity: 'medium' };
 
-const json = (data, status = 200) => new Response(JSON.stringify({ success: status === 200, data }), {
+const json = (data, status = 200) => new Response(JSON.stringify({ success: status < 400, data }), {
   status,
   headers: { 'Content-Type': 'application/json' },
 });
@@ -39,7 +39,10 @@ beforeEach(() => {
   vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 function renderInspection() {
   return render(
@@ -193,4 +196,83 @@ test.each([
   } finally {
     confirm.mockRestore();
   }
+});
+
+const analysisId = 'a'.repeat(32);
+const pending = { ...fixture, beforeFileId: null, afterFileId: null, inspectionStatus: 'analysis_pending', analysisId };
+const running = { ...pending, inspectionStatus: 'analysis_running' };
+
+async function advanceRefresh(delay = 2000) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+}
+
+test('polls pending and running analyses using GET and stops after publishing the result', async () => {
+  vi.useFakeTimers();
+  fetchWithAuthRetry.mockResolvedValueOnce(json(pending))
+    .mockResolvedValueOnce(json(running))
+    .mockResolvedValueOnce(json({ ...running, tickets: [ticket], inspectionStatus: 'issue_detected' }));
+  renderInspection();
+  await advanceRefresh(0);
+  expect(screen.getByText('분석 대기')).toBeInTheDocument();
+  await advanceRefresh();
+  expect(screen.getByText('분석 중')).toBeInTheDocument();
+  await advanceRefresh();
+  expect(screen.getByText('문제 감지')).toBeInTheDocument();
+  expect(screen.getByText('벽 균열')).toBeInTheDocument();
+  await advanceRefresh(6000);
+  expect(fetchWithAuthRetry.mock.calls.map(([path, options]) => [path, options.method])).toEqual(
+    Array(3).fill([currentPath, 'GET']),
+  );
+});
+
+test('cancels the active attempt, ignores an outdated status reply, and explicitly retries the cancelled ID', async () => {
+  vi.useFakeTimers();
+  let resolveStatus;
+  const delayed = new Promise((resolve) => { resolveStatus = resolve; });
+  const nextAnalysisId = 'b'.repeat(32);
+  fetchWithAuthRetry.mockResolvedValueOnce(json(running))
+    .mockReturnValueOnce(delayed)
+    .mockResolvedValueOnce(json({ ...running, inspectionStatus: 'analysis_cancelled' }))
+    .mockResolvedValueOnce(json({ ...pending, analysisId: nextAnalysisId }, 202))
+    .mockResolvedValueOnce(json({ ...pending, inspectionId: 8, inspectionStatus: 'completed' }));
+  renderInspection();
+  await advanceRefresh(0);
+  await advanceRefresh();
+  const [, poll] = fetchWithAuthRetry.mock.calls[1];
+  fireEvent.click(screen.getByRole('button', { name: '분석 취소' }));
+  await advanceRefresh(0);
+  expect(poll.signal.aborted).toBe(true);
+  expect(screen.getByText('분석 취소')).toBeInTheDocument();
+  await act(() => { resolveStatus(json(running)); });
+  expect(screen.getByText('분석 취소')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '분석 다시 시도' }));
+  await advanceRefresh(0);
+  expect(screen.getByText('분석 대기')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('link', { name: '다음 점검 열기' }));
+  await advanceRefresh(6000);
+  expect(screen.getByRole('heading', { name: '점검 #8' })).toBeInTheDocument();
+  expect(fetchWithAuthRetry.mock.calls.map(([path, options]) => [path, options.method])).toEqual([
+    [currentPath, 'GET'], [currentPath, 'GET'],
+    [`${currentPath}/analysis/${analysisId}/cancel`, 'POST'],
+    [`${currentPath}/retry?async=true&analysisId=${analysisId}`, 'POST'],
+    [nextPath, 'GET'],
+  ]);
+});
+
+test('pauses automatic reads after a failed status check and stops after permission loss on manual refresh', async () => {
+  vi.useFakeTimers();
+  fetchWithAuthRetry.mockResolvedValueOnce(json(running))
+    .mockResolvedValueOnce(json(null, 503))
+    .mockResolvedValueOnce(json(null, 403));
+  renderInspection();
+  await advanceRefresh(0);
+  await advanceRefresh();
+  expect(screen.getByRole('alert')).toHaveTextContent('분석 상태를 확인하지 못했습니다.');
+  await advanceRefresh(6000);
+  expect(fetchWithAuthRetry).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole('button', { name: '분석 상태 새로고침' }));
+  await advanceRefresh(0);
+  expect(screen.getByRole('alert')).toHaveTextContent('점검 정보를 볼 권한이 없습니다.');
+  await advanceRefresh(6000);
+  expect(fetchWithAuthRetry).toHaveBeenCalledTimes(3);
 });
