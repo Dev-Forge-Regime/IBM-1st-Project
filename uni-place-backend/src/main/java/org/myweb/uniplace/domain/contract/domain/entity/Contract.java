@@ -33,6 +33,9 @@ public class Contract {
     @JoinColumn(name = "room_id", nullable = false)
     private Room room;
 
+    @Column(name = "access_building_id", updatable = false)
+    private Integer accessBuildingId;
+
     @Column(name = "contract_start", nullable = false)
     private LocalDate contractStart;
 

@@ -108,6 +108,11 @@ public enum ErrorCode {
 
 
     // ===== Building / Space =====
+    DELEGATION_NOT_FOUND(HttpStatus.NOT_FOUND, "DELEGATION_404", "이 건물의 위임 내역을 찾을 수 없습니다."),
+    DELEGATION_CONFLICT(HttpStatus.CONFLICT, "DELEGATION_409", "이미 위임한 권한이거나 사용된 요청 번호입니다."),
+    DELEGATION_EXPIRY(HttpStatus.BAD_REQUEST, "DELEGATION_400", "만료 시각은 현재보다 늦어야 합니다."),
+    DELEGATION_ACCOUNT(HttpStatus.BAD_REQUEST, "DELEGATION_USER_400", "활성 상태인 일반 회원 또는 입주자를 선택해 주세요."),
+    BUILDING_SUMMARY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "BUILDING_SUMMARY_503", "건물 현황 요약을 일시적으로 이용할 수 없습니다."),
     BUILDING_NOT_FOUND(HttpStatus.NOT_FOUND, "BUILDING_404", "빌딩을 찾을 수 없습니다."),
     BUILDING_DUPLICATE(HttpStatus.CONFLICT, "BUILDING_409", "이미 같은 이름의 건물이 존재합니다."),
     SPACE_NOT_FOUND(HttpStatus.NOT_FOUND, "SPACE_404", "공용공간을 찾을 수 없습니다."),
