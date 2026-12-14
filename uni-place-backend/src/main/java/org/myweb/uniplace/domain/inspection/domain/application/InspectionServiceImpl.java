@@ -6,6 +6,7 @@ import org.myweb.uniplace.domain.file.api.dto.request.FileUploadRequest;
 import org.myweb.uniplace.domain.file.api.dto.response.FileResponse;
 import org.myweb.uniplace.domain.file.application.FileService;
 import org.myweb.uniplace.domain.file.domain.entity.UploadFile;
+import org.myweb.uniplace.domain.file.domain.enums.FileRefType;
 import org.myweb.uniplace.domain.file.repository.UploadFileRepository;
 import org.myweb.uniplace.domain.inspection.api.dto.request.InspectionCreateRequest;
 import org.myweb.uniplace.domain.inspection.api.dto.response.InspectionDetailResponse;
@@ -244,7 +245,8 @@ public class InspectionServiceImpl implements InspectionService {
     }
 
     private Optional<UploadFile> photoFile(Integer fileId) {
-        return uploadFileRepository.findByFileIdAndDeleteYn(fileId, "N");
+        return uploadFileRepository.findByFileIdAndDeleteYn(fileId, "N")
+                .filter(file -> FileRefType.INSPECTION.matches(file.getFileParentType()));
     }
 
     private InspectionPhoto decodeDiff(String encoded) {
@@ -283,7 +285,7 @@ public class InspectionServiceImpl implements InspectionService {
     private InspectionDetailResponse buildDetailResponse(Inspection inspection, List<MaintenanceTicket> tickets) {
         var ticketResponses = tickets.stream().map(MaintenanceTicketResponse::from).toList();
         return InspectionDetailResponse.from(inspection, ticketResponses, id -> photoFile(id)
-                .map(file -> storageService.resolveViewUrl(id, file.getFilePath(), file.getRenameFilename()))
+                .map(file -> FileResponse.fromEntity(file).getViewUrl())
                 .orElse(null));
     }
 }
