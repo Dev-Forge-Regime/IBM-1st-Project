@@ -67,6 +67,7 @@ public class SecurityConfig {
                 .requestMatchers("/ai/chat/admin-chatbot", "/ai/admin/stock-alerts").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/ai/payment/order-form/download/**").authenticated()
                 .requestMatchers("/ai/payment/order-form",
+                        "/ai/payment/order-form/requests/**",
                         "/ai/payment/order-suggestion").hasRole("ADMIN")
                 .requestMatchers("/ai/**").authenticated()
                 .requestMatchers("/error").permitAll()
@@ -143,6 +144,7 @@ public class SecurityConfig {
                 .requestMatchers("/auth/face").authenticated()
                 .requestMatchers("/v1/ai/tools/execute").permitAll()
                 .requestMatchers(HttpMethod.POST, "/v1/ai/files/upload").permitAll()
+                .requestMatchers(HttpMethod.POST, "/v1/ai/order-notifications").permitAll()
                 .requestMatchers("/auth/email/send-code").permitAll()
                 .requestMatchers("/auth/email/verify-code").permitAll()
                 .requestMatchers(HttpMethod.DELETE, "/files").permitAll()

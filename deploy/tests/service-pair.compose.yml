@@ -42,11 +42,29 @@ services:
       timeout: 3s
       retries: 60
 
+  callbacks:
+    image: python:3.11-slim
+    depends_on:
+      spring:
+        condition: service_healthy
+    command: ["python", "/fixture/drop_first_receipt.py"]
+    volumes:
+      - ./drop_first_receipt.py:/fixture/drop_first_receipt.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8090), 2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   ai:
     image: ${AI_IMAGE:?Set the FastAPI image digest}
+    depends_on:
+      callbacks:
+        condition: service_healthy
     environment:
       TZ: Asia/Seoul
-      SPRING_BASE_URL: http://spring:8080
+      SPRING_BASE_URL: http://callbacks:8090
+      PAYMENT_ORDER_NOTIFICATION_VIA_SPRING: "true"
       AI_INTERNAL_TOKEN: fixture-service-pair-token
       PAYMENT_ORDER_OUTPUT_DIR: /pair/orders
       DOCUMENT_OUTPUT_DIR: /tmp/pair-drafts
@@ -58,8 +76,8 @@ services:
       OPENAI_API_KEY: ""
       EMBEDDING_PROVIDER: openai
       LEGACY_EXECUTE_ENABLED: "${LEGACY_EXECUTE_ENABLED:-true}"
-      NO_PROXY: spring,localhost,127.0.0.1
-      no_proxy: spring,localhost,127.0.0.1
+      NO_PROXY: callbacks,spring,localhost,127.0.0.1
+      no_proxy: callbacks,spring,localhost,127.0.0.1
     volumes:
       - order-forms:/pair/orders
     healthcheck:
