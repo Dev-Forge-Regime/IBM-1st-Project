@@ -87,6 +87,14 @@
   font-size: 13px;
   font-weight: 600;
 }
+
+.orderDelivery {
+  margin-top: 12px;
+}
+
+.orderDelivery p {
+  margin: 0 0 8px;
+}
 .buildingSelect {
   padding: 8px 12px;
   border: 1.5px solid #d6cfc0;

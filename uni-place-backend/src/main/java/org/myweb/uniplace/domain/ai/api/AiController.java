@@ -293,6 +293,13 @@ public class AiController {
             .body(ApiResponse.ok(aiOrderFormClient.status(requestId, me)));
     }
 
+    @PostMapping("/payment/order-form/requests/{requestId}/notification/retry")
+    public ResponseEntity<ApiResponse<OrderFormStatus>> retryPaymentOrderFormNotification(
+            @PathVariable("requestId") String requestId, @AuthenticationPrincipal AuthUser me) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ApiResponse.ok(aiOrderFormClient.retryNotification(requestId, me)));
+    }
+
     @GetMapping("/payment/order-form/download/{fileName}")
     public ResponseEntity<ByteArrayResource> downloadPaymentOrderForm(
             @PathVariable("fileName") String fileName, @AuthenticationPrincipal AuthUser me) {

@@ -2,12 +2,33 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../../../../app/http/axiosInstance';
 import { newRequestId } from '../../../../shared/utils/requestId';
 import { downloadDocument } from '../../../chat/api/downloadDocument';
-import { orderFormRegenerationMessage, orderFormUnavailableMessage, requestOrderForm } from '../../../chat/api/orderFormApi';
+import {
+  getOrderFormStatus,
+  orderFormRegenerationMessage,
+  orderFormUnavailableMessage,
+  requestOrderForm,
+  retryOrderFormNotification,
+} from '../../../chat/api/orderFormApi';
 import { propertyApi } from '../../../property/api/propertyApi';
 import styles from './AdminRoomServiceHub.module.css';
 
 const numberFormat = new Intl.NumberFormat('ko-KR');
 const maxWorkbookInteger = 999_999_999_999_999n;
+const deliveryLabels = {
+  pending: '전송 대기',
+  unconfirmed: '전송 확인 필요',
+  sent: '전송 완료',
+  failed: '전송 실패',
+  skipped: '전송 생략',
+  disabled: '알림 미설정',
+  unknown: '상태 정보 없음',
+};
+
+function eventDelivery(eventStatus) {
+  const name = eventStatus?.status;
+  const status = typeof name === 'string' && Object.hasOwn(deliveryLabels, name) ? name : 'unknown';
+  return { status, retryable: eventStatus?.retryable === true && (status === 'pending' || status === 'unconfirmed') };
+}
 
 function parseQuantity(value) {
   if (!/^\d{1,15}$/.test(value)) return null;
@@ -36,7 +57,7 @@ function estimateOrder(review) {
   return { items, supply, tax };
 }
 
-export default function AdminOrderForm({ adminId }) {
+export default function AdminOrderForm({ adminId, linkedRequestId }) {
   const storageKey = `roomservice-order-forms:${adminId}`;
   const [forms, setForms] = useState(() => {
     try {
@@ -47,11 +68,16 @@ export default function AdminOrderForm({ adminId }) {
   });
   const [buildings, setBuildings] = useState([]);
   const [buildingId, setBuildingId] = useState('');
+  const [linkedForm, setLinkedForm] = useState(null);
   const [review, setReview] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const task = useRef(null);
+  const linkedLookup = useRef(null);
   const saved = forms[buildingId];
+  const linked = linkedForm?.requestId === linkedRequestId ? linkedForm : null;
+  const displayed = linked ?? saved;
+  const delivery = eventDelivery(displayed?.eventStatus);
   const estimate = review ? estimateOrder(review) : null;
 
   useEffect(() => {
@@ -76,6 +102,28 @@ export default function AdminOrderForm({ adminId }) {
       task.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!/^[0-9a-f]{32}$/.test(linkedRequestId ?? '')) return;
+    const controller = new AbortController();
+    linkedLookup.current = controller;
+    getOrderFormStatus(linkedRequestId, controller.signal).then((result) => {
+      const { file_name: fileName, building_id: formBuilding, event_status: eventStatus } = result.metadata ?? {};
+      if (controller.signal.aborted || result.status !== 'ready' || typeof fileName !== 'string' || !fileName) return;
+      setLinkedForm({ fileName, requestId: linkedRequestId, eventStatus: eventDelivery(eventStatus) });
+      if (Number.isSafeInteger(formBuilding) && formBuilding > 0) {
+        setBuildingId((current) => current || String(formBuilding));
+      }
+    }).catch(() => {
+      // Leave the current workbook available if the linked record cannot be loaded.
+    });
+    return () => controller.abort();
+  }, [linkedRequestId]);
+
+  function closeLinkedForm() {
+    linkedLookup.current?.abort();
+    setLinkedForm(null);
+  }
 
   function saveForm(form) {
     const next = { ...forms };
@@ -106,6 +154,7 @@ export default function AdminOrderForm({ adminId }) {
   }
 
   function reviewItems() {
+    closeLinkedForm();
     run(async (signal) => {
       setReview(null);
       const { data } = await api.post('/ai/payment/order-suggestion', {
@@ -133,7 +182,7 @@ export default function AdminOrderForm({ adminId }) {
     setReview((items) => items.map((item, row) => row === index ? { ...item, ...change } : item));
   }
 
-  async function download(fileName, signal) {
+  async function download(fileName, signal, onExpired = () => saveForm(null)) {
     try {
       await downloadDocument(`/ai/payment/order-form/download/${encodeURIComponent(fileName)}`, signal);
       if (!signal.aborted) setNotice('발주서 다운로드를 시작했습니다.');
@@ -141,7 +190,7 @@ export default function AdminOrderForm({ adminId }) {
       if (signal.aborted) return;
       const regeneration = orderFormRegenerationMessage(error);
       const status = error?.response?.status;
-      if (regeneration) saveForm(null);
+      if (regeneration) onExpired();
       setNotice(regeneration || (status === 404 || status === 503
         ? orderFormUnavailableMessage
         : '발주서를 다운로드할 수 없습니다. 다시 시도해 주세요.'));
@@ -150,6 +199,7 @@ export default function AdminOrderForm({ adminId }) {
 
   function generate() {
     if (!saved?.payload && !estimate?.items) return;
+    closeLinkedForm();
     run(async (signal) => {
       const payload = saved?.payload ?? {
         intent: 'PAYMENT_ORDER_FORM_CREATE',
@@ -167,7 +217,7 @@ export default function AdminOrderForm({ adminId }) {
         setNotice('발주서 파일을 생성할 수 없습니다. 다시 시도해 주세요.');
         return;
       }
-      saveForm({ fileName });
+      saveForm({ fileName, requestId: payload.requestId, eventStatus: eventDelivery(result.metadata?.event_status) });
       await download(fileName, signal);
     }, (error) => {
       if (error?.response?.data?.errorCode === 'AI_ORDER_REQUEST_INVALID') {
@@ -183,6 +233,21 @@ export default function AdminOrderForm({ adminId }) {
     });
   }
 
+  function updateDelivery(retry) {
+    run(async (signal) => {
+      const fetchStatus = retry ? retryOrderFormNotification : getOrderFormStatus;
+      const result = await fetchStatus(displayed.requestId, signal);
+      if (signal.aborted) return;
+      if (result.status !== 'ready') {
+        setNotice('발주 알림 상태를 확인할 수 없습니다. 잠시 후 다시 확인해 주세요.');
+        return;
+      }
+      const form = { ...displayed, eventStatus: eventDelivery(result.metadata?.event_status) };
+      if (linked) setLinkedForm(form);
+      else saveForm(form);
+    }, () => '발주 알림 상태를 확인할 수 없습니다. 잠시 후 다시 확인해 주세요.');
+  }
+
   return (
     <section className={styles.orderSection} aria-labelledby="roomservice-order-heading" aria-busy={busy}>
       <h2 id="roomservice-order-heading">발주서</h2>
@@ -194,6 +259,7 @@ export default function AdminOrderForm({ adminId }) {
             disabled={busy}
             value={buildingId}
             onChange={(event) => {
+              closeLinkedForm();
               setBuildingId(event.target.value);
               setReview(null);
               setNotice('');
@@ -205,10 +271,10 @@ export default function AdminOrderForm({ adminId }) {
             ))}
           </select>
         </label>
-        {saved?.fileName && (
+        {displayed?.fileName && (
           <button type="button" className={styles.orderFormBtn} disabled={busy}
-            onClick={() => run((signal) => download(saved.fileName, signal))}>
-            기존 발주서 다운로드
+            onClick={() => run((signal) => download(displayed.fileName, signal, linked ? closeLinkedForm : undefined))}>
+            {linked ? '알림의 발주서 다운로드' : '기존 발주서 다운로드'}
           </button>
         )}
         {saved?.payload ? (
@@ -221,6 +287,21 @@ export default function AdminOrderForm({ adminId }) {
           </button>
         )}
       </div>
+      {displayed?.fileName && displayed?.requestId && (
+        <div className={styles.orderDelivery}>
+          <p aria-live="polite">알림 전송 상태 · {deliveryLabels[delivery.status]}</p>
+          <div className={styles.orderActions}>
+            <button type="button" className={styles.cancelReview} disabled={busy} onClick={() => updateDelivery(false)}>
+              알림 상태 새로고침
+            </button>
+            {delivery.retryable && (
+              <button type="button" className={styles.orderFormBtn} disabled={busy} onClick={() => updateDelivery(true)}>
+                알림 전송 다시 시도
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {review && (
         <div className={styles.orderReview}>
           <div className={styles.orderTable}>

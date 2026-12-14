@@ -8,12 +8,24 @@ function unwrap(response) {
   return response?.data?.data ?? response?.data ?? {};
 }
 
+function requestPath(requestId) {
+  return `${formPath}/requests/${encodeURIComponent(requestId)}`;
+}
+
+export async function getOrderFormStatus(requestId, signal) {
+  return unwrap(await api.get(requestPath(requestId), { signal }));
+}
+
+export async function retryOrderFormNotification(requestId, signal) {
+  return unwrap(await api.post(`${requestPath(requestId)}/notification/retry`, undefined, { signal }));
+}
+
 async function recoverOrderForm(requestId, signal) {
   if (!requestId) return null;
 
   let result;
   try {
-    result = unwrap(await api.get(`${formPath}/requests/${encodeURIComponent(requestId)}`, { signal }));
+    result = await getOrderFormStatus(requestId, signal);
   } catch (error) {
     if (signal?.aborted) throw error;
     const status = error?.response?.status;
