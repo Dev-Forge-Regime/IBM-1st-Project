@@ -463,6 +463,67 @@ class InspectionRecoveryMySqlTest {
     }
 
     @Test
+    void backToBackInspectionsWaitForTheirOwnSpaceAndUseThePredecessorsPhoto() throws Exception {
+        String admin = activeAdmin();
+        var white = photo(Color.WHITE);
+        var black = photo(Color.BLACK);
+        var first = inspections.queueInspection(request(307, "1".repeat(32)), white, admin);
+        var second = inspections.queueInspection(request(307, "2".repeat(32)), black, admin);
+        var independent = inspections.queueInspection(request(308, "3".repeat(32)), black, admin);
+        REPLY.set(Reply.success(0, true, false, "[]", "기준 사진"));
+        var pause = PausedReply.next();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var worker = executor.submit(inspections::processNextAnalysis);
+            try {
+                assertThat(pause.started().await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(inspections.getInspection(first.getInspectionId()).getInspectionStatus())
+                        .isEqualTo("analysis_running");
+                assertThat(inspections.processNextAnalysis()).isTrue();
+                assertThat(inspections.getInspection(independent.getInspectionId()).getInspectionStatus())
+                        .isEqualTo("completed");
+                assertThat(inspections.getInspection(second.getInspectionId()).getInspectionStatus())
+                        .isEqualTo("analysis_pending");
+                assertThat(inspections.processNextAnalysis()).isFalse();
+            } finally {
+                pause.resume().countDown();
+            }
+            assertThat(worker.get(5, TimeUnit.SECONDS)).isTrue();
+        }
+        REPLY.set(Reply.success(65, false, true, """
+                [{"issue_type":"wall_crack","severity":"high","description":"합성 균열"}]
+                """, "변화 감지"));
+        assertThat(inspections.processNextAnalysis()).isTrue();
+        var result = inspections.getInspection(second.getInspectionId());
+        assertThat(result.getBeforeFileId()).isEqualTo(first.getAfterFileId());
+        assertThat(result.getAfterFileId()).isEqualTo(second.getAfterFileId());
+        assertThat(result.getInspectionStatus()).isEqualTo("issue_detected");
+        assertThat(result.getTickets()).hasSize(1);
+        var sent = json.readTree(LAST_BODY.get());
+        assertThat(sent.path("before_image_b64").asText()).isEqualTo(Base64.getEncoder().encodeToString(white.getBytes()));
+        assertThat(sent.path("after_image_b64").asText()).isEqualTo(Base64.getEncoder().encodeToString(black.getBytes()));
+    }
+
+    @Test
+    void retryKeepsTheOriginalPairEvenIfAnOlderFailedInspectionHasSinceCompleted() throws Exception {
+        String admin = activeAdmin();
+        var first = inspections.queueInspection(request(309, "4".repeat(32)), photo(Color.RED), admin);
+        var second = inspections.queueInspection(request(309, "5".repeat(32)), photo(Color.BLUE), admin);
+        REPLY.set(new Reply(503, "{}"));
+        assertThat(inspections.processNextAnalysis()).isTrue();
+        assertThat(inspections.processNextAnalysis()).isTrue();
+        assertThat(inspections.getInspection(second.getInspectionId()).getBeforeFileId()).isNull();
+        REPLY.set(Reply.success(0, true, false, "[]", "기준 사진"));
+        for (var item : List.of(first, second)) {
+            inspections.queueRetry(item.getInspectionId(), item.getAnalysisId());
+            assertThat(inspections.processNextAnalysis()).isTrue();
+            var saved = inspections.getInspection(item.getInspectionId());
+            assertThat(saved.getInspectionStatus()).isEqualTo("completed");
+            assertThat(saved.getBeforeFileId()).isNull();
+            assertThat(saved.getAfterFileId()).isEqualTo(item.getAfterFileId());
+        }
+    }
+
+    @Test
     void cancellationReleasesWorkerWithoutWaitingForTheModelResponse() throws Exception {
         var queued = inspections.queueInspection(request(306, "9".repeat(32)), photo(Color.BLUE), activeAdmin());
         REPLY.set(Reply.success(0, true, false, "[]", "late"));

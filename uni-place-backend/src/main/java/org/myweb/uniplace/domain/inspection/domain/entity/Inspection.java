@@ -49,6 +49,11 @@ public class Inspection extends BaseTimeEntity {
     @Column(name = "before_file_id")
     private Integer beforeFileId;
 
+    /** Null is a valid fixed baseline for the first inspection in a space. */
+    @Builder.Default
+    @Column(name = "baseline_fixed", nullable = false)
+    private boolean baselineFixed = true;
+
     /** 이번 점검 이미지 file_id */
     @Column(name = "after_file_id", nullable = false)
     private Integer afterFileId;

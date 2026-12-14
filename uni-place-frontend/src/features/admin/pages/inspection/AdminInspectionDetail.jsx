@@ -398,7 +398,9 @@ function InspectionDetail({ inspectionId }) {
             fileId={data.beforeFileId}
             label="이전 점검 (Before)"
             alt="이전 점검"
-            missingText="첫 번째 점검 (Before 없음)"
+            missingText={status === 'analysis_pending'
+              ? '분석을 시작할 때 이전 점검 사진을 확인합니다.'
+              : '비교할 이전 점검 사진이 없습니다.'}
           />
           <InspectionPhoto
             key={`after-${data.afterFileId}`}

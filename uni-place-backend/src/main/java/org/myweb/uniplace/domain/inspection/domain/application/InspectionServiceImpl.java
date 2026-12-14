@@ -72,7 +72,7 @@ public class InspectionServiceImpl implements InspectionService {
                                                       String inspectorId) {
         InspectionPhoto photo = InspectionPhoto.fromUpload(afterImage);
         InspectionSpaceType spaceType = InspectionSpaceType.valueOf(request.getSpaceType());
-        Integer beforeFileId = previousPhoto(spaceType, request.getSpaceId());
+        Integer beforeFileId = inspectionRepository.previousPhoto(spaceType.name(), request.getSpaceId(), null).orElse(null);
 
         InspectionAiResult result;
         try {
@@ -92,15 +92,6 @@ public class InspectionServiceImpl implements InspectionService {
             return buildDetailResponse(inspectionRepository.save(inspection), List.of());
         }
         return saveAnalysis(inspection, result);
-    }
-
-    private Integer previousPhoto(InspectionSpaceType spaceType, Integer spaceId) {
-        return inspectionRepository
-                .findTopBySpaceTypeAndSpaceIdAndInspectionStatusInOrderByCreatedAtDescInspectionIdDesc(
-                        spaceType, spaceId, List.of(InspectionStatus.completed, InspectionStatus.no_change,
-                                InspectionStatus.issue_detected))
-                .map(Inspection::getAfterFileId)
-                .orElse(null);
     }
 
     private Inspection newInspection(InspectionCreateRequest request, String inspectorId, InspectionPhoto photo,
@@ -132,7 +123,8 @@ public class InspectionServiceImpl implements InspectionService {
             return existing;
         }
 
-        Inspection inspection = newInspection(request, inspectorId, photo, type, previousPhoto(type, request.getSpaceId()));
+        Inspection inspection = newInspection(request, inspectorId, photo, type, null);
+        inspection.setBaselineFixed(false);
         inspection.queueAnalysis();
         inspectionRepository.save(inspection);
         requests.attach(inspectorId, request.getRequestId(), inspection.getInspectionId(), photo);
@@ -187,6 +179,11 @@ public class InspectionServiceImpl implements InspectionService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public boolean processNextAnalysis() {
         Inspection claim = transactions.execute(tx -> inspectionRepository.lockNextPending().map(inspection -> {
+            if (!inspection.isBaselineFixed()) {
+                inspection.setBeforeFileId(inspectionRepository.previousPhoto(inspection.getSpaceType().name(),
+                        inspection.getSpaceId(), inspection.getInspectionId()).orElse(null));
+                inspection.setBaselineFixed(true);
+            }
             inspection.setInspectionStatus(InspectionStatus.analysis_running);
             inspection.setAnalysisStartedAt(LocalDateTime.now(ZoneOffset.UTC));
             return inspection;

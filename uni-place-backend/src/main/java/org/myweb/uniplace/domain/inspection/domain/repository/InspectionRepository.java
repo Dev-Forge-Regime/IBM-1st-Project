@@ -13,23 +13,31 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.repository.query.Param;
 
-import java.util.Collection;
 import java.util.Optional;
 
 public interface InspectionRepository extends JpaRepository<Inspection, Integer> {
 
-    /**
-     * 특정 공간의 가장 최근 점검 조회
-     * → 이 레코드의 after_file_id가 다음 점검의 before_file_id가 됩니다.
-     */
-    Optional<Inspection> findTopBySpaceTypeAndSpaceIdAndInspectionStatusInOrderByCreatedAtDescInspectionIdDesc(
-            InspectionSpaceType spaceType, Integer spaceId, Collection<InspectionStatus> completedStates
-    );
-
     @Query(value = """
-            SELECT * FROM inspection
-            WHERE inspection_st = 'analysis_pending' AND analysis_started_at IS NULL
-            ORDER BY inspection_id LIMIT 1 FOR UPDATE SKIP LOCKED
+            SELECT after_file_id FROM inspection
+            WHERE space_type = :type AND space_id = :spaceId
+              AND (:beforeId IS NULL OR inspection_id < :beforeId)
+              AND inspection_st IN ('completed', 'no_change', 'issue_detected')
+            ORDER BY created_at DESC, inspection_id DESC LIMIT 1
+            """, nativeQuery = true)
+    Optional<Integer> previousPhoto(@Param("type") String type, @Param("spaceId") Integer spaceId,
+                                    @Param("beforeId") Integer beforeId);
+
+    // A locked or running predecessor must not be skipped in favour of another photo of the same space.
+    @Query(value = """
+            SELECT job.* FROM inspection job
+            WHERE job.inspection_st = 'analysis_pending' AND job.analysis_started_at IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM inspection other
+                  WHERE other.space_type = job.space_type AND other.space_id = job.space_id
+                    AND (other.inspection_st = 'analysis_running'
+                      OR (other.inspection_st = 'analysis_pending' AND other.inspection_id < job.inspection_id))
+              )
+            ORDER BY job.inspection_id LIMIT 1 FOR UPDATE SKIP LOCKED
             """, nativeQuery = true)
     Optional<Inspection> lockNextPending();
 
