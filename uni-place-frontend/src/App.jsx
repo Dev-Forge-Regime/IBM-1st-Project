@@ -346,7 +346,7 @@ export default function App() {
                   element={<AdminRoomServiceOrderList />}
                 />
                 <Route path="room_products" element={<AdminProductList />} />
-                <Route index element={<Navigate to="room_orders" replace />} />
+                <Route index element={<Navigate to={{ pathname: 'room_orders', search: location.search }} replace />} />
               </Route>
 
               <Route path="support">
