@@ -1,8 +1,9 @@
 // src/features/admin/pages/inspection/AdminInspectionDetail.jsx
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useParams } from 'react-router-dom';
 import { inspectionApi } from '../../api/inspectionApi';
+import { inspectionStatusLabels, isAnalysisActive } from './inspectionStatus';
 import styles from './AdminInspectionDetail.module.css';
 
 const SEVERITY_LABEL = {
@@ -19,12 +20,12 @@ const TICKET_STATUS_OPTIONS = [
   { value: 'closed', label: '종료' },
 ];
 
-const STATUS_LABEL = {
-  completed: { text: '완료', color: '#16a34a' },
-  issue_detected: { text: '문제 감지', color: '#dc2626' },
-  no_change: { text: '변화 없음', color: '#6b7280' },
-  analysis_failed: { text: '분석 실패', color: '#b45309' },
+const ANALYSIS_MESSAGE = {
+  analysis_pending: '분석 차례를 기다리는 중입니다.',
+  analysis_running: '저장된 점검 사진을 분석하는 중입니다.',
+  analysis_cancelled: '분석을 취소했습니다. 저장한 사진으로 다시 분석할 수 있습니다.',
 };
+const STATUS_REFRESH_DELAY = 2000;
 
 const ISSUE_TYPE_LABEL = {
   wall_crack: '벽 균열',
@@ -133,8 +134,16 @@ function InspectionDetail({ inspectionId }) {
   const [updatingTicket, setUpdatingTicket] = useState(null);
   const [ticketError, setTicketError] = useState('');
   const [deleting, setDeleting] = useState(false);
-  const [retrying, setRetrying] = useState(false);
-  const [retryError, setRetryError] = useState('');
+  const [analysisAction, setAnalysisAction] = useState('');
+  const [analysisError, setAnalysisError] = useState('');
+  const [statusError, setStatusError] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const statusRequest = useRef(null);
+  const status = data?.inspectionStatus;
+  const analysisActive = isAnalysisActive(status);
+  const canRetry = status === 'analysis_failed' || status === 'analysis_cancelled';
+  const canCancel = analysisActive && /^[0-9a-f]{32}$/.test(data.analysisId ?? '');
+  const actionInProgress = Boolean(analysisAction || deleting || updatingTicket !== null);
 
   useEffect(() => {
     const request = new AbortController();
@@ -150,6 +159,42 @@ function InspectionDetail({ inspectionId }) {
       });
     return () => request.abort();
   }, [inspectionId]);
+
+  useEffect(() => {
+    if (error || actionInProgress || (!refreshing && (!analysisActive || statusError))) return;
+    const request = new AbortController();
+    statusRequest.current = request;
+    let timer;
+    async function refresh() {
+      try {
+        const latest = await inspectionApi.getInspection(inspectionId, request.signal);
+        if (request.signal.aborted) return;
+        setData(latest);
+        if (refreshing) {
+          setRefreshing(false);
+        } else if (isAnalysisActive(latest.inspectionStatus)) {
+          timer = setTimeout(refresh, STATUS_REFRESH_DELAY);
+        }
+      } catch (e) {
+        if (request.signal.aborted) return;
+        setRefreshing(false);
+        if (e?.status === 404) {
+          setError('점검 기록을 찾을 수 없습니다.');
+        } else if (isPermissionError(e)) {
+          setError('점검 정보를 볼 권한이 없습니다.');
+        } else {
+          setStatusError('분석 상태를 확인하지 못했습니다. 상태를 다시 확인해 주세요.');
+        }
+      }
+    }
+    if (refreshing) refresh();
+    else timer = setTimeout(refresh, STATUS_REFRESH_DELAY);
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+      if (statusRequest.current === request) statusRequest.current = null;
+    };
+  }, [inspectionId, analysisActive, actionInProgress, refreshing, statusError, error]);
 
   function showPermissionError(error) {
     if (!isPermissionError(error)) return false;
@@ -205,30 +250,44 @@ function InspectionDetail({ inspectionId }) {
     }
   };
 
-  const handleRetryAnalysis = async () => {
-    setRetrying(true);
-    setRetryError('');
+  const changeAnalysis = async (action) => {
+    statusRequest.current?.abort();
+    setAnalysisAction(action);
+    setAnalysisError('');
+    setStatusError('');
     try {
-      const updated = await inspectionApi.retryAnalysis(data.inspectionId);
+      const updated = action === 'cancel'
+        ? await inspectionApi.cancelAnalysis(inspectionId, data.analysisId)
+        : await inspectionApi.retryAnalysis(inspectionId, data.analysisId);
       setData((previous) =>
         previous?.inspectionId === updated.inspectionId ? updated : previous
       );
     } catch (e) {
-      if (!showPermissionError(e)) setRetryError(e?.message || '점검 분석을 다시 시도하지 못했습니다.');
+      if (!showPermissionError(e)) {
+        setAnalysisError(action === 'cancel'
+          ? '취소 결과를 확인하지 못했습니다. 분석 상태를 다시 확인해 주세요.'
+          : '재분석 요청 결과를 확인하지 못했습니다. 분석 상태를 다시 확인해 주세요.');
+      }
     } finally {
-      setRetrying(false);
+      setAnalysisAction('');
     }
+  };
+
+  const refreshAnalysis = () => {
+    statusRequest.current?.abort();
+    setStatusError('');
+    setAnalysisError('');
+    setRefreshing(true);
   };
 
   if (loading) return <div className={styles.center}>불러오는 중...</div>;
   if (error) return <div role="alert" className={styles.errorBox}>{error}</div>;
   if (!data) return null;
 
-  const st = STATUS_LABEL[data.inspectionStatus] ?? {
+  const st = inspectionStatusLabels[status] ?? {
     text: data.inspectionStatus,
     color: '#6b7280',
   };
-  const analysisFailed = data.inspectionStatus === 'analysis_failed';
 
   return (
     <div className={styles.wrap}>
@@ -246,7 +305,7 @@ function InspectionDetail({ inspectionId }) {
         <button
           className={styles.deleteBtn}
           onClick={handleDelete}
-          disabled={deleting || retrying}
+          disabled={actionInProgress || refreshing || analysisActive}
         >
           {deleting ? '삭제 중...' : '🗑 점검 삭제'}
         </button>
@@ -298,22 +357,35 @@ function InspectionDetail({ inspectionId }) {
       </div>
 
       {/* AI 분석 요약 */}
-      {(analysisFailed || data.aiSummary) && (
+      {(analysisActive || canRetry || data.aiSummary || statusError || analysisError) && (
         <div className={styles.card}>
           <h3 className={styles.sectionTitle}>🤖 AI 분석 요약</h3>
           <p className={styles.aiSummary}>
-            {data.aiSummary || '이 점검에 저장한 사진으로 분석을 다시 시도할 수 있습니다.'}
+            {ANALYSIS_MESSAGE[status] || data.aiSummary || '이 점검에 저장한 사진으로 분석을 다시 시도할 수 있습니다.'}
           </p>
-          {analysisFailed && (
-            <button
-              className={styles.backBtn}
-              onClick={handleRetryAnalysis}
-              disabled={retrying || deleting}
-            >
-              {retrying ? '분석 중…' : '분석 다시 시도'}
-            </button>
+          {(analysisActive || canRetry || statusError || analysisError) && (
+            <div className={styles.analysisActions}>
+              {canCancel && (
+                <button type="button" className={styles.backBtn} disabled={actionInProgress || refreshing}
+                  onClick={() => changeAnalysis('cancel')}>
+                  {analysisAction === 'cancel' ? '취소 중…' : '분석 취소'}
+                </button>
+              )}
+              {canRetry && (
+                <button type="button" className={styles.backBtn} disabled={actionInProgress || refreshing}
+                  onClick={() => changeAnalysis('retry')}>
+                  {analysisAction === 'retry' ? '재분석 요청 중…' : '분석 다시 시도'}
+                </button>
+              )}
+              <button type="button" className={styles.backBtn} disabled={actionInProgress || refreshing}
+                onClick={refreshAnalysis}>
+                {refreshing ? '상태 확인 중…' : '분석 상태 새로고침'}
+              </button>
+            </div>
           )}
-          {retryError && <p role="alert" className={styles.errorBox}>{retryError}</p>}
+          {(analysisError || statusError) && (
+            <p role="alert" className={styles.errorBox}>{analysisError || statusError}</p>
+          )}
         </div>
       )}
 
@@ -353,7 +425,7 @@ function InspectionDetail({ inspectionId }) {
         {ticketError && <p role="alert" className={styles.errorBox}>{ticketError}</p>}
         {!data.tickets || data.tickets.length === 0 ? (
           <p className={styles.noTicket}>
-            {analysisFailed ? '분석이 완료되면 티켓을 표시합니다.' : '감지된 문제가 없습니다.'}
+            {analysisActive || canRetry ? '분석이 완료되면 티켓을 표시합니다.' : '감지된 문제가 없습니다.'}
           </p>
         ) : (
           <div className={styles.ticketList}>
@@ -380,7 +452,7 @@ function InspectionDetail({ inspectionId }) {
                     <span className={styles.ticketLabel}>처리 상태</span>
                     <select
                       value={ticket.ticketStatus}
-                      disabled={updatingTicket !== null}
+                      disabled={actionInProgress || refreshing}
                       onChange={(e) =>
                         handleTicketStatusChange(
                           ticket.ticketId,
