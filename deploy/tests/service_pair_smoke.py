@@ -140,12 +140,13 @@ def wait_for_result(service: Service, admin: str, key: str, expected: str) -> di
 def verify_inspections(service: Service, admin: str, tenant: str) -> None:
     first_key, second_key = "1" * 32, "2" * 32
     first = submit_photo(service, admin, first_key)
+    # Submit the next photo without waiting for the first analysis to finish.
+    submit_photo(service, admin, second_key)
     baseline = wait_for_result(service, admin, first_key, "completed")
     replay = submit_photo(service, admin, first_key)
     for field in ("inspectionId", "analysisId", "afterFileId"):
         if first[field] != baseline[field] or first[field] != replay[field]:
             raise AssertionError(f"Replaying an inspection changed {field}")
-    submit_photo(service, admin, second_key)
     result = wait_for_result(service, admin, second_key, "no_change")
     if result["beforeFileId"] != first["afterFileId"] or result["changePercent"] != 0:
         raise AssertionError("The saved baseline did not reach the comparison service")
