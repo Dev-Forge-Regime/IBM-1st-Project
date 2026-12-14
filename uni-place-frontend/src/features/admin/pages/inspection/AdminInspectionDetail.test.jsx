@@ -214,8 +214,10 @@ test('polls pending and running analyses using GET and stops after publishing th
   renderInspection();
   await advanceRefresh(0);
   expect(screen.getByText('분석 대기')).toBeInTheDocument();
+  expect(screen.getByText('분석을 시작할 때 이전 점검 사진을 확인합니다.')).toBeInTheDocument();
   await advanceRefresh();
   expect(screen.getByText('분석 중')).toBeInTheDocument();
+  expect(screen.getByText('비교할 이전 점검 사진이 없습니다.')).toBeInTheDocument();
   await advanceRefresh();
   expect(screen.getByText('문제 감지')).toBeInTheDocument();
   expect(screen.getByText('벽 균열')).toBeInTheDocument();
