@@ -79,17 +79,28 @@ export const inspectionApi = {
    * 점검 상세 조회
    * @param {number} inspectionId
    */
-  getInspection: async (inspectionId) => {
+  getInspection: async (inspectionId, signal) => {
     const res = await fetchWithAuthRetry(
       `/admin/inspections/${inspectionId}`,
       {
         method: 'GET',
         headers: { Authorization: `Bearer ${getAccessToken()}` },
+        signal,
       },
       { auth: true }
     );
     const payload = await parsePayload(res);
     return unwrapOrThrow(res, payload);
+  },
+
+  getPhoto: async (fileId, signal) => {
+    const res = await fetchWithAuthRetry(
+      `/files/${fileId}/view`,
+      { cache: 'no-store', signal },
+      { auth: true }
+    );
+    if (!res.ok) unwrapOrThrow(res, await parsePayload(res));
+    return res.blob();
   },
 
   retryAnalysis: async (inspectionId) => {

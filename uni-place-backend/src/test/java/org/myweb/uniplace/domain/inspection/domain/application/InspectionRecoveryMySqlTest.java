@@ -1,12 +1,17 @@
 package org.myweb.uniplace.domain.inspection.domain.application;
 
 import com.sun.net.httpserver.HttpServer;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.myweb.uniplace.domain.file.api.dto.response.FileResponse;
+import org.myweb.uniplace.domain.file.domain.entity.UploadFile;
 import org.myweb.uniplace.domain.inspection.api.dto.request.InspectionCreateRequest;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
+import org.myweb.uniplace.global.security.JwtProvider;
+import org.myweb.uniplace.global.storage.StorageService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -15,6 +20,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Transactional;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
@@ -38,8 +44,18 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.everyItem;
+import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {
@@ -64,6 +80,8 @@ class InspectionRecoveryMySqlTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper json;
     @Autowired MockMvc mvc;
+    @Autowired JwtProvider jwt;
+    @Autowired EntityManager entityManager;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
@@ -159,6 +177,126 @@ class InspectionRecoveryMySqlTest {
 
         mvc.perform(post("/admin/inspections/{id}/retry", failed.getInspectionId()).with(user("fixture").roles("TENANT")))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void inspectionMetadataKeepsStorageOriginUrlsPrivate() {
+        var storage = mock(StorageService.class);
+        var file = UploadFile.builder().fileId(41).fileParentType("INSPECTION").fileParentId(0)
+                .filePath("INSPECTION/fixture").renameFilename("stored.png").build();
+        var metadata = FileResponse.fromEntity(file, storage);
+        assertThat(metadata.getViewUrl()).isEqualTo("/files/41/view");
+        assertThat(metadata.getAdminDownloadUrl()).isEqualTo("/files/admin/41/download");
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    @Transactional
+    void previousCurrentAndComparisonPhotosUseTheSameAuthenticatedLinks() throws Exception {
+        String adminId = jdbc.queryForObject(
+                "SELECT user_id FROM users WHERE user_role = 'admin' AND user_st = 'active' AND delete_yn = 'N' LIMIT 1",
+                String.class);
+        String admin = "Bearer " + jwt.createAccessToken(adminId, "admin");
+        var request = new InspectionCreateRequest();
+        request.setSpaceType("building");
+        request.setSpaceId(1);
+        var original = photo(Color.WHITE);
+        var changed = photo(Color.BLACK);
+        var comparison = photo(Color.RED);
+        REPLY.set(Reply.success(0, true, false, "[]", "기준 사진"));
+        inspections.createInspection(request, original, adminId);
+        REPLY.set(new Reply(200, """
+                {"change_percent":15,"is_first_inspection":false,"has_significant_change":true,
+                 "diff_image_b64":"%s","detected_issues":[],"ai_summary":"차이 감지"}
+                """.formatted(Base64.getEncoder().encodeToString(comparison.getBytes()))));
+        var result = inspections.createInspection(request, changed, adminId);
+        var links = List.of(result.getBeforeFileViewUrl(), result.getAfterFileViewUrl(), result.getDiffFileViewUrl());
+        var photos = List.of(original, changed, comparison);
+        for (int i = 0; i < links.size(); i++) {
+            String link = links.get(i);
+            assertThat(link).matches("/files/[0-9]+/view");
+            mvc.perform(get(link)).andExpect(status().isUnauthorized());
+            mvc.perform(get(link).header("Authorization", admin))
+                    .andExpect(status().isOk()).andExpect(content().bytes(photos.get(i).getBytes()))
+                    .andExpect(header().string("Cache-Control", "no-store"));
+        }
+    }
+
+    @Test
+    @Transactional
+    void inspectionPhotosAndAnalysisRequireTheCurrentAdministratorRole() throws Exception {
+        jdbc.update("""
+                INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role)
+                VALUES ('photo-admin', 'Admin', 'photo-admin@example.invalid', 'fixture', '2000-01-01', '01099990051', 'admin'),
+                       ('photo-tenant', 'Tenant', 'photo-tenant@example.invalid', 'fixture', '2000-01-01', '01099990052', 'tenant')
+                """);
+        String admin = "Bearer " + jwt.createAccessToken("photo-admin", "admin");
+        String tenant = "Bearer " + jwt.createAccessToken("photo-tenant", "tenant");
+        String guest = "Bearer " + jwt.createAccessToken("guest", "guest");
+        var image = photo(Color.GREEN);
+        REPLY.set(Reply.success(0, true, false, "[]", "기준 사진"));
+        var created = mvc.perform(multipart("/admin/inspections").file(image)
+                        .param("spaceType", "building").param("spaceId", "1").header("Authorization", admin))
+                .andExpect(status().isOk()).andReturn();
+        var data = json.readTree(created.getResponse().getContentAsString()).get("data");
+        int fileId = data.get("afterFileId").asInt();
+        String detail = "/admin/inspections/" + data.get("inspectionId").asInt();
+        String photoPath = "/files/" + fileId;
+        String list = "?fileParentType=INSPECTION&fileParentId=0";
+        assertThat(data.get("afterFileViewUrl").asText()).isEqualTo(photoPath + "/view");
+        entityManager.flush();
+        String storedPath = jdbc.queryForObject(
+                "SELECT CONCAT('/static-files/', file_path, '/', rename_filename) FROM files WHERE file_id = ?",
+                String.class, fileId);
+        mvc.perform(get(storedPath).header("Authorization", admin)).andExpect(status().isForbidden());
+        for (String base : List.of("/files", "/files/admin")) {
+            String metadata = base + "/" + fileId;
+            for (String path : List.of(base + list, metadata, metadata + "/view", metadata + "/download")) {
+                mvc.perform(get(path)).andExpect(status().isUnauthorized());
+                mvc.perform(get(path).header("Authorization", tenant)).andExpect(status().isForbidden());
+                mvc.perform(get(path).header("Authorization", guest)).andExpect(status().isForbidden());
+            }
+            mvc.perform(get(base + list).header("Authorization", admin))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data").isNotEmpty())
+                    .andExpect(jsonPath("$.data[*].filePath").value(everyItem(nullValue())))
+                    .andExpect(jsonPath("$.data[*].renameFilename").value(everyItem(nullValue())));
+            mvc.perform(get(metadata).header("Authorization", admin)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.filePath").doesNotExist())
+                    .andExpect(jsonPath("$.data.renameFilename").doesNotExist())
+                    .andExpect(jsonPath("$.data.viewUrl").value(photoPath + "/view"));
+            for (String path : List.of(metadata + "/view", metadata + "/download")) {
+                mvc.perform(get(path).header("Authorization", admin))
+                        .andExpect(status().isOk()).andExpect(content().bytes(image.getBytes()))
+                        .andExpect(header().string("Cache-Control", "no-store"))
+                        .andExpect(header().string("X-Content-Type-Options", "nosniff"));
+            }
+        }
+        mvc.perform(multipart("/files").file(new MockMultipartFile("files", "extra.png", "image/png", image.getBytes()))
+                        .param("fileParentType", "inspection").param("fileParentId", "0"))
+                .andExpect(status().isForbidden());
+        mvc.perform(delete("/files" + list).contentType("application/json").content("[" + fileId + "]"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(delete("/files" + list).header("Authorization", tenant)
+                        .contentType("application/json").content("[" + fileId + "]"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(detail).header("Authorization", admin)).andExpect(status().isOk());
+        jdbc.update("UPDATE users SET user_role = 'tenant' WHERE user_id = 'photo-admin'");
+        entityManager.clear();
+        for (String path : List.of(detail, "/files" + list, photoPath, photoPath + "/view",
+                photoPath + "/download", "/files/admin/" + fileId + "/view")) {
+            mvc.perform(get(path).header("Authorization", admin)).andExpect(status().isForbidden());
+        }
+        mvc.perform(post(detail + "/retry").header("Authorization", admin)).andExpect(status().isForbidden());
+        mvc.perform(delete(detail).header("Authorization", admin)).andExpect(status().isForbidden());
+        mvc.perform(delete("/files/admin").header("Authorization", admin)
+                        .contentType("application/json").content("[" + fileId + "]"))
+                .andExpect(status().isForbidden());
+        jdbc.update("UPDATE users SET user_role = 'admin' WHERE user_id = 'photo-admin'");
+        entityManager.clear();
+        mvc.perform(get(photoPath + "/view").header("Authorization", admin)).andExpect(content().bytes(image.getBytes()));
+        mvc.perform(delete(detail).header("Authorization", admin)).andExpect(status().isOk());
+        mvc.perform(get("/files/admin/" + fileId + "/view").header("Authorization", admin))
+                .andExpect(status().isNotFound());
     }
 
     private static MockMultipartFile photo(Color color) throws IOException {

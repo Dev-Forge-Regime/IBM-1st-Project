@@ -4,7 +4,6 @@ import { createPortal } from 'react-dom';
 import { useNavigate, useParams } from 'react-router-dom';
 import { inspectionApi } from '../../api/inspectionApi';
 import styles from './AdminInspectionDetail.module.css';
-import { toApiImageUrl } from '../../../file/api/fileApi';
 
 const SEVERITY_LABEL = {
   low: { text: '낮음', color: '#16a34a' },
@@ -47,34 +46,116 @@ const ISSUE_TYPE_LABEL = {
   unauthorized_use: '무단 사용',
 };
 
-export default function AdminInspectionDetail() {
-  const { inspectionId } = useParams();
+function isPermissionError(error) {
+  return error?.status === 401 || error?.status === 403;
+}
+
+function InspectionPhoto({ fileId, label, alt, missingText, imageClassName = styles.image }) {
+  const [preview, setPreview] = useState(null);
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    if (!fileId) return;
+    const request = new AbortController();
+    let objectUrl;
+    inspectionApi.getPhoto(fileId, request.signal).then((image) => {
+      if (request.signal.aborted) return;
+      if (!image.type.startsWith('image/')) {
+        throw new Error('Expected an inspection photo');
+      }
+      objectUrl = URL.createObjectURL(image);
+      setPreview({ url: objectUrl });
+    }).catch((error) => {
+      if (!request.signal.aborted) {
+        setPreview({ error: isPermissionError(error)
+          ? '점검 사진을 볼 권한이 없습니다.'
+          : '점검 사진을 불러오지 못했습니다.' });
+      }
+    });
+    return () => {
+      request.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [fileId]);
+
+  return (
+    <div className={styles.imageBox}>
+      <p className={styles.imageLabel}>{label}</p>
+      {preview?.url ? (
+        <button
+          type="button"
+          className={styles.imageClickable}
+          aria-label={`${alt} 사진 확대`}
+          onClick={() => setExpanded(true)}
+        >
+          <img src={preview.url} alt={alt} className={imageClassName} />
+        </button>
+      ) : (
+        <div className={styles.noImage} role={fileId ? 'status' : undefined}>
+          {fileId ? preview?.error ?? '점검 사진을 불러오는 중…' : missingText}
+        </div>
+      )}
+      {expanded && preview?.url && createPortal(
+        <div className={styles.lightboxOverlay} onClick={() => setExpanded(false)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${alt} 사진 확대`}
+            className={styles.lightboxContent}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className={styles.lightboxHeader}>
+              <span className={styles.lightboxLabel}>{label}</span>
+              <button
+                type="button"
+                className={styles.lightboxClose}
+                aria-label="사진 확대 닫기"
+                onClick={() => setExpanded(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <img src={preview.url} alt={label} className={styles.lightboxImage} />
+          </div>
+        </div>,
+        document.body
+      )}
+    </div>
+  );
+}
+
+function InspectionDetail({ inspectionId }) {
   const navigate = useNavigate();
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [updatingTicket, setUpdatingTicket] = useState(null);
-  const [lightbox, setLightbox] = useState(null);
+  const [ticketError, setTicketError] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState('');
 
   useEffect(() => {
-    (async () => {
-      setLoading(true);
-      setError('');
-      setRetryError('');
-      try {
-        const result = await inspectionApi.getInspection(Number(inspectionId));
-        setData(result);
-      } catch (e) {
-        setError(e?.message || '점검 정보를 불러오지 못했습니다.');
-      } finally {
-        setLoading(false);
-      }
-    })();
+    const request = new AbortController();
+    inspectionApi.getInspection(inspectionId, request.signal)
+      .then((result) => {
+        if (!request.signal.aborted) setData(result);
+      })
+      .catch((e) => {
+        if (!request.signal.aborted) setError(e?.message || '점검 정보를 불러오지 못했습니다.');
+      })
+      .finally(() => {
+        if (!request.signal.aborted) setLoading(false);
+      });
+    return () => request.abort();
   }, [inspectionId]);
+
+  function showPermissionError(error) {
+    if (!isPermissionError(error)) return false;
+    setError('점검 정보를 볼 권한이 없습니다.');
+    return true;
+  }
 
   const handleDelete = async () => {
     if (
@@ -88,7 +169,7 @@ export default function AdminInspectionDetail() {
       await inspectionApi.deleteInspection(data.inspectionId);
       navigate('/admin/inspections');
     } catch (e) {
-      alert('삭제 실패: ' + (e?.message || ''));
+      if (!showPermissionError(e)) alert('삭제 실패: ' + (e?.message || ''));
     } finally {
       setDeleting(false);
     }
@@ -96,6 +177,7 @@ export default function AdminInspectionDetail() {
 
   const handleTicketStatusChange = async (ticketId, newStatus) => {
     setUpdatingTicket(ticketId);
+    setTicketError('');
     try {
       const updated = await inspectionApi.updateTicketStatus(
         ticketId,
@@ -107,8 +189,17 @@ export default function AdminInspectionDetail() {
           t.ticketId === ticketId ? updated : t
         ),
       }));
+      if (updated.ticketStatus === 'closed') {
+        try {
+          setData(await inspectionApi.getInspection(inspectionId));
+        } catch (e) {
+          if (!showPermissionError(e)) {
+            setTicketError('티켓 상태를 저장했습니다. 점검 상태를 확인하려면 새로고침해 주세요.');
+          }
+        }
+      }
     } catch (e) {
-      alert('상태 변경 실패: ' + (e?.message || ''));
+      if (!showPermissionError(e)) setTicketError(e?.message || '티켓 상태를 변경하지 못했습니다.');
     } finally {
       setUpdatingTicket(null);
     }
@@ -123,14 +214,14 @@ export default function AdminInspectionDetail() {
         previous?.inspectionId === updated.inspectionId ? updated : previous
       );
     } catch (e) {
-      setRetryError(e?.message || '점검 분석을 다시 시도하지 못했습니다.');
+      if (!showPermissionError(e)) setRetryError(e?.message || '점검 분석을 다시 시도하지 못했습니다.');
     } finally {
       setRetrying(false);
     }
   };
 
   if (loading) return <div className={styles.center}>불러오는 중...</div>;
-  if (error) return <div className={styles.errorBox}>{error}</div>;
+  if (error) return <div role="alert" className={styles.errorBox}>{error}</div>;
   if (!data) return null;
 
   const st = STATUS_LABEL[data.inspectionStatus] ?? {
@@ -230,54 +321,36 @@ export default function AdminInspectionDetail() {
       <div className={styles.card}>
         <h3 className={styles.sectionTitle}>📸 점검 이미지</h3>
         <div className={styles.imageRow}>
-          <div className={styles.imageBox}>
-            <p className={styles.imageLabel}>이전 점검 (Before)</p>
-            {data.beforeFileId ? (
-              <img
-                src={
-                  toApiImageUrl(data.beforeFileViewUrl) ||
-                  `/api/files/${data.beforeFileId}/view`
-                }
-                alt="이전 점검"
-                className={`${styles.image} ${styles.imageClickable}`}
-                onClick={() =>
-                  setLightbox({
-                    src:
-                      toApiImageUrl(data.beforeFileViewUrl) ||
-                      `/api/files/${data.beforeFileId}/view`,
-                    label: '이전 점검 (Before)',
-                  })
-                }
-              />
-            ) : (
-              <div className={styles.noImage}>첫 번째 점검 (Before 없음)</div>
-            )}
-          </div>
-          <div className={styles.imageBox}>
-            <p className={styles.imageLabel}>이번 점검 (After)</p>
-            <img
-              src={
-                toApiImageUrl(data.afterFileViewUrl) ||
-                `/api/files/${data.afterFileId}/view`
-              }
-              alt="이번 점검"
-              className={`${styles.image} ${styles.imageClickable}`}
-              onClick={() =>
-                setLightbox({
-                  src:
-                    toApiImageUrl(data.afterFileViewUrl) ||
-                    `/api/files/${data.afterFileId}/view`,
-                  label: '이번 점검 (After)',
-                })
-              }
+          <InspectionPhoto
+            key={`before-${data.beforeFileId}`}
+            fileId={data.beforeFileId}
+            label="이전 점검 (Before)"
+            alt="이전 점검"
+            missingText="첫 번째 점검 (Before 없음)"
+          />
+          <InspectionPhoto
+            key={`after-${data.afterFileId}`}
+            fileId={data.afterFileId}
+            label="이번 점검 (After)"
+            alt="이번 점검"
+            missingText="등록된 점검 사진이 없습니다."
+          />
+          {data.diffFileId && (
+            <InspectionPhoto
+              key={`diff-${data.diffFileId}`}
+              fileId={data.diffFileId}
+              label="변화 강조"
+              alt="변화 강조"
+              imageClassName={styles.diffImage}
             />
-          </div>
+          )}
         </div>
       </div>
 
       {/* 유지보수 티켓 */}
       <div className={styles.card}>
         <h3 className={styles.sectionTitle}>🔧 유지보수 티켓</h3>
+        {ticketError && <p role="alert" className={styles.errorBox}>{ticketError}</p>}
         {!data.tickets || data.tickets.length === 0 ? (
           <p className={styles.noTicket}>
             {analysisFailed ? '분석이 완료되면 티켓을 표시합니다.' : '감지된 문제가 없습니다.'}
@@ -307,7 +380,7 @@ export default function AdminInspectionDetail() {
                     <span className={styles.ticketLabel}>처리 상태</span>
                     <select
                       value={ticket.ticketStatus}
-                      disabled={updatingTicket === ticket.ticketId}
+                      disabled={updatingTicket !== null}
                       onChange={(e) =>
                         handleTicketStatusChange(
                           ticket.ticketId,
@@ -333,34 +406,11 @@ export default function AdminInspectionDetail() {
         )}
       </div>
 
-      {/* 이미지 라이트박스 */}
-      {lightbox && createPortal(
-        <div
-          className={styles.lightboxOverlay}
-          onClick={() => setLightbox(null)}
-        >
-          <div
-            className={styles.lightboxContent}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className={styles.lightboxHeader}>
-              <span className={styles.lightboxLabel}>{lightbox.label}</span>
-              <button
-                className={styles.lightboxClose}
-                onClick={() => setLightbox(null)}
-              >
-                ✕
-              </button>
-            </div>
-            <img
-              src={lightbox.src}
-              alt={lightbox.label}
-              className={styles.lightboxImage}
-            />
-          </div>
-        </div>,
-        document.body
-      )}
     </div>
   );
+}
+
+export default function AdminInspectionDetail() {
+  const { inspectionId } = useParams();
+  return <InspectionDetail key={inspectionId} inspectionId={Number(inspectionId)} />;
 }
