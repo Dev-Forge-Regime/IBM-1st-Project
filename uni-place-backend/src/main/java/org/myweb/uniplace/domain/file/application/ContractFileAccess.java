@@ -18,16 +18,10 @@ class ContractFileAccess {
 
     void authorizeRead(Integer contractId, AuthUser principal, boolean adminRoute) {
         User account = requireAccount(principal);
-        if (account.getUserRole() == UserRole.admin) {
+        if ("admin".equalsIgnoreCase(principal.getRole()) && account.getUserRole() == UserRole.admin) {
             return;
         }
         if (adminRoute || !contracts.existsByContractIdAndUser_UserId(contractId, account.getUserId())) {
-            throw new BusinessException(ErrorCode.FORBIDDEN);
-        }
-    }
-
-    void authorizeDelete(AuthUser principal) {
-        if (requireAccount(principal).getUserRole() != UserRole.admin) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
     }

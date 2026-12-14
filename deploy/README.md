@@ -182,6 +182,25 @@ identify which units were previously restored.
 
 For key rotation, distribute the new version alongside all versions still in use before switching the write key. Keep those verification keys available while any live or restorable reservation uses them. Backups created before backfill can contain legacy PINs and are subject to the database backup retention policy.
 
+## Contract and property access
+
+Spring checks the administrator role in both the access token and the current active account for
+contract, resident, building, room, shared space, property dashboard and inspection administration.
+A newly promoted administrator needs a fresh token. Revoking the database role blocks administrative
+access on the next request. Contract holders keep access to their own files through the existing links.
+Guest credentials cannot create or list contracts. A residence in a building grants no authority over
+other contracts in that building. The existing administrator role applies across buildings.
+
+The request format of `POST /api/ai/contract/anomaly` remains compatible with existing clients.
+Spring uses the signed-in account's last 30 contracts ordered by creation time and contract ID.
+It computes the count and base score and sends only status and creation time per history entry.
+Caller-supplied identities, counts, timestamps, scores and history cannot replace the stored facts.
+
+Run `bash gradlew test --tests '*ContractFileAccessMySqlTest'` from `uni-place-backend` for
+the two-building ownership, role-change and analysis input checks. Run
+`python tests/run_spring_wire_contract.py ../IBM-1st-Project/uni-place-backend` from the sibling
+`uniplace-ai` checkout to verify the FastAPI response when the account has no contracts.
+
 ## Contract attachments in S3
 
 Spring authorizes contract attachments against the current account and the parent contract before reading the file.
