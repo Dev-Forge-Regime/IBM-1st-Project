@@ -37,6 +37,8 @@ import org.myweb.uniplace.domain.ai.application.usecase.PaymentSummaryUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.RoomAvailabilityUseCase;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
+import org.myweb.uniplace.domain.buildingaccess.BuildingAccess;
+import org.myweb.uniplace.domain.buildingaccess.BuildingStatusClient;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
@@ -290,6 +292,28 @@ class AiWireContractTest {
         } finally {
             SecurityContextHolder.clearContext();
         }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN", matches = ".+")
+    void buildingSummaryHandlesCountsAndAnOlderServiceWithoutTheEndpoint() {
+        var http = new AiClientConfig().aiRecommendationRestClient(client, properties);
+        var summaries = new BuildingStatusClient(http, System.getenv("UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN"));
+        var contracts = new BuildingAccess.Counts(BuildingAccess.Scope.CONTRACT_READ, Map.of("active", 2L, "requested", 1L));
+        var paths = client.get().uri("/openapi.json").retrieve().body(JsonNode.class).path("paths");
+        if (!paths.has(BuildingStatusClient.PATH)) {
+            // During a rolling upgrade the ordinary lists must still work. The pair smoke test requires summaries.
+            assertThatThrownBy(() -> summaries.summarize(contracts)).isInstanceOfSatisfying(BusinessException.class,
+                    error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.BUILDING_SUMMARY_UNAVAILABLE));
+            return;
+        }
+        assertThat(paths.path(BuildingStatusClient.PATH).has("post")).isTrue();
+        assertThat(summaries.summarize(contracts).answer()).isEqualTo("계약 총 3건입니다. 신청 1건, 진행 중 2건입니다.");
+        var empty = new BuildingAccess.Counts(BuildingAccess.Scope.INSPECTION_READ, Map.of());
+        assertThat(summaries.summarize(empty).answer()).isEqualTo("이 건물에 조회할 점검 기록이 없습니다.");
+        assertThatThrownBy(() -> new BuildingStatusClient(http, "wrong-token").summarize(contracts))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.BUILDING_SUMMARY_UNAVAILABLE));
     }
 
     @Test

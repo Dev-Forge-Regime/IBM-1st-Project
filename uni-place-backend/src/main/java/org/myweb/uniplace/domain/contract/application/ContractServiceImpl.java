@@ -92,6 +92,7 @@ public class ContractServiceImpl implements ContractService {
         Contract contract = Contract.builder()
             .user(user)
             .room(room)
+            .accessBuildingId(room.getBuilding().getBuildingId())
             .contractStart(request.getContractStart())
             .contractEnd(request.getContractEnd())
             .deposit(room.getDeposit())

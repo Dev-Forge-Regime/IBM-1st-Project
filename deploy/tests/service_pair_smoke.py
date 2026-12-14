@@ -2,6 +2,7 @@
 
 import argparse
 from base64 import b64decode
+from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import json
@@ -159,6 +160,34 @@ def verify_inspections(service: Service, admin: str, tenant: str) -> None:
     print("Queued inspection, receipt recovery, duplicate upload and unchanged photo comparison passed")
 
 
+def verify_delegations(service: Service, admin: str, tenant: str) -> None:
+    manage = "/api/admin/buildings/1/delegations"
+    access = "/api/building-access/1"
+    summary = access + "/summary?scope=INSPECTION_READ"
+    expires = datetime.now(timezone.utc) + timedelta(hours=1)
+    grant = {"requestId": "e" * 32, "userId": "pair-tenant", "scope": "INSPECTION_READ",
+             "expiresAt": expires.isoformat(timespec="seconds").replace("+00:00", "Z")}
+    service.request(access + "/inspections", token=tenant, status=403)
+    receipt = service.data(manage, token=admin, data=grant)
+    active = service.data("/api/building-access/me", token=tenant)
+    if active != [receipt] or receipt["status"] != "ACTIVE":
+        raise AssertionError("The tenant must see exactly the assigned inspection scope")
+    service.request(access + "/contracts", token=tenant, status=403)
+    rows = service.data(access + "/inspections", token=tenant)
+    allowed = {"inspectionId", "spaceId", "spaceType", "inspectionStatus", "createdAt"}
+    if rows["totalElements"] != 2 or len(rows["content"]) != 2 or any(set(row) != allowed for row in rows["content"]):
+        raise AssertionError("Inspection access must return only the two status records")
+    answer = service.data(summary, token=tenant, data={"counts": {"completed": 999}})["answer"]
+    if answer != "점검 총 2건입니다. 변화 없음 1건, 완료 1건입니다.":
+        raise AssertionError("Expected the server's inspection counts for building 1")
+    service.data(f"{manage}/{receipt['delegationId']}/revoke", token=admin, data={})
+    if service.data(manage, token=admin, data=grant)["status"] != "REVOKED":
+        raise AssertionError("A replay must not restore a revoked grant")
+    service.request(access + "/inspections", token=tenant, status=403)
+    service.request(summary, token=tenant, data={}, status=403)
+    print("Building inspection scope, server counts, revocation and replay passed")
+
+
 def verify_restart(service: Service, state: Path) -> None:
     saved = json.loads(state.read_text(encoding="utf-8"))
     admin = service.login("pair-admin")
@@ -191,6 +220,7 @@ def verify_restart(service: Service, state: Path) -> None:
         raise AssertionError("The existing payment summary link changed after AI replacement")
     print("After AI replacement, repeated confirmation kept one notice and both original downloads")
     verify_inspections(service, admin, tenant)
+    verify_delegations(service, admin, tenant)
 
 
 if __name__ == "__main__":

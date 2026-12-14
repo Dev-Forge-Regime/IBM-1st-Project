@@ -2,11 +2,13 @@ import React, { useCallback, useRef, useState } from 'react';
 import { adminApi } from '../../api/adminApi';
 import AdminPropertyListTable from './AdminPropertyListTable';
 import AdminBuildingModal from './AdminBuildingModal';
+import AdminBuildingDelegations from './AdminBuildingDelegations';
 import styles from './AdminPropertyListTable.module.css';
 
 export default function AdminBuildingList() {
   const [createModal, setCreateModal] = useState(false);
   const [editId, setEditId] = useState(null);
+  const [delegationBuilding, setDelegationBuilding] = useState(null);
   const reloadRef = useRef(null);
 
   const fetchBuildings = useCallback(
@@ -30,16 +32,29 @@ export default function AdminBuildingList() {
       key: 'actions',
       label: '관리',
       render: (row) => (
-        <button
-          type="button"
-          className={styles.btnEdit}
-          onClick={(e) => {
-            e.stopPropagation();
-            setEditId(row.buildingId);
-          }}
-        >
-          수정
-        </button>
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.btnEdit}
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditId(row.buildingId);
+            }}
+          >
+            수정
+          </button>
+          <button
+            type="button"
+            className={styles.btnEdit}
+            aria-label={`${row.buildingNm} 위임 관리`}
+            onClick={(event) => {
+              event.stopPropagation();
+              setDelegationBuilding(row);
+            }}
+          >
+            위임 관리
+          </button>
+        </div>
       ),
     },
   ];
@@ -86,6 +101,13 @@ export default function AdminBuildingList() {
           buildingId={editId}
           onClose={() => setEditId(null)}
           onSuccess={handleSuccess}
+        />
+      )}
+      {delegationBuilding && (
+        <AdminBuildingDelegations
+          key={delegationBuilding.buildingId}
+          building={delegationBuilding}
+          onClose={() => setDelegationBuilding(null)}
         />
       )}
     </>

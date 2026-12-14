@@ -18,6 +18,16 @@ import java.util.Optional;
 public interface InspectionRepository extends JpaRepository<Inspection, Integer> {
 
     @Query(value = """
+            SELECT b.building_id FROM building b
+            WHERE b.delete_yn = 'N' AND b.building_id = CASE :type
+                WHEN 'building' THEN :spaceId
+                WHEN 'room' THEN (SELECT building_id FROM rooms WHERE room_id = :spaceId AND delete_yn = 'N')
+                WHEN 'common_space' THEN (SELECT building_id FROM common_space WHERE space_id = :spaceId)
+            END
+            """, nativeQuery = true)
+    Optional<Integer> resolveBuilding(@Param("type") String type, @Param("spaceId") Integer spaceId);
+
+    @Query(value = """
             SELECT after_file_id FROM inspection
             WHERE space_type = :type AND space_id = :spaceId
               AND (:beforeId IS NULL OR inspection_id < :beforeId)
