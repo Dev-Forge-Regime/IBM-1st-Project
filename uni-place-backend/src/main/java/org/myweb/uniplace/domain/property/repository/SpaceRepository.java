@@ -17,7 +17,14 @@ public interface SpaceRepository extends JpaRepository<CommonSpace, Integer> {
 
     Optional<CommonSpace> findBySpaceIdAndBuilding_BuildingId(Integer spaceId, Integer buildingId);
 
-    Page<CommonSpace> findByBuilding_BuildingIdAndSpaceNmContainingIgnoreCase(
+    // The building has already been authorized. No space options or attachments are needed.
+    record ScheduleSpace(Integer spaceId, String spaceNm, Integer spaceCapacity) {}
+
+    Page<ScheduleSpace> findByBuilding_BuildingId(Integer buildingId, Pageable pageable);
+
+    Optional<ScheduleSpace> findScheduleBySpaceIdAndBuilding_BuildingId(Integer spaceId, Integer buildingId);
+
+    Page<ScheduleSpace> findByBuilding_BuildingIdAndSpaceNmContainingIgnoreCase(
             Integer buildingId, String spaceNm, Pageable pageable);
 
     @Query("""
