@@ -232,7 +232,7 @@ bash gradlew test --tests '*InspectionRecoveryMySqlTest' --tests '*ContractFileA
 
 ## Inspection analysis and cancellation
 
-Deploy Flyway V28 and Spring to every replica before enabling the new administrator UI. Older Spring
+Deploy Spring with Flyway through V29 to every replica before enabling the new administrator UI. Older Spring
 versions do not recognize the new inspection states. Use MySQL 8 with InnoDB and keep inspection
 photos on storage shared by all replicas. The FastAPI comparison payload stays compatible. Deploy
 the disconnect handling with Spring to release model calls promptly when a comparison is cancelled.
@@ -252,13 +252,17 @@ the disconnect handling with Spring to release model calls promptly when a compa
 - Retry a failed or cancelled attempt with `POST /api/admin/inspections/{id}/retry?async=true&analysisId={analysisId}`.
   Omit the attempt ID only for legacy failures. Stale commands return the current state. A retry
   keeps both photo IDs, assigns a new attempt ID and does not create a new inspection.
+- V29 processes photos of the same space in registration order. Other spaces may run concurrently.
+  On first dispatch Spring saves the most recent earlier successful photo, or records the absence
+  of a previous photo. Reanalysis keeps this decision even if a previously failed inspection
+  later succeeds. Records created before V29 keep the original pair of photos.
 - Each Spring instance runs two workers. Pending jobs resume on restart. Every 15 seconds the service
   marks attempts running longer than 90 seconds as failed for explicit retry. It never automatically
   resubmits an interrupted model request. Set `inspection.analysis.dispatch-enabled=false` to pause
   processing and timeout recovery on a replica. Keep at least one replica enabled during normal use.
 
 For rollback, stop new asynchronous submissions and let active attempts finish. Resolve cancelled
-records before rolling back to an application that cannot read those states. Preserve the V28 columns
+records before rolling back to an application that cannot read those states. Preserve the V28 and V29 columns
 and request receipts. Check for unrecognized states before switching versions.
 
 ```sql
