@@ -6,13 +6,11 @@ import java.time.LocalDateTime;
 import java.util.*;
 import java.util.regex.Pattern;
 
-import org.myweb.uniplace.domain.property.api.dto.request.SpaceSearchRequest;
-import org.myweb.uniplace.domain.property.api.dto.response.SpaceResponse;
-import org.myweb.uniplace.domain.property.application.SpaceService;
 import org.myweb.uniplace.domain.property.domain.entity.Building;
 import org.myweb.uniplace.domain.property.domain.entity.CommonSpace;
 import org.myweb.uniplace.domain.property.repository.BuildingRepository;
 import org.myweb.uniplace.domain.property.repository.SpaceRepository;
+import org.myweb.uniplace.domain.property.repository.SpaceRepository.ScheduleSpace;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
 
 import org.myweb.uniplace.domain.reservation.api.dto.request.CancelSpaceReservationRequest;
@@ -57,7 +55,6 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
     private final SpaceRepository spaceRepository;
     private final ContractRepository contractRepository;
 
-    private final SpaceService spaceService;
     private final UserRepository userRepository;
 
     private final ReservationValidator reservationValidator;
@@ -85,36 +82,31 @@ public class SpaceReservationServiceImpl implements SpaceReservationService {
             String spaceName, Pageable pageable) {
         requireReservableBuilding(me, buildingId, date);
 
-        Page<SpaceResponse> spaces;
-        if (spaceName == null || spaceName.isBlank()) {
-            SpaceSearchRequest request = SpaceSearchRequest.builder().buildingId(buildingId).build();
-            spaces = spaceService.searchPage(request, pageable);
-        } else {
-            spaces = spaceRepository.findByBuilding_BuildingIdAndSpaceNmContainingIgnoreCase(
-                    buildingId, spaceName.strip(), pageable).map(SpaceResponse::fromEntity);
-        }
-
-        var availableBySpace = availability.forDay(spaces.map(SpaceResponse::getSpaceId).getContent(), date);
-        return spaces.map(space -> toReservableSpace(space, availableBySpace.get(space.getSpaceId())));
+        Page<ScheduleSpace> spaces = spaceName == null || spaceName.isBlank()
+                ? spaceRepository.findByBuilding_BuildingId(buildingId, pageable)
+                : spaceRepository.findByBuilding_BuildingIdAndSpaceNmContainingIgnoreCase(
+                        buildingId, spaceName.strip(), pageable);
+        var ids = spaces.getContent().stream().map(ScheduleSpace::spaceId).toList();
+        var available = availability.forDay(ids, date);
+        return spaces.map(space -> toReservableSpace(buildingId, space, available.get(space.spaceId())));
     }
 
     @Override
     @Transactional(readOnly = true)
     public SpaceReservableResponse reservableSpace(AuthUser me, Integer buildingId, Integer spaceId, LocalDate date) {
         requireReservableBuilding(me, buildingId, date);
-        SpaceResponse space = spaceRepository.findBySpaceIdAndBuilding_BuildingId(spaceId, buildingId)
-                .map(SpaceResponse::fromEntity)
+        ScheduleSpace space = spaceRepository.findScheduleBySpaceIdAndBuilding_BuildingId(spaceId, buildingId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.SPACE_NOT_FOUND));
-        return toReservableSpace(space, availability.forDay(List.of(spaceId), date).get(spaceId));
+        return toReservableSpace(buildingId, space, availability.forDay(List.of(spaceId), date).get(spaceId));
     }
 
-    private SpaceReservableResponse toReservableSpace(SpaceResponse space,
+    private SpaceReservableResponse toReservableSpace(Integer buildingId, ScheduleSpace space,
             List<SpaceReservableResponse.TimeSlotResponse> slots) {
         return SpaceReservableResponse.builder()
-                .buildingId(space.getBuildingId())
-                .spaceId(space.getSpaceId())
-                .spaceNm(space.getSpaceNm())
-                .spaceCapacity(space.getSpaceCapacity())
+                .buildingId(buildingId)
+                .spaceId(space.spaceId())
+                .spaceNm(space.spaceNm())
+                .spaceCapacity(space.spaceCapacity())
                 .availableSlots(slots)
                 .build();
     }
