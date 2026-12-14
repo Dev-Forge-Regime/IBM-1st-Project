@@ -69,9 +69,19 @@ def order_notice(service: Service, admin: str, request_id: str) -> int:
     return matches[0]["notificationId"]
 
 
+def verify_stock_alerts(service: Service, admin: str, tenant: str) -> None:
+    route = "/api/ai/admin/stock-alerts"
+    service.request(route, status=401)
+    service.request(route, token=tenant, status=403)
+    result = service.data(route, token=admin)
+    if set(result) != {"alert"} or not isinstance(result["alert"], (str, type(None))):
+        raise AssertionError("Unexpected administrator stock alert payload")
+
+
 def verify_creation(service: Service, state: Path) -> None:
     tenant = service.login("pair-tenant")
     admin = service.login("pair-admin")
+    verify_stock_alerts(service, admin, tenant)
     summary_path = "/api/ai/payment/summary"
     summary_request = {"paymentId": "940001", "userId": "pair-admin", "totalPrice": 1}
     summary = service.data(summary_path, token=tenant, data=summary_request)
@@ -192,6 +202,7 @@ def verify_restart(service: Service, state: Path) -> None:
     saved = json.loads(state.read_text(encoding="utf-8"))
     admin = service.login("pair-admin")
     tenant = service.login("pair-tenant")
+    verify_stock_alerts(service, admin, tenant)
     order_request = saved["order_request"]
     request_id = order_request["requestId"]
     order_link = saved["order_link"]
