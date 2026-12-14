@@ -17,6 +17,7 @@ import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.storage.StorageService;
 import org.myweb.uniplace.global.security.AuthUser;
+import org.myweb.uniplace.global.security.CurrentAdministrator;
 import org.myweb.uniplace.global.util.FileNameChange;
 
 import org.springframework.stereotype.Service;
@@ -36,6 +37,7 @@ public class FileServiceImpl implements FileService {
     private final StorageService storageService;   // 로컬 or S3 자동 주입
     private final AiDocumentAccess aiDocuments;
     private final ContractFileAccess contractFiles;
+    private final CurrentAdministrator currentAdministrator;
 
     private static final List<String> ALLOWED_EXT = List.of(
             ".png", ".jpg", ".jpeg", ".gif", ".webp",
@@ -52,18 +54,19 @@ public class FileServiceImpl implements FileService {
 
     @Override
     public FileUploadResponse uploadFromApi(FileUploadRequest request) {
-        rejectContractUpload(request);
+        rejectManagedUpload(request);
         return uploadFiles(request);
     }
 
     @Override
     public FileUploadResponse uploadFromAi(FileUploadRequest request, String ownerId) {
-        rejectContractUpload(request);
+        rejectManagedUpload(request);
         return uploadFiles(request, true, ownerId);
     }
 
-    private void rejectContractUpload(FileUploadRequest request) {
-        if (request != null && FileRefType.CONTRACT.matches(request.getFileParentType())) {
+    private void rejectManagedUpload(FileUploadRequest request) {
+        if (request != null && (FileRefType.CONTRACT.matches(request.getFileParentType())
+                || FileRefType.INSPECTION.matches(request.getFileParentType()))) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
     }
@@ -163,7 +166,7 @@ public class FileServiceImpl implements FileService {
     public FileResponse getFileForAdmin(Integer fileId) {
         UploadFile file = uploadFileRepository.findById(fileId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.FILE_NOT_FOUND));
-        if ((AiDocumentAccess.isAiDocument(file.getFileParentType()) || FileRefType.CONTRACT.matches(file.getFileParentType()))
+        if (FileRefType.requiresAuthenticatedUrl(file.getFileParentType())
                 && !NOT_DELETED.equals(file.getDeleteYn())) {
             throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
         }
@@ -179,9 +182,12 @@ public class FileServiceImpl implements FileService {
         }
         if (FileRefType.CONTRACT.matches(normalized)) {
             contractFiles.authorizeRead(parentId, principal, adminRoute);
-            return getActiveFiles(normalized, parentId).stream().map(FileResponse::withoutStorageLocation).toList();
+        } else if (FileRefType.INSPECTION.matches(normalized)) {
+            currentAdministrator.require(principal);
+        } else {
+            return adminRoute ? getAllFilesForAdmin(normalized, parentId) : getActiveFiles(normalized, parentId);
         }
-        return adminRoute ? getAllFilesForAdmin(normalized, parentId) : getActiveFiles(normalized, parentId);
+        return getActiveFiles(normalized, parentId).stream().map(FileResponse::withoutStorageLocation).toList();
     }
 
     @Override
@@ -190,6 +196,8 @@ public class FileServiceImpl implements FileService {
         FileResponse meta = adminRoute ? getFileForAdmin(fileId) : getFile(fileId);
         if (FileRefType.CONTRACT.matches(meta.getFileParentType())) {
             contractFiles.authorizeRead(meta.getFileParentId(), principal, adminRoute);
+        } else if (FileRefType.INSPECTION.matches(meta.getFileParentType())) {
+            currentAdministrator.require(principal);
         }
         return meta;
     }
@@ -199,6 +207,9 @@ public class FileServiceImpl implements FileService {
         String normalized = normalizeParentType(parentType);
         if (FileRefType.CONTRACT.matches(normalized)) {
             contractFiles.authorizeDelete(principal);
+        }
+        if (FileRefType.INSPECTION.matches(normalized)) {
+            currentAdministrator.require(principal);
         }
         if (AiDocumentAccess.isAiDocument(normalized)) {
             throw new BusinessException(ErrorCode.FORBIDDEN);

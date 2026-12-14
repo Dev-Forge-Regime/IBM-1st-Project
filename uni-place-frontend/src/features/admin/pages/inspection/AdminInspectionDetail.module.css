@@ -269,6 +269,11 @@
 
 /* ── 라이트박스 ── */
 .imageClickable {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  width: 100%;
   cursor: zoom-in;
   transition: opacity 0.15s;
 }
