@@ -353,7 +353,7 @@ function ModeBanner({ mode, listening, onExit }) {
   );
 }
 
-export default function ChatBot({ user, geminiApiKey, useBackend }) {
+export default function ChatBot({ user }) {
   var openState = React.useState(false);
   var open = openState[0];
   var setOpen = openState[1];
@@ -393,11 +393,7 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
   var textareaRef = useRef(null);
   var navigate = useNavigate();
 
-  var chat = useChat({
-    user: user,
-    geminiApiKey: geminiApiKey,
-    useBackend: useBackend || false,
-  });
+  var chat = useChat({ user });
   var messages = chat.messages;
   var input = chat.input;
   var setInput = chat.setInput;
@@ -707,7 +703,7 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
               ))}
             </div>
           )}
-          {!mode && useBackend && userRole === 'tenant' && (
+          {!mode && userRole === 'tenant' && (
             <form
               className={styles.bookingCriteria}
               aria-label="공용공간 추천 조건"

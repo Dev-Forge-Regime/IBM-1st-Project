@@ -3,8 +3,6 @@ const APP_CONFIG_KEY = '__APP_CONFIG__';
 const DEFAULT_APP_CONFIG = Object.freeze({
   BACKEND_BASE_URL: '/api',
   KAKAO_MAP_KEY: '',
-  KMA_KEY: '',
-  GEMINI_API_KEY: '',
 });
 
 function readAppConfig() {
@@ -18,8 +16,8 @@ function readAppConfig() {
   }
 
   return {
-    ...DEFAULT_APP_CONFIG,
-    ...candidate,
+    BACKEND_BASE_URL: candidate.BACKEND_BASE_URL ?? DEFAULT_APP_CONFIG.BACKEND_BASE_URL,
+    KAKAO_MAP_KEY: candidate.KAKAO_MAP_KEY ?? DEFAULT_APP_CONFIG.KAKAO_MAP_KEY,
   };
 }
 

@@ -32,32 +32,6 @@ function Invoke-Aws {
   }
 }
 
-function Get-EnvValue {
-  param(
-    [string[]]$Names,
-    [string]$Default = ""
-  )
-
-  foreach ($name in $Names) {
-    $value = [System.Environment]::GetEnvironmentVariable($name)
-    if (-not [string]::IsNullOrWhiteSpace($value)) {
-      return $value.Trim()
-    }
-  }
-
-  return $Default
-}
-
-function To-JsStringLiteral {
-  param([AllowNull()][string]$Value)
-  if ($null -eq $Value) {
-    return "''"
-  }
-
-  $escaped = $Value.Replace("\", "\\").Replace("'", "\'")
-  return "'" + $escaped + "'"
-}
-
 if (-not $SkipBuild) {
   Push-Location $projectRoot
   try {
@@ -85,41 +59,10 @@ if (-not (Test-Path $indexPath)) {
 }
 $appConfigPath = Join-Path $distPath "app-config.js"
 
-$runtimeBackendBaseUrl = Get-EnvValue -Names @(
-  "BACKEND_BASE_URL",
-  "REACT_APP_BACKEND_BASE_URL",
-  "VITE_BACKEND_BASE_URL"
-) -Default "/api"
-$runtimeKakaoMapKey = Get-EnvValue -Names @(
-  "KAKAO_MAP_KEY",
-  "VITE_KAKAO_MAP_KEY",
-  "REACT_APP_KAKAO_MAP_KEY"
-) -Default ""
-$runtimeKmaKey = Get-EnvValue -Names @(
-  "KMA_KEY",
-  "VITE_KMA_KEY",
-  "REACT_APP_KMA_KEY"
-) -Default ""
-$runtimeGeminiApiKey = Get-EnvValue -Names @(
-  "GEMINI_API_KEY",
-  "VITE_GEMINI_API_KEY",
-  "REACT_APP_GEMINI_API_KEY"
-) -Default ""
-
-$appConfigContent = @(
-  "window.__APP_CONFIG__ = {",
-  "  BACKEND_BASE_URL: $(To-JsStringLiteral $runtimeBackendBaseUrl),",
-  "  KAKAO_MAP_KEY: $(To-JsStringLiteral $runtimeKakaoMapKey),",
-  "  KMA_KEY: $(To-JsStringLiteral $runtimeKmaKey),",
-  "  GEMINI_API_KEY: $(To-JsStringLiteral $runtimeGeminiApiKey),",
-  "};"
-) -join [System.Environment]::NewLine
-
-[System.IO.File]::WriteAllText(
-  $appConfigPath,
-  $appConfigContent,
-  [System.Text.UTF8Encoding]::new($false)
-)
+& node (Join-Path $PSScriptRoot "write-app-config.mjs") $appConfigPath
+if ($LASTEXITCODE -ne 0) {
+  throw "app-config.js generation failed"
+}
 Write-Host "Generated app-config.js from environment values."
 
 $dryArgs = @()
