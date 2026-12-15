@@ -58,6 +58,38 @@ kubectl -n uniplace rollout restart deployment/ai
 kubectl -n uniplace rollout status deployment/ai
 ```
 
+## Public frontend configuration and optional weather
+
+The static deployment workflow and the PowerShell uploader use the same Node script.
+Only `BACKEND_BASE_URL` and the browser JavaScript key `KAKAO_MAP_KEY` belong in
+`app-config.js`. Restrict the map key to the site's origins. Configure model credentials
+only on the AI server. Chat uses the Spring API.
+
+For the building weather card, set the **decoded** public data portal service key as
+`KMA_KEY` on Spring. Roll out Spring before the frontend. The browser sends the two
+KMA grid numbers to `GET /api/buildings/weather?nx=60&ny=127`. Only the server
+contacts the forecast service. Out-of-range coordinates return 400. A missing key,
+incomplete forecast, upstream failure or exhausted request budget returns 204 and the
+building page omits the weather card.
+
+The server uses the hourly ultra-short forecast available at 45 minutes past the hour
+in Seoul. Each Spring instance shares concurrent lookups for a grid, caches successes
+until the next issue and waits a minute before retrying a failed grid. Each instance
+allows up to 128 provider requests per issue including retries. Size the provider quota
+for the replica count.
+
+If older builds included a private key, rotate it with the provider, remove the old
+frontend settings, rebuild all static assets and invalidate cached copies including
+old JavaScript bundles. Regenerating the runtime configuration alone leaves old bundles
+unchanged.
+
+Run the local checks without publishing assets or using live provider credentials.
+
+```bash
+(cd uni-place-backend && bash gradlew test --tests '*BuildingWeatherServiceTest')
+(cd uni-place-frontend && npm test -- --run && npm run build && node scripts/write-app-config.mjs dist/app-config.js)
+```
+
 ## Verify Spring and FastAPI images together
 
 1. Build the Spring commit with the **backend-docker** workflow using `candidate_only`. It publishes the full commit tag without moving `latest`. The AI **Image** workflow records its commit and digest without promoting `latest` by default. Use the full commit and digest recorded by each build.

@@ -5,12 +5,10 @@ import {
   loadHistory,
   saveHistory,
   clearHistory,
-  sendToGemini,
   sendToBackend,
   createOrderForm,
-  SYSTEM_PROMPT,
 } from '../api/chatApi';
-import { HISTORY_WINDOW, SPACE_BOOKING_PERIODS, SPACE_BOOKING_QUESTION } from '../config/chatConfig';
+import { SPACE_BOOKING_PERIODS, SPACE_BOOKING_QUESTION } from '../config/chatConfig';
 import { reservationApi } from '../../reservation/api/reservationApi';
 import { newRequestId } from '../../../shared/utils/requestId';
 import { documentDownloadMessage, downloadDocument } from '../api/downloadDocument';
@@ -51,8 +49,6 @@ export function speakText(text, rate, onEnd) {
 
 export function useChat(params) {
   var user = params.user;
-  var geminiApiKey = params.geminiApiKey;
-  var useBackend = params.useBackend || false;
   var userId = user ? user.userId || user.id || null : null;
   var userRole = (user?.userRole || user?.role || 'guest').toLowerCase();
 
@@ -278,7 +274,7 @@ export function useChat(params) {
     setError(null);
     const prompt = text.trim();
     const requestingSpaceRecommendation =
-      useBackend && userRole === 'tenant' && prompt === SPACE_BOOKING_QUESTION;
+      userRole === 'tenant' && prompt === SPACE_BOOKING_QUESTION;
     const period = SPACE_BOOKING_PERIODS[bookingCriteria?.usagePattern];
     const content = requestingSpaceRecommendation && bookingCriteria
       ? [prompt, bookingCriteria.date, `${bookingCriteria.srNoPeople}명`, period].filter(Boolean).join(' · ')
@@ -296,27 +292,8 @@ export function useChat(params) {
       promise = reservationApi.recommendSpaceSlot(bookingCriteria).catch(() => ({
         answer: '공용공간 추천을 불러오지 못했습니다. 예약 시간표에서 직접 선택할 수 있습니다.',
       }));
-    } else if (useBackend) {
-      promise = sendToBackend(
-        text.trim(),
-        userId,
-        userRole,
-        messagesRef.current
-      );
     } else {
-      if (!geminiApiKey) {
-        setError('API 키가 설정되지 않았습니다.');
-        setLoading(false);
-        isSendingRef.current = false;
-        scheduleListening(session, 400);
-        return;
-      }
-      promise = sendToGemini(
-        geminiApiKey,
-        SYSTEM_PROMPT,
-        messagesRef.current.slice(-HISTORY_WINDOW),
-        text.trim()
-      );
+      promise = sendToBackend(prompt, userId, userRole, messagesRef.current);
     }
 
     promise
@@ -367,7 +344,7 @@ export function useChat(params) {
       isSendingRef.current = false; // 텍스트 전송은 항상 허용
       sendMessageInternal(trimmed, null, bookingCriteria);
     },
-    [input, geminiApiKey, useBackend, userId, userRole]
+    [input, userId, userRole]
   );
 
   var speakMessage = useCallback(function (text) {
@@ -385,7 +362,7 @@ export function useChat(params) {
       setMode(newMode);
       scheduleListening(session, 200);
     },
-    [exitMode, geminiApiKey, useBackend, userId, userRole]
+    [exitMode, userId, userRole]
   );
 
   var clear = useCallback(
