@@ -1,5 +1,5 @@
 // features/reservation/pages/SpaceReservationList.jsx
-import React, { useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import useSpaceReservations from '../hooks/useSpaceReservations';
 import Header from '../../../app/layouts/components/Header';
@@ -19,23 +19,24 @@ function StatusBadge({ status }) {
   return <span className={`${styles.statusBadge} ${s.cls}`}>{s.label}</span>;
 }
 
-function SpaceCard({ item, onCancel, cancelling }) {
+function SpaceCard({ item, onCancel, cancelling, cardRef }) {
   const id = item.reservationId ?? item.id;
+  const detailsId = useId();
+  const numberId = useId();
   const startAt = item.srStartAt ?? item.startAt ?? '-';
   const endAt = item.srEndAt ?? item.endAt ?? '-';
   const fmt = (s) => (s && s !== '-' ? s.replace('T', ' ').slice(0, 16) : '-');
   const status = item.srSt ?? item.status;
+  const spaceName = item.spaceNm ?? `공용공간 #${item.spaceId ?? '-'}`;
+  const period = `${fmt(startAt)} ~ ${fmt(endAt).slice(11)}`;
+  const description = `${detailsId} ${numberId}`;
 
   return (
-    <div className={styles.card}>
-      <div className={styles.cardTop}>
+    <div className={styles.card} role="group" aria-labelledby={description} tabIndex={-1} ref={cardRef}>
+      <div className={styles.cardTop} id={detailsId}>
         <div>
-          <p className={styles.cardSpaceId}>
-            {item.spaceNm ?? `공용공간 #${item.spaceId ?? '-'}`}
-          </p>
-          <p className={styles.cardTime}>
-            {fmt(startAt)} ~ {fmt(endAt).slice(11)}
-          </p>
+          <p className={styles.cardSpaceId}>{spaceName}</p>
+          <p className={styles.cardTime}>{period}</p>
         </div>
         <StatusBadge status={status} />
       </div>
@@ -48,12 +49,13 @@ function SpaceCard({ item, onCancel, cancelling }) {
         )}
       </div>
       <div className={styles.cardBottom}>
-        <span className={styles.cardId}>예약 #{id}</span>
+        <span className={styles.cardId} id={numberId}>예약 #{id}</span>
         {status !== 'cancelled' && status !== 'ended' && (
           <button
             className={styles.cancelBtn}
             type="button"
-            onClick={() => onCancel(id)}
+            aria-describedby={description}
+            onClick={() => onCancel(id, spaceName, period)}
             disabled={cancelling}
           >
             {cancelling ? '취소 중…' : '예약 취소'}
@@ -76,10 +78,23 @@ export default function SpaceReservationList({
   const { myQuery, setMyQuery, myPage, myLoading, myError, reloadMy, cancel } =
     useSpaceReservations();
   const [cancellingIds, setCancellingIds] = useState([]);
+  const [finishedId, setFinishedId] = useState(null);
+  const finishedCard = useRef(null);
+  const selectedFilter = useRef(null);
   const items = myPage?.content ?? [];
 
-  const onCancel = async (reservationId) => {
-    if (cancellingIds.includes(reservationId) || !window.confirm('예약을 취소하시겠습니까?')) return;
+  useEffect(() => {
+    if (myLoading || finishedId == null) return;
+    // A filtered row can disappear, including when its page becomes empty.
+    if (document.activeElement === document.body) {
+      (finishedCard.current ?? selectedFilter.current)?.focus();
+    }
+    setFinishedId(null);
+  }, [finishedId, myLoading]);
+
+  const onCancel = async (reservationId, spaceName, period) => {
+    if (cancellingIds.includes(reservationId)) return;
+    if (!window.confirm(`${spaceName} · 예약 #${reservationId}\n${period}\n예약을 취소하시겠습니까?`)) return;
     setCancellingIds(ids => [...ids, reservationId]);
     try {
       const booking = await cancel(reservationId);
@@ -87,6 +102,7 @@ export default function SpaceReservationList({
     } catch (e) {
       alert(toKoreanMessage(e, '취소 처리 중 오류가 발생했습니다.'));
     } finally {
+      setFinishedId(reservationId);
       reloadMy();
       setCancellingIds(ids => ids.filter(id => id !== reservationId));
     }
@@ -106,6 +122,7 @@ export default function SpaceReservationList({
           ].map((f) => (
             <button
               key={f.value}
+              ref={myQuery.status === f.value ? selectedFilter : null}
               type="button"
               className={`${styles.filterChip} ${myQuery.status === f.value ? styles.filterChipActive : ''}`}
               aria-pressed={myQuery.status === f.value}
@@ -164,6 +181,7 @@ export default function SpaceReservationList({
           {items.map((it) => (
             <SpaceCard
               key={it.reservationId ?? it.id}
+              cardRef={finishedId === (it.reservationId ?? it.id) ? finishedCard : null}
               item={it}
               onCancel={onCancel}
               cancelling={cancellingIds.includes(it.reservationId ?? it.id)}
@@ -205,6 +223,7 @@ export default function SpaceReservationList({
       <div className={styles.topBar}>
         <button
           className={styles.backBtn}
+          aria-label="뒤로 가기"
           type="button"
           onClick={() => nav(-1)}
         >
