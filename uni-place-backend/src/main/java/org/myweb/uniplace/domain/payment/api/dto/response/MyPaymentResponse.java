@@ -22,6 +22,7 @@ public class MyPaymentResponse {
     private BigDecimal totalPrice;
     private BigDecimal capturedPrice;
     private PaymentAmounts paymentAmounts;
+    private String netPaid;
     private String  paymentSt;
     private String  provider;
     private String  merchantUid;
@@ -72,6 +73,8 @@ public class MyPaymentResponse {
                 .totalPrice(p.getTotalPrice())
                 .capturedPrice(p.getCapturedPrice())
                 .paymentAmounts(amounts)
+                .netPaid(PaymentAmounts.afterRefund(p.getCapturedPrice(),
+                        amounts.refunded() == null ? null : new BigDecimal(amounts.refunded())))
                 .paymentSt(p.getPaymentSt())
                 .provider(p.getProvider())
                 .merchantUid(p.getMerchantUid())

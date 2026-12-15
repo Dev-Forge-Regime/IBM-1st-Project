@@ -226,6 +226,28 @@ The successful artifact records the previous pair under `rollback.previous`. The
 `rollback.rollback_seconds` and `rollback.return_seconds` values cover each switch through
 its API checks, excluding image pulls and the final notification and lease checks.
 
+## Payment history and confirmed refunds
+
+`GET /api/payments/my?year=2026&month=12&page=1&size=10` returns a one-based page
+and `monthlyTotals` for the authenticated account across all pages. The optional
+`targetType` filter applies to both. The month follows the original payment time in
+Seoul, using the creation time until payment. A later refund updates that original month.
+Pass both year and month to receive the totals. A month without payments returns an empty list.
+
+Each currency has separate decimal strings for `captured`, `refunded` and `netPaid`.
+Only completed refunds count. If a refund amount is missing, inconsistent, or unknown
+after cancellation or dispute, the affected currency has null refund and net totals.
+`unresolvedCount` gives the number of affected payments. A confirmed full refund leaves
+`netPaid` equal to `"0"`. List and detail rows also expose `netPaid` alongside the
+unchanged `paymentAmounts` fields. Older servers still support the page subtotal.
+
+Run the database and display checks from the repository root with Docker and JDK 21.
+
+```bash
+(cd uni-place-backend && bash gradlew test --tests '*PaymentStatusMySqlTest')
+(cd uni-place-frontend && npm test -- src/features/payment/pages/MyPaymentHistory.test.jsx)
+```
+
 ## Payment approval recovery
 
 Flyway V24 adds two nullable columns to persist the approval request before contacting the payment provider.
