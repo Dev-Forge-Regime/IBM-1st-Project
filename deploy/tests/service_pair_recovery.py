@@ -1,4 +1,4 @@
-"""Check the original links, identities and request keys across a cold restore."""
+"""Check links, identities and request keys across a restore or service rollback."""
 
 import argparse
 from datetime import datetime
@@ -44,10 +44,40 @@ def prepare(service: Service, tenant: str, admin: str) -> None:
         "tenant": policy_reference(service, tenant, "tenant"),
         "admin": policy_reference(service, admin, "admin"),
     }), encoding="utf-8")
-    print("Captured booking, payment and policy references for the backup")
+    print("Captured booking, payment and policy references before recovery")
 
 
-def verify(service: Service, tenant: str, admin: str) -> None:
+def verify_booking(service: Service, saved: dict, tenant: str, other: str, phase: str) -> None:
+    booking = saved["booking"]
+    original = service.data(BOOKINGS, token=tenant, data=booking)
+    reservation = original["reservationId"]
+    if reservation != saved["reservation_id"]:
+        raise AssertionError("The original request key created a second booking")
+    competing = {**booking, "idempotencyKey": "e" * 32}
+    if phase == "return":
+        # A late retry of the original cancellation must leave the replacement occupied.
+        if original["srSt"] != "cancelled":
+            raise AssertionError("The cancellation made during rollback was lost")
+        service.data(f"{BOOKINGS}/cancel/{reservation}", token=tenant, method="PUT")
+        replacement = service.data(BOOKINGS, token=other, data=competing)
+        if (replacement["reservationId"] != saved["replacement_id"]
+                or replacement["srSt"] not in ("requested", "confirmed")):
+            raise AssertionError("The previous version's booking was lost or duplicated")
+        service.request(BOOKINGS, token=tenant, data={**booking, "idempotencyKey": "f" * 32}, status=409)
+        service.data(f"{BOOKINGS}/cancel/{saved['replacement_id']}", token=other, method="PUT")
+        return
+
+    service.request(BOOKINGS, token=other, data=competing, status=409)
+    service.data(f"{BOOKINGS}/cancel/{reservation}", token=tenant, method="PUT")
+    if phase == "rollback":
+        # Use the same key that was rejected while the slot was occupied.
+        saved["replacement_id"] = service.data(BOOKINGS, token=other, data=competing)["reservationId"]
+        if saved["replacement_id"] == reservation:
+            raise AssertionError("The replacement reused another resident's booking")
+        STATE.write_text(json.dumps(saved), encoding="utf-8")
+
+
+def verify(service: Service, tenant: str, admin: str, phase: str) -> None:
     saved = json.loads(STATE.read_text(encoding="utf-8"))
     files = json.loads(Path("/state/service-pair.json").read_text(encoding="utf-8"))
     other = service.login("pair-next")
@@ -66,30 +96,28 @@ def verify(service: Service, tenant: str, admin: str) -> None:
             raise AssertionError("Restored policy references changed")
     service.request(SOURCE, token=tenant, data=saved["admin"], status=404)
 
-    booking = saved["booking"]
-    reservation = service.data(BOOKINGS, token=tenant, data=booking)["reservationId"]
-    if reservation != saved["reservation_id"]:
-        raise AssertionError("The restored request key created a second booking")
-    service.request(BOOKINGS, token=other, data={**booking, "idempotencyKey": "e" * 32}, status=409)
-    # Release the fixture slot so the subsequent lease handover check can reuse it.
-    service.data(f"{BOOKINGS}/cancel/{reservation}", token=tenant, method="PUT")
+    verify_booking(service, saved, tenant, other, phase)
 
     # A fresh callback container loses its first successful response again.
     request_id = files["order_request"]["requestId"]
     path = f"/api/ai/payment/order-form/requests/{request_id}"
     before = service.data(path, token=admin)
     if before["metadata"]["event_status"] != {"status": "unconfirmed", "retryable": True}:
-        raise AssertionError("The pending delivery did not survive the backup")
+        raise AssertionError("The pending delivery did not survive recovery")
     if service.data(path + "/notification/retry", token=admin, data={}) != before:
         raise AssertionError("A second lost receipt must keep the same retryable order")
     if order_notice(service, admin, request_id) != files["notice_id"]:
         raise AssertionError("Recovery replay duplicated the original administrator notice")
-    print("Restored payment, both downloads, access rules, policies, booking and pending notice passed")
+    print(f"{phase} payment, both downloads, access rules, policies, booking and pending notice passed")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["prepare", "verify"])
-    action = prepare if parser.parse_args().phase == "prepare" else verify
+    parser.add_argument("phase", choices=["prepare", "verify", "rollback", "return"])
+    phase = parser.parse_args().phase
     spring = Service("http://spring:8080")
-    action(spring, spring.login("pair-tenant"), spring.login("pair-admin"))
+    tenant, admin = spring.login("pair-tenant"), spring.login("pair-admin")
+    if phase == "prepare":
+        prepare(spring, tenant, admin)
+    else:
+        verify(spring, tenant, admin, phase)
