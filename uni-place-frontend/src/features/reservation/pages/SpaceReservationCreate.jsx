@@ -89,6 +89,9 @@ function SpaceReservationForm({
   const spaceSelectId = React.useId();
   const buildingHeadingId = React.useId();
   const timeLabelId = React.useId();
+  const dateInput = useRef(null);
+  const firstSlotButton = useRef(null);
+  const focusAfterRefresh = useRef(false);
   const [availabilityVersion, setAvailabilityVersion] = useState(0);
   const [spacesLoading, setSpacesLoading] = useState(false);
   const [spacesError, setSpacesError] = useState('');
@@ -286,10 +289,21 @@ function SpaceReservationForm({
     if (inlineMode && onSuccess) onSuccess();
     else nav('/me?tab=space&sub=list');
   }, () => {
+    focusAfterRefresh.current = true;
+    setSpacesPage(null);
     setSelectedSlot(null);
     setAvailabilityVersion(version => version + 1);
   });
   const { pending, loading: submitLoading, error: submitError } = submission;
+  useEffect(() => {
+    if (!focusAfterRefresh.current || spacesLoading || (!spacesPage && !spacesError)) return;
+    focusAfterRefresh.current = false;
+    // A conflicting submission disables its button. Respect any focus move during the reload.
+    if (submitError && (document.activeElement === document.body || document.activeElement?.disabled)) {
+      (firstSlotButton.current ?? dateInput.current)?.focus();
+    }
+  }, [spacesLoading, spacesPage, spacesError, submitError]);
+
   const booking = !spacesLoading && selectedBuilding && currentSpace && validPeople && availableSlots.includes(selectedSlot)
     ? {
         buildingId: Number(buildingId), spaceId: Number(spaceId), srStartAt: selectedSlot.startAt,
@@ -300,8 +314,10 @@ function SpaceReservationForm({
 
   const selectSlot = (slot) => {
     const now = Date.now();
-    if (slotStartTime(slot) > now) setSelectedSlot(slot);
-    else setSlotClock(now);
+    if (slotStartTime(slot) > now) {
+      if (!pending) submission.clearError();
+      setSelectedSlot(slot);
+    } else setSlotClock(now);
   };
 
   const onSubmit = async (e) => {
@@ -415,6 +431,7 @@ function SpaceReservationForm({
             <label className={styles.label}>
               날짜
               <input
+                ref={dateInput}
                 className={styles.input}
                 type="date"
                 value={date}
@@ -566,6 +583,7 @@ function SpaceReservationForm({
           )}
           <TimeSlotButtons
             slots={availableSlots}
+            firstButtonRef={firstSlotButton}
             labelledBy={timeLabelId}
             selectedKey={selectedSlot ? String(selectedSlot.startAt) : ''}
             onSelect={selectSlot}

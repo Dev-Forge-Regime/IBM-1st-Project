@@ -65,6 +65,12 @@ test('two tenants contest a recommended slot, then the other tenant books it aft
     await expect(loser.getByRole('button', { name: /12:00.*14:00/ })).toBeVisible();
     await expect(loser.getByRole('button', { name: /10:00.*12:00/ })).toHaveCount(0);
     await expect(confirm(loser)).toBeDisabled();
+    const nextSlot = loser.getByRole('group', { name: '예약 가능 시간' }).getByRole('button').first();
+    await expect(nextSlot).toBeFocused();
+    await expect(nextSlot).toHaveAttribute('aria-pressed', 'false');
+    await loser.keyboard.press('Space');
+    await expect(confirm(loser)).toBeEnabled();
+    await expect(loser.getByText(/이미 예약된 시간대/)).toHaveCount(0);
 
     await winner.goto(origin + '/reservations/space/list');
     winner.on('dialog', dialog => dialog.accept());
@@ -79,7 +85,9 @@ test('two tenants contest a recommended slot, then the other tenant books it aft
 
     const cancellation = winner.waitForResponse(r => r.url() === cancelUrl && r.request().method() === 'PUT');
     try {
-      await winner.getByRole('button', { name: '예약 취소' }).click();
+      const cancel = winner.getByRole('button', { name: '예약 취소' });
+      await cancel.focus();
+      await winner.keyboard.press('Enter');
       await expect(winner.getByRole('button', { name: '취소 중…' })).toBeDisabled();
       const retry = await winner.request.put(cancelUrl, {
         headers: { Authorization: 'Bearer ' + tokens[winnerIndex] },
@@ -91,6 +99,7 @@ test('two tenants contest a recommended slot, then the other tenant books it aft
     }
     expect((await cancellation).status()).toBe(200);
     await expect(winner.getByText('취소됨', { exact: true })).toBeVisible();
+    await expect(winner.getByRole('group', { name: /취소됨/ })).toBeFocused();
     await loser.reload();
     await expect(loser.getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
     const rebooking = await submit(loser);
