@@ -118,9 +118,18 @@ Run this check with JDK 21 and Docker from `uni-place-backend`.
 bash gradlew test --tests '*BookingBackupRestoreMySqlTest'
 ```
 
-The test exports a synthetic V17 database with `mysqldump`, imports it into a fresh MySQL 8.4
-container, and runs the current Flyway migrations. It checks the original reservation time and
-retry key, the unique active slot rule, and the owner and bytes of an uploaded payment document.
+The test runs twice, starting from synthetic V17 and V21 databases. Each run exports a
+consistent snapshot with `mysqldump --single-transaction --hex-blob`, imports it into an
+independent MySQL 8.4 container and applies the pending Flyway migrations. It validates the
+prior checksums and verifies that a second migration applies no changes. Both cases check
+the original reservation time and retry key, the unique active slot rule and the owner and
+bytes of a private payment document. The containers use temporary in-memory data directories.
+
+The V21 case also checks document expiration down to microseconds, tour request links,
+contact locks and attempt limits, opt-in PIN conversion, and a completed partial refund.
+Old payments keep their recorded amounts without acquiring approval attempts, refund item
+allocations, notification receipts or building access grants during migration.
+
 The AI persistent volume holds locally generated order forms and their replay records. Run the
 test from the AI repository to verify that storage separately.
 [Order form restore check](https://github.com/Dev-Forge-Regime/uniplace-ai/blob/main/docs/AI_API_CONTRACT.md#order-form-restore-check)
