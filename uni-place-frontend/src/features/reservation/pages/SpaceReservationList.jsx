@@ -1,5 +1,5 @@
 // features/reservation/pages/SpaceReservationList.jsx
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useLayoutEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import useSpaceReservations from '../hooks/useSpaceReservations';
 import Header from '../../../app/layouts/components/Header';
@@ -83,7 +83,7 @@ export default function SpaceReservationList({
   const selectedFilter = useRef(null);
   const items = myPage?.content ?? [];
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (myLoading || finishedId == null) return;
     // A filtered row can disappear, including when its page becomes empty.
     if (document.activeElement === document.body) {

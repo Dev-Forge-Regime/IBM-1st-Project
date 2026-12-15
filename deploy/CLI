@@ -29,17 +29,9 @@ Get-Content "uni-place-frontend/aws.env" | ForEach-Object {
 npm --prefix uni-place-frontend ci
 npm --prefix uni-place-frontend run build
 
-# 3)  app-config.js 가 aws.env 를 읽도록
-$appConfigPath = Join-Path (Resolve-Path ".\uni-place-frontend\dist") "app-config.js"
-$appConfig = @"
-window.__APP_CONFIG__ = {
-  BACKEND_BASE_URL: '$($env:REACT_APP_BACKEND_BASE_URL)',
-  KAKAO_MAP_KEY: '$($env:VITE_KAKAO_MAP_KEY)',
-  KMA_KEY: '$($env:VITE_KMA_KEY)',
-  GEMINI_API_KEY: '$($env:REACT_APP_GEMINI_API_KEY)',
-};
-"@
-[System.IO.File]::WriteAllText($appConfigPath, $appConfig, [System.Text.UTF8Encoding]::new($false))
+# 3) 브라우저에서 사용할 공개 설정만 생성
+node .\uni-place-frontend\scripts\write-app-config.mjs .\uni-place-frontend\dist\app-config.js
+if ($LASTEXITCODE -ne 0) { throw "app-config.js generation failed" }
 
 # 4) index.html 준비
 aws s3 sync .\uni-place-frontend\dist s3://$env:FRONTEND_S3_BUCKET --delete --exclude "index.html" --exclude "app-config.js" --cache-control "public,max-age=31536000,immutable"

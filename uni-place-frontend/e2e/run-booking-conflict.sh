@@ -39,13 +39,16 @@ export APP_UPLOAD_DIR="$results/uploads" SERVER_PORT=0 SERVER_ADDRESS=127.0.0.1
 jar=$(find "$backend/build/libs" -name '*.jar' ! -name '*-plain.jar' -print -quit)
 (cd "$results" && exec java -Duser.timezone=Asia/Seoul -Xmx768m -jar "$jar") >"$results/spring.log" 2>&1 &
 spring_pid=$!
-for ((i=0; i<90; i++)); do
+for ((i=0; i<240; i++)); do
     if grep -q 'Started Application in' "$results/spring.log"; then break; fi
     kill -0 "$spring_pid" || { tail -30 "$results/spring.log"; exit 1; }
     sleep 1
 done
 spring_port=$(sed -n 's/.*Tomcat started on port \([0-9]*\).*/\1/p' "$results/spring.log" | tail -1)
-test -n "$spring_port"
+if [[ -z $spring_port ]] || ! grep -q 'Started Application in' "$results/spring.log"; then
+    echo "Spring did not start within 240 seconds. See $results/spring.log" >&2
+    exit 1
+fi
 db < e2e/booking-tenants.sql
 FRONTEND_PROXY_TARGET="http://127.0.0.1:$spring_port" VITE_BACKEND_BASE_URL=/api \
     node_modules/.bin/vite --host 127.0.0.1 --port 14174 --strictPort >"$results/vite.log" 2>&1 &

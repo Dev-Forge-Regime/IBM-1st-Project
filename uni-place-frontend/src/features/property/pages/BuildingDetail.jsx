@@ -7,7 +7,7 @@ import { propertyApi } from '../api/propertyApi';
 import styles from './BuildingDetail.module.css';
 import { toApiImageUrl } from '../../../shared/utils/imageUrl';
 import ImageGallery from '../../file/components/ImageGallery';
-import { KAKAO_MAP_KEY, KMA_KEY } from '../../chat/config/chatConfig';
+import { KAKAO_MAP_KEY } from '../../chat/config/chatConfig';
 
 // ── 카카오맵 동적 로드 ────────────────────────────────────────
 let _kakaoLoadPromise = null;
@@ -54,6 +54,9 @@ const KMA_PTY = {
   2: { icon: '🌨️', label: '비/눈' },
   3: { icon: '❄️', label: '눈' },
   4: { icon: '🌦️', label: '소나기' },
+  5: { icon: '🌧️', label: '빗방울' },
+  6: { icon: '🌨️', label: '빗방울/눈날림' },
+  7: { icon: '❄️', label: '눈날림' },
 };
 
 // ── 위경도 → 기상청 격자 변환 (기상청 공식 알고리즘) ──────────
@@ -92,98 +95,38 @@ function latLonToGrid(lat, lon) {
   };
 }
 
-// ── 기상청 베이스타임 계산 ────────────────────────────────────
-function getKmaBaseTime() {
-  const now = new Date();
-  const h = now.getHours(),
-    m = now.getMinutes();
-  const totalMin = h * 60 + m;
-  // 발표 후 10분 뒤부터 유효
-  const times = [200, 500, 800, 1100, 1400, 1700, 2000, 2300];
-  let base = 2300;
-  for (const t of times) {
-    const th = Math.floor(t / 100),
-      tm = t % 100;
-    if (totalMin >= th * 60 + tm + 10) base = t;
-  }
-  const pad = (n) => String(n).padStart(2, '0');
-  const bh = Math.floor(base / 100);
-  const date = new Date(now);
-  if (bh > h) date.setDate(date.getDate() - 1);
-  return {
-    base_date: `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`,
-    base_time: `${pad(bh)}00`,
-  };
-}
-
-// ── 날씨 카드 컴포넌트 (기상청) ──────────────────────────────
-function WeatherCard({ addr, kmaKey }) {
-  const [weather, setWeather] = useState(null);
-  const [err, setErr] = useState(false);
+export function WeatherCard({ addr }) {
+  const [weather, setWeather] = useState();
 
   useEffect(() => {
-    if (!addr || !kmaKey) return;
-
-    // 1단계: 카카오 지오코더로 주소 → 위경도
+    if (!addr || !KAKAO_MAP_KEY) return;
+    const controller = new AbortController();
+    const { signal } = controller;
     loadKakaoMap(KAKAO_MAP_KEY)
-      .then((maps) => {
-        return new Promise((resolve, reject) => {
-          const geocoder = new maps.services.Geocoder();
-          geocoder.addressSearch(addr, (result, status) => {
-            if (status !== maps.services.Status.OK) {
-              reject(new Error('geocode fail'));
-              return;
-            }
-            resolve({
-              lat: parseFloat(result[0].y),
-              lon: parseFloat(result[0].x),
-            });
-          });
+      .then((maps) => new Promise((resolve, reject) => {
+        const geocoder = new maps.services.Geocoder();
+        geocoder.addressSearch(addr, (result, status) => {
+          if (status !== maps.services.Status.OK || !result?.length) {
+            reject(new Error('geocode fail'));
+            return;
+          }
+          resolve(latLonToGrid(Number(result[0].y), Number(result[0].x)));
         });
-      })
-      .then(({ lat, lon }) => {
-        // 2단계: 위경도 → 기상청 격자
-        const { nx, ny } = latLonToGrid(lat, lon);
-        const { base_date, base_time } = getKmaBaseTime();
-        const url =
-          `https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtFcst` +
-          `?serviceKey=${encodeURIComponent(kmaKey)}` +
-          `&numOfRows=60&pageNo=1&dataType=JSON` +
-          `&base_date=${base_date}&base_time=${base_time}` +
-          `&nx=${nx}&ny=${ny}`;
-        return fetch(url).then((r) => r.json());
+      }))
+      .then(({ nx, ny }) => {
+        if (signal.aborted || !Number.isInteger(nx) || !Number.isInteger(ny)) return null;
+        return propertyApi.getWeather(nx, ny, signal);
       })
       .then((data) => {
-        const items = data?.response?.body?.items?.item;
-        if (!items) throw new Error('no items');
-        // 가장 가까운 시각의 데이터 추출
-        const fcstTime = items[0]?.fcstTime;
-        const row = (cat) =>
-          items.find((i) => i.category === cat && i.fcstTime === fcstTime)
-            ?.fcstValue;
-        const T1H = row('T1H'); // 기온
-        const REH = row('REH'); // 습도
-        const PTY = parseInt(row('PTY') ?? '0', 10); // 강수형태
-        const SKY = parseInt(row('SKY') ?? '1', 10); // 하늘상태
-        const WSD = row('WSD'); // 풍속 (체감온도 계산용)
-        // 체감온도 (바람냉각지수 근사)
-        const t = parseFloat(T1H ?? 0),
-          v = parseFloat(WSD ?? 0);
-        const feels =
-          t <= 10
-            ? Math.round(
-                13.12 +
-                  0.6215 * t -
-                  11.37 * Math.pow(v, 0.16) +
-                  0.3965 * Math.pow(v, 0.16) * t
-              )
-            : Math.round(t);
-        setWeather({ T1H: Math.round(t), feels, REH, PTY, SKY });
+        if (!signal.aborted) setWeather(data ?? null);
       })
-      .catch(() => setErr(true));
-  }, [addr, kmaKey]);
+      .catch(() => {
+        if (!signal.aborted) setWeather(null);
+      });
+    return () => controller.abort();
+  }, [addr]);
 
-  if (err || !kmaKey) return null;
+  if (!addr || !KAKAO_MAP_KEY || weather === null) return null;
   if (!weather) {
     return (
       <div className={styles.weatherSkeleton}>
@@ -193,20 +136,20 @@ function WeatherCard({ addr, kmaKey }) {
     );
   }
 
-  const pty = KMA_PTY[weather.PTY];
-  const sky = KMA_SKY[weather.SKY] || KMA_SKY[1];
+  const pty = KMA_PTY[weather.precipitation];
+  const sky = KMA_SKY[weather.sky] || KMA_SKY[1];
   const { icon, label } = pty || sky;
 
   return (
     <div className={styles.weatherCard}>
       <span className={styles.weatherIcon}>{icon}</span>
       <div className={styles.weatherInfo}>
-        <span className={styles.weatherTemp}>{weather.T1H}°C</span>
+        <span className={styles.weatherTemp}>{weather.temperature}°C</span>
         <span className={styles.weatherLabel}>{label}</span>
       </div>
       <div className={styles.weatherSub}>
-        <span>체감 {weather.feels}°C</span>
-        <span>습도 {weather.REH}%</span>
+        <span>체감 {weather.feelsLike}°C</span>
+        <span>습도 {weather.humidity}%</span>
       </div>
     </div>
   );
@@ -547,7 +490,7 @@ export default function BuildingDetail() {
             <h1 className={styles.buildingNm}>{building.buildingNm}</h1>
             <p className={styles.buildingAddr}>📍 {building.buildingAddr}</p>
             {/* 날씨 */}
-            <WeatherCard addr={building.buildingAddr} kmaKey={KMA_KEY} />
+            <WeatherCard key={building.buildingAddr} addr={building.buildingAddr} />
             {building.buildingDesc && (
               <p className={styles.buildingDesc}>{building.buildingDesc}</p>
             )}

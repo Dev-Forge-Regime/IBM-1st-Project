@@ -68,7 +68,7 @@ test('submits an asynchronous registration with a request ID and opens the accep
   expect(form.get('spaceId')).toBe('23');
   expect(form.get('afterImage').name).toBe('fixture.png');
   expect(sessionStorage.getItem(storageKey)).toBeNull();
-  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:inspection-upload');
+  await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:inspection-upload'));
 });
 
 test('recovers a registration across reload with an authenticated GET and only persists its request ID', async () => {

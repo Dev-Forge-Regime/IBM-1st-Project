@@ -4,31 +4,10 @@ import { getAppConfigValue } from '../../../app/config/appConfigReader';
 // 챗봇 전역 설정 — 이 파일 하나만 수정하면 전체 챗봇에 반영됩니다
 // ─────────────────────────────────────────────────────────────
 
-// ── API 키 ────────────────────────────────────────────────────
-// Vite 환경변수: import.meta.env.VITE_xxx
-// .env 파일에 추가하세요:
-//   VITE_KAKAO_MAP_KEY=발급받은_JavaScript키
-//   VITE_KMA_KEY=공공데이터포털_Decoding키 (기상청 단기예보)
-const ENV_GEMINI_API_KEY = process.env.REACT_APP_GEMINI_API_KEY ?? '';
-const ENV_KAKAO_MAP_KEY =
-  import.meta.env.VITE_KAKAO_MAP_KEY ?? process.env.REACT_APP_KAKAO_MAP_KEY ?? '';
-const ENV_KMA_KEY =
-  import.meta.env.VITE_KMA_KEY ?? process.env.REACT_APP_KMA_KEY ?? '';
-
-export const GEMINI_API_KEY = getAppConfigValue(
-  'GEMINI_API_KEY',
-  ENV_GEMINI_API_KEY
-);
 export const KAKAO_MAP_KEY = getAppConfigValue(
   'KAKAO_MAP_KEY',
-  ENV_KAKAO_MAP_KEY
+  process.env.REACT_APP_KAKAO_MAP_KEY ?? ''
 );
-export const KMA_KEY = getAppConfigValue('KMA_KEY', ENV_KMA_KEY);
-
-// ── 백엔드 사용 여부 ──────────────────────────────────────────
-// true  → Spring /api/ai/chat/agent-chatbot 호출 (권장)
-// false → Groq API 직접 호출 (API 키 필요)
-export const USE_BACKEND_AI = true;
 
 // ── 서비스 브랜딩 ─────────────────────────────────────────────
 export const SERVICE_NAME = 'UNI PLACE'; // 서비스 이름 (헤더 타이틀 등)
@@ -38,11 +17,6 @@ export const WELCOME_TEXT =
   '계약, 예약, 결제, 커뮤니티 등\n무엇이든 물어보세요!';
 export const FOOTER_NOTE =
   'AI 답변은 참고용입니다. 정확한 내용은 고객센터에 문의하세요.';
-
-// ── AI 모델 설정 (Groq 직접 호출 시) ─────────────────────────
-export const GROQ_MODEL = 'llama-3.3-70b-versatile';
-export const GROQ_TEMPERATURE = 0.7;
-export const GROQ_MAX_TOKENS = 1024;
 
 // ── 대화 히스토리 설정 ────────────────────────────────────────
 export const HISTORY_WINDOW = 5; // AI에게 전달하는 최근 대화 수 (토큰 절감: 10→5턴)
