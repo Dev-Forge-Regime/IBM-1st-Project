@@ -11,7 +11,14 @@ public record PaymentAmounts(String currency, String unit, String requested, Str
                 decimalText(payment.getTotalPrice()), decimalText(payment.getCapturedPrice()), decimalText(confirmedRefund));
     }
 
-    private static String decimalText(BigDecimal amount) {
+    static String afterRefund(BigDecimal captured, BigDecimal refunded) {
+        if (captured == null || refunded == null || refunded.signum() < 0 || refunded.compareTo(captured) > 0) {
+            return null;
+        }
+        return decimalText(captured.subtract(refunded));
+    }
+
+    static String decimalText(BigDecimal amount) {
         return amount == null ? null : amount.toPlainString();
     }
 }

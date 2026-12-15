@@ -11,6 +11,7 @@ import org.myweb.uniplace.domain.ai.application.usecase.PaymentStatusUseCase;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.commerce.repository.OrderRepository;
 import org.myweb.uniplace.domain.payment.api.MyPaymentController;
+import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentPage.MonthlyTotal;
 import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentResponse;
 import org.myweb.uniplace.domain.payment.api.dto.response.PaymentAmounts;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -50,6 +51,7 @@ class PaymentStatusMySqlTest {
     @Autowired private PaymentStatusUseCase summary;
     @Autowired private PaymentRepository payments;
     @Autowired private PaymentAmountReader amounts;
+    @Autowired private OrderRepository orders;
     @MockitoBean private AiGateway gateway;
 
     @DynamicPropertySource
@@ -146,6 +148,10 @@ class PaymentStatusMySqlTest {
         var page = history.getMyPayments(owner, "order", 2041, 3, 1, 10).getData();
         assertThat(page.content()).extracting(p -> p.getPaymentAmounts().refunded())
             .containsExactly("0", null, null, "5000");
+        assertThat(page.content()).extracting(MyPaymentResponse::getNetPaid)
+            .containsExactly("10000", null, null, "5000");
+        assertThat(page.monthlyTotals()).containsExactly(new MonthlyTotal("KRW", "40000", null, null, 2));
+        assertThat(history.getMyPaymentDetail(owner, 911001).getData().getNetPaid()).isEqualTo("5000");
         var detail = history.getMyPaymentDetail(owner, 911001).getData().getPaymentAmounts();
         assertThat(detail.captured()).isEqualTo("10000");
         assertThat(detail.refunded()).isEqualTo("5000");
@@ -155,6 +161,75 @@ class PaymentStatusMySqlTest {
         assertThat(sent.getValue().getSlots()).containsEntry("paymentAmounts", detail);
         assertThatThrownBy(() -> history.getMyPaymentDetail(owner, 911005))
             .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+    }
+
+    @Test
+    void totalsCoverAllOwnedPagesUsingThePaymentMonthAndSelectedTypePerCurrency() {
+        addPayment(912001, OWNER, "order", 1, "paid", "2041-11-30 23:59:59");
+        addPayment(912002, OWNER, "order", 2, "cancelled", "2041-12-31 23:59:59");
+        addPayment(912003, OWNER, "order", 3, "paid", "2041-12-31 23:59:59");
+        addPayment(912004, OWNER, "order", 4, "paid", "2041-12-12 12:00:00");
+        addPayment(912005, OWNER, "monthly_charge", 5, "paid", "2041-12-12 12:00:00");
+        addPayment(912006, OTHER, "order", 6, "paid", "2041-12-12 12:00:00");
+        jdbc.update("update payment set captured_price=10000 where payment_id between 912001 and 912006");
+        jdbc.update("update payment set paid_at='2041-12-01 00:00:00' where payment_id=912001");
+        jdbc.update("update payment set paid_at='2042-01-01 00:00:00' where payment_id=912003");
+        jdbc.update("update payment set currency='USD', captured_price=25 where payment_id=912004");
+        jdbc.update("""
+            insert into payment_refund (payment_id, refund_price, refund_st) values
+            (912001,1500,'done'), (912001,500,'done'), (912001,3000,'requested'), (912001,1000,'failed'),
+            (912002,10000,'done'), (912004,5,'done'), (912006,9000,'done')
+            """);
+        var history = new MyPaymentController(amounts, payments, mock(OrderRepository.class));
+        var owner = new AuthUser(OWNER, "tenant");
+        var usd = new MonthlyTotal("USD", "25", "5", "20", 0);
+        for (int number = 1; number <= 3; number++) {
+            var page = history.getMyPayments(owner, "order", 2041, 12, number, 1).getData();
+            assertThat(page.page()).isEqualTo(number);
+            assertThat(page.totalPages()).isEqualTo(3);
+            assertThat(page.content()).hasSize(1);
+            assertThat(page.monthlyTotals()).containsExactly(new MonthlyTotal("KRW", "20000", "12000", "8000", 0), usd);
+        }
+        assertThat(history.getMyPaymentDetail(owner, 912002).getData().getNetPaid()).isEqualTo("0");
+        assertThat(history.getMyPayments(owner, null, 2041, 12, 1, 1).getData().monthlyTotals())
+            .containsExactly(new MonthlyTotal("KRW", "30000", "12000", "18000", 0), usd);
+        assertThat(history.getMyPayments(owner, null, 2041, 10, 1, 1).getData().monthlyTotals()).isEmpty();
+        assertThat(history.getMyPayments(owner, null, 2041, null, 1, 1).getData().monthlyTotals()).isNull();
+    }
+
+    @Test
+    void invalidRefundsCannotBeHiddenByAnotherPaymentsBalance() {
+        addPayment(913001, OWNER, "order", 1, "paid", "2041-05-01 00:00:00");
+        addPayment(913002, OWNER, "order", 2, "paid", "2041-05-02 00:00:00");
+        addPayment(913003, OWNER, "order", 3, "paid", "2041-05-03 00:00:00");
+        jdbc.update("update payment set captured_price=10000 where payment_id between 913001 and 913003");
+        jdbc.update("""
+            insert into payment_refund (payment_id, refund_price, refund_st) values
+            (913001,12000,'done'), (913002,3000,'done'), (913002,-1,'done')
+            """);
+        var history = new MyPaymentController(amounts, payments, mock(OrderRepository.class));
+        var page = history.getMyPayments(new AuthUser(OWNER, "tenant"), "order", 2041, 5, 1, 10).getData();
+        assertThat(page.content()).extracting(MyPaymentResponse::getNetPaid).containsExactly("10000", null, null);
+        assertThat(page.monthlyTotals()).containsExactly(new MonthlyTotal("KRW", "30000", null, null, 2));
+    }
+
+    @Test
+    void historyAndDetailOnlyIncludeItemsFromTheCallersOwnOrders() {
+        jdbc.update("insert into orders (order_id, user_id) values (914001, ?), (914002, ?)", OWNER, OTHER);
+        jdbc.update("""
+            insert into order_items (order_id, prod_id, building_id, order_quantity, order_price)
+            values (914001, 1, 1, 2, 100), (914002, 1, 1, 5, 200)
+            """);
+        addPayment(914011, OWNER, "order", 914001, "paid", "2041-04-01 00:00:00");
+        addPayment(914012, OWNER, "order", 914002, "paid", "2041-04-01 00:00:00");
+        addPayment(914013, OWNER, "monthly_charge", 914001, "paid", "2041-04-01 00:00:00");
+        var history = new MyPaymentController(amounts, payments, orders);
+        var owner = new AuthUser(OWNER, "tenant");
+        var rows = history.getMyPayments(owner, null, 2041, 4, 1, 10).getData().content();
+        assertThat(rows).extracting(row -> row.getOrderItems().size()).containsExactly(0, 0, 1);
+        assertThat(history.getMyPaymentDetail(owner, 914011).getData().getOrderItems())
+            .extracting(MyPaymentResponse.OrderItemInfo::getQuantity).containsExactly(2);
+        assertThat(history.getMyPaymentDetail(owner, 914012).getData().getOrderItems()).isEmpty();
     }
 
     private void assertRejected(String user, Map<String, Object> slots, ErrorCode expected) {
