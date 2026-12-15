@@ -241,11 +241,41 @@ after cancellation or dispute, the affected currency has null refund and net tot
 `netPaid` equal to `"0"`. List and detail rows also expose `netPaid` alongside the
 unchanged `paymentAmounts` fields. Older servers still support the page subtotal.
 
+### Download a monthly workbook
+
+In **전체 결제 내역**, select the month and payment type, then choose **월별 내역 엑셀 다운로드**.
+Each click prepares a new snapshot of every matching payment across all pages. The workbook
+contains **월별 요약** (one total per currency) and **거래 내역** (one row per payment).
+Unknown amounts appear as `-`. A fully refunded payment has a numeric zero balance.
+
+`POST /api/payments/my/monthly-statement` accepts `{"month":"2026-12","targetType":"order"}`.
+Omit `targetType` for all payments or use `monthly_charge` for rent. Spring reads the account
+from authentication and loads rows and totals in one read-only transaction. The response's
+`data` contains `month`, `paymentCount` and `downloadUrl`. Fetch that URL with the same account.
+The existing private document retention period applies. A guest, another resident or a different
+administrator cannot download the workbook.
+
+Empty selections return HTTP 404. More than 2,000 matching payments return HTTP 422 before
+file generation. A missing or incompatible document service returns HTTP 503. Keep the
+single-payment `POST /api/ai/payment/summary` for individual receipts. Its month-only request
+still selects the latest matching payment.
+
+Use a FastAPI version with `POST /api/v1/ai/payments/monthly-statements` before enabling the
+Spring endpoint and the new UI. With the image digests and revisions from the service pair
+check above, run the following command to include authenticated downloads, workbook cell values,
+currency and filter isolation, and the 2,000-row boundary. The optional check adds
+`monthly_statement` to the verification record on success.
+
+```bash
+VERIFY_MONTHLY_STATEMENT=true PAIR_RECORD_PATH="$PWD/service-pair.json" bash deploy/tests/verify-service-pair.sh
+```
+
 Run the database and display checks from the repository root with Docker and JDK 21.
 
 ```bash
-(cd uni-place-backend && bash gradlew test --tests '*PaymentStatusMySqlTest')
+(cd uni-place-backend && bash gradlew test --tests '*PaymentStatusMySqlTest' --tests '*MyPaymentStatementControllerTest' --tests '*AiActorGatewayTest')
 (cd uni-place-frontend && npm test -- src/features/payment/pages/MyPaymentHistory.test.jsx)
+python3 -m unittest discover -s deploy/tests -p 'test_*.py'
 ```
 
 ## Payment approval recovery

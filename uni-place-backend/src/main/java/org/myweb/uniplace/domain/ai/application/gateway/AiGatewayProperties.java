@@ -26,6 +26,7 @@ public class AiGatewayProperties {
     private String roomAvailabilitySearchPath = "/api/v1/ai/rooms/availability-searches";
     private String commonSpaceRecommendPath = "/api/v1/ai/common-spaces/recommendations";
     private String paymentSummaryDocumentPath = "/api/v1/ai/payments/summary-documents";
+    private String paymentMonthlyStatementPath = "/api/v1/ai/payments/monthly-statements";
     private String paymentStatusSummaryPath = "/api/v1/ai/payments/status-summaries";
     private String paymentOrderSuggestionPath = "/api/v1/ai/payments/order-suggestions";
     private String paymentOrderFormCreatePath = "/api/v1/ai/payments/order-forms";

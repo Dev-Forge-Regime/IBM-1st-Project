@@ -61,7 +61,8 @@ public class AiGatewayImpl implements AiGateway {
         boolean policySource = intent == AiIntent.POLICY_SOURCE_READ;
         boolean purchaseOrder = intent == AiIntent.PAYMENT_ORDER_SUGGESTION || intent == AiIntent.PAYMENT_ORDER_FORM_CREATE;
         boolean adminChat = intent == AiIntent.ADMIN_CHATBOT;
-        boolean protectedDocumentCall = purchaseOrder || adminChat || intent == AiIntent.PAYMENT_SUMMARY_DOCUMENT;
+        boolean monthlyStatement = intent == AiIntent.PAYMENT_MONTHLY_STATEMENT;
+        boolean protectedDocumentCall = purchaseOrder || adminChat || monthlyStatement || intent == AiIntent.PAYMENT_SUMMARY_DOCUMENT;
         String path = resolvePath(request);
         String owner = protectedDocumentCall ? requireDocumentOwner(request, path, purchaseOrder || adminChat) : null;
         if (!StringUtils.hasText(properties.getBaseUrl())) {
@@ -102,7 +103,7 @@ public class AiGatewayImpl implements AiGateway {
                     if (reservationRecommendation && (responseStatus.is5xxServerError() || status == 408 || status == 429)) {
                         throw new BusinessException(ErrorCode.AI_RECOMMENDATION_UNAVAILABLE);
                     }
-                    if (protectedDocumentCall && (status == 401 || status == 403 || status == 503)) {
+                    if (monthlyStatement || (protectedDocumentCall && (status == 401 || status == 403 || status == 503))) {
                         throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
                     }
                     if (intent == AiIntent.PAYMENT_ORDER_FORM_CREATE) {
@@ -196,6 +197,7 @@ public class AiGatewayImpl implements AiGateway {
             case ROOM_AVAILABILITY_SEARCH     -> properties.getRoomAvailabilitySearchPath();
             case COMMON_SPACE_RECOMMEND       -> properties.getCommonSpaceRecommendPath();
             case PAYMENT_SUMMARY_DOCUMENT     -> properties.getPaymentSummaryDocumentPath();
+            case PAYMENT_MONTHLY_STATEMENT    -> properties.getPaymentMonthlyStatementPath();
             case PAYMENT_STATUS_SUMMARY       -> properties.getPaymentStatusSummaryPath();
             case PAYMENT_ORDER_SUGGESTION     -> properties.getPaymentOrderSuggestionPath();
             case PAYMENT_ORDER_FORM_CREATE    -> properties.getPaymentOrderFormCreatePath();
