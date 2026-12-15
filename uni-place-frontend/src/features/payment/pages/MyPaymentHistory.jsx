@@ -47,6 +47,12 @@ const paymentDetailDateFormat = new Intl.DateTimeFormat('ko-KR', {
 });
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, i) => i + 1);
 
+function visiblePages(page, totalPages) {
+  if (totalPages <= 5) return Array.from({ length: totalPages }, (_, index) => index + 1);
+  const middle = Math.min(Math.max(page, 3), totalPages - 2);
+  return [1, middle - 1, middle, middle + 1, totalPages];
+}
+
 function formatPaymentDate(value, formatter, fallback) {
   if (typeof value !== 'string' || !value) return fallback;
   // Spring LocalDateTime values are Seoul wall times. Older payloads can include an offset.
@@ -148,7 +154,9 @@ function MonthlyStatementDownload({ month, targetType }) {
       if (request.signal.aborted) return;
       const status = e?.response?.status;
       if (status === 422) {
-        setError('한 번에 최대 2,000건까지 다운로드할 수 있습니다. 결제 구분을 선택해 주세요.');
+        setError(targetType
+          ? '선택한 구분의 내역이 다운로드 한도인 2,000건을 초과했습니다.'
+          : '한 번에 최대 2,000건까지 다운로드할 수 있습니다. 결제 구분을 선택해 주세요.');
       } else if (status === 503) {
         setError('지금은 월별 내역을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.');
       } else {
@@ -588,34 +596,39 @@ export default function MyPaymentHistory({ inlineMode = false }) {
 
       {/* ── 페이지네이션 ── */}
       {!loading && !error && totalPages > 1 && (
-        <div className={styles.pagination}>
+        <nav className={styles.pagination} aria-label="결제 내역 페이지">
           <button
             type="button"
+            aria-label="이전 페이지"
             className={styles.pageBtn}
             disabled={page <= 1}
             onClick={() => setPage((p) => p - 1)}
           >
             ‹
           </button>
-          {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-            <button
-              key={p}
-              type="button"
-              className={`${styles.pageBtn} ${p === page ? styles.pageBtnActive : ''}`}
-              onClick={() => setPage(p)}
-            >
-              {p}
-            </button>
+          {visiblePages(page, totalPages).map((p, index, pages) => (
+            <React.Fragment key={p}>
+              {index > 0 && p > pages[index - 1] + 1 && <span aria-hidden="true">…</span>}
+              <button
+                type="button"
+                aria-current={p === page ? 'page' : undefined}
+                className={`${styles.pageBtn} ${p === page ? styles.pageBtnActive : ''}`}
+                onClick={() => setPage(p)}
+              >
+                {p}
+              </button>
+            </React.Fragment>
           ))}
           <button
             type="button"
+            aria-label="다음 페이지"
             className={styles.pageBtn}
             disabled={page >= totalPages}
             onClick={() => setPage((p) => p + 1)}
           >
             ›
           </button>
-        </div>
+        </nav>
       )}
 
     </div>

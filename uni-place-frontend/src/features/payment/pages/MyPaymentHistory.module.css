@@ -178,6 +178,7 @@
   gap: 6px;
   margin-top: 24px;
 }
+.pagination span { font-size: 12px; color: #696052; }
 .pageBtn {
   min-width: 34px;
   height: 34px;
@@ -338,6 +339,8 @@
 
 @media (max-width: 620px) {
   .exportButton { width: 100%; min-height: 44px; }
+  .pagination { gap: 3px; }
+  .pageBtn { padding: 0 3px; min-width: 30px; min-height: 40px; }
   .monthlyFigures { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .monthlyFigures div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .monthlyFigures dt { flex-shrink: 0; }
