@@ -134,6 +134,34 @@ The AI persistent volume holds locally generated order forms and their replay re
 test from the AI repository to verify that storage separately.
 [Order form restore check](https://github.com/Dev-Forge-Regime/uniplace-ai/blob/main/docs/AI_API_CONTRACT.md#order-form-restore-check)
 
+## Restore a Spring and FastAPI pair
+
+Use the same four image and revision variables as the [image pair check](#verify-spring-and-fastapi-images-together).
+Run from the repository root on Linux with Docker Compose, Python 3 and `sha256sum`.
+
+```bash
+PAIR_RECORD_PATH="$PWD/recovery.json" bash deploy/tests/verify-service-pair.sh --restore
+```
+
+This drill creates synthetic data on an isolated network. It stops the writers, records the
+UTC recovery point, exports MySQL with binary document data and archives uploads, order
+forms including hidden records, drafts, policy sources and test expectations. It removes
+the disposable source project and verifies both archive checksums. A new Compose project
+imports the dump and volumes before starting the services. The seed SQL runs only once.
+
+The checks compare the payment and partial refund, replay the same reservation request,
+reject a second resident's booking and open the original policy references. They compare
+the original XLSX links and SHA-256 hashes under fresh logins, including denials for
+anonymous and unauthorized requests. The new callback service loses a second receipt.
+The normal retry tests then verify that the original notice and order survive confirmation.
+
+After success the JSON record includes both image digests and revisions, `recovery.point_utc`
+and `recovery.restore_seconds`. Timing starts with archive verification and ends after the
+restored data and API checks. Image pulls, backup, teardown and subsequent lease handover
+checks are excluded. Temporary backups and test volumes are removed at exit.
+The fixture uses file-based policy search. Verify a restored Milvus collection separately
+with the AI service's [policy index recovery procedure](https://github.com/Dev-Forge-Regime/uniplace-ai/blob/main/docs/AI_API_CONTRACT.md#restoring-a-policy-index).
+
 ## Payment approval recovery
 
 Flyway V24 adds two nullable columns to persist the approval request before contacting the payment provider.
