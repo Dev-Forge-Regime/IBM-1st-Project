@@ -47,6 +47,12 @@ const paymentDetailDateFormat = new Intl.DateTimeFormat('ko-KR', {
 });
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, i) => i + 1);
 
+function visiblePages(page, totalPages) {
+  if (totalPages <= 5) return Array.from({ length: totalPages }, (_, index) => index + 1);
+  const middle = Math.min(Math.max(page, 3), totalPages - 2);
+  return [1, middle - 1, middle, middle + 1, totalPages];
+}
+
 function formatPaymentDate(value, formatter, fallback) {
   if (typeof value !== 'string' || !value) return fallback;
   // Spring LocalDateTime values are Seoul wall times. Older payloads can include an offset.
@@ -114,6 +120,66 @@ function PaymentListAmount({ payment }) {
       {refunded ? '환불 후 ' : ''}{formatMoney(refunded ? payment.netPaid : getPaymentAmount(payment, 'captured'), currency)}
       {hasNet && payment.netPaid == null && <span className={styles.itemRefund}>환불 후 금액 미확인</span>}
     </span>
+  );
+}
+
+function MonthlyStatementDownload({ month, targetType }) {
+  const pending = useRef(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [count, setCount] = useState(null);
+
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function download() {
+    if (pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    setLoading(true);
+    setError('');
+    setCount(null);
+    try {
+      // Refunds can change after the list loaded. Request a fresh snapshot for every export.
+      const { data } = await paymentApi.createMonthlyStatement({ month, targetType }, request.signal);
+      if (request.signal.aborted) return;
+      const statement = data?.data;
+      if (statement?.month !== month || !Number.isInteger(statement.paymentCount) || statement.paymentCount < 1 ||
+          typeof statement.downloadUrl !== 'string' || !/^\/api\/files\/[1-9]\d*\/download$/.test(statement.downloadUrl)) {
+        setError('월별 내역을 확인하지 못했습니다. 다시 시도해 주세요.');
+        return;
+      }
+      await downloadDocument(statement.downloadUrl, request.signal);
+      if (!request.signal.aborted) setCount(statement.paymentCount);
+    } catch (e) {
+      if (request.signal.aborted) return;
+      const status = e?.response?.status;
+      if (status === 422) {
+        setError(targetType
+          ? '선택한 구분의 내역이 다운로드 한도인 2,000건을 초과했습니다.'
+          : '한 번에 최대 2,000건까지 다운로드할 수 있습니다. 결제 구분을 선택해 주세요.');
+      } else if (status === 503) {
+        setError('지금은 월별 내역을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.');
+      } else {
+        setError(documentDownloadMessage(e, '월별 내역을 다운로드하지 못했습니다. 다시 시도해 주세요.'));
+      }
+    } finally {
+      pending.current = null;
+      if (!request.signal.aborted) setLoading(false);
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className={styles.exportButton} onClick={download} disabled={loading}>
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none"
+          stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M10 2v10m-4-4 4 4 4-4M3 12v5h14v-5" />
+        </svg>
+        {loading ? '엑셀 준비 중…' : '월별 내역 엑셀 다운로드'}
+      </button>
+      {error && <p className={styles.exportError} role="alert">{error}</p>}
+      {count != null && <span className={styles.exportStatus}>결제 내역 {count}건의 다운로드를 시작했습니다.</span>}
+    </>
   );
 }
 
@@ -383,6 +449,7 @@ export default function MyPaymentHistory({ inlineMode = false }) {
 
   const isNextDisabled =
     year > today.year || (year === today.year && month >= today.month);
+  const selectedMonth = `${year}-${String(month).padStart(2, '0')}`;
 
   return (
     <div className={styles.wrap}>
@@ -456,6 +523,9 @@ export default function MyPaymentHistory({ inlineMode = false }) {
         {!loading && !error && monthlyTotals?.length > 0 && (
           <span className={styles.summaryNote}>환불은 원래 결제한 달에 반영됩니다.</span>
         )}
+        {!loading && !error && total > 0 && Array.isArray(monthlyTotals) && (
+          <MonthlyStatementDownload key={`${selectedMonth}-${targetType}`} month={selectedMonth} targetType={targetType} />
+        )}
         {!loading && !error && <MonthlyTotals totals={monthlyTotals} items={items} />}
       </div>
 
@@ -526,34 +596,39 @@ export default function MyPaymentHistory({ inlineMode = false }) {
 
       {/* ── 페이지네이션 ── */}
       {!loading && !error && totalPages > 1 && (
-        <div className={styles.pagination}>
+        <nav className={styles.pagination} aria-label="결제 내역 페이지">
           <button
             type="button"
+            aria-label="이전 페이지"
             className={styles.pageBtn}
             disabled={page <= 1}
             onClick={() => setPage((p) => p - 1)}
           >
             ‹
           </button>
-          {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-            <button
-              key={p}
-              type="button"
-              className={`${styles.pageBtn} ${p === page ? styles.pageBtnActive : ''}`}
-              onClick={() => setPage(p)}
-            >
-              {p}
-            </button>
+          {visiblePages(page, totalPages).map((p, index, pages) => (
+            <React.Fragment key={p}>
+              {index > 0 && p > pages[index - 1] + 1 && <span aria-hidden="true">…</span>}
+              <button
+                type="button"
+                aria-current={p === page ? 'page' : undefined}
+                className={`${styles.pageBtn} ${p === page ? styles.pageBtnActive : ''}`}
+                onClick={() => setPage(p)}
+              >
+                {p}
+              </button>
+            </React.Fragment>
           ))}
           <button
             type="button"
+            aria-label="다음 페이지"
             className={styles.pageBtn}
             disabled={page >= totalPages}
             onClick={() => setPage((p) => p + 1)}
           >
             ›
           </button>
-        </div>
+        </nav>
       )}
 
     </div>

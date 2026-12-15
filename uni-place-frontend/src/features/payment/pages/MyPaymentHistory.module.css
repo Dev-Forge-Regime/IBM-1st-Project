@@ -81,6 +81,27 @@
 .summaryMonth { font-size: 14px; font-weight: 700; color: #1a1a1a; }
 .summaryCount { font-size: 12.5px; color: #696052; }
 .summaryNote { font-size: 12px; color: #696052; }
+.exportButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin-left: auto;
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 1px solid #665333;
+  background: #fff;
+  color: #49381f;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.exportButton:hover:not(:disabled) { background: #f5efe5; }
+.exportButton:disabled { cursor: wait; opacity: .65; }
+.exportButton:focus-visible { outline: 2px solid #725021; outline-offset: 2px; }
+.exportStatus, .exportError { flex-basis: 100%; margin: 0; font-size: 13px; color: #4b5d37; }
+.exportError { color: #a52a24; }
 .summaryAmount { margin-left: auto; font-size: 15px; font-weight: 700; color: #725021; }
 .currencyTotal {
   flex: 0 0 100%;
@@ -157,6 +178,7 @@
   gap: 6px;
   margin-top: 24px;
 }
+.pagination span { font-size: 12px; color: #696052; }
 .pageBtn {
   min-width: 34px;
   height: 34px;
@@ -316,6 +338,9 @@
 }
 
 @media (max-width: 620px) {
+  .exportButton { width: 100%; min-height: 44px; }
+  .pagination { gap: 3px; }
+  .pageBtn { padding: 0 3px; min-width: 30px; min-height: 40px; }
   .monthlyFigures { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .monthlyFigures div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .monthlyFigures dt { flex-shrink: 0; }

@@ -9,6 +9,10 @@ elif (( $# )); then
     echo "Usage: $0 [--restore|--rollback]" >&2
     exit 2
 fi
+case "${VERIFY_MONTHLY_STATEMENT:-false}" in
+    true|false) ;;
+    *) echo "VERIFY_MONTHLY_STATEMENT must be true or false" >&2; exit 2 ;;
+esac
 : "${SPRING_IMAGE:?Set the Spring image reference with @sha256:...}"
 : "${AI_IMAGE:?Set the FastAPI image reference with @sha256:...}"
 : "${SPRING_REVISION:?Set the full Spring commit}"
@@ -169,6 +173,10 @@ restore_pair() {
 
 compose up -d --wait --wait-timeout 240 mysql spring ai
 compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u "$MYSQL_USER" "$MYSQL_DATABASE"' < service-pair.sql
+if [[ ${VERIFY_MONTHLY_STATEMENT:-false} == true ]]; then
+    compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u "$MYSQL_USER" "$MYSQL_DATABASE"' < monthly-statement.sql
+    compose run --rm -T --no-deps -e PYTHONPATH=/fixture --entrypoint python smoke - < monthly_statement_smoke.py
+fi
 
 compose run --rm -T smoke create http://spring:8080 /state/service-pair.json
 if [[ ${1:-} == --restore ]]; then
@@ -201,6 +209,8 @@ def pair(prefix=""):
 
 path, point, seconds, rollback_seconds, return_seconds = sys.argv[1:]
 record = pair()
+if os.environ.get("VERIFY_MONTHLY_STATEMENT") == "true":
+    record["monthly_statement"] = True
 if point:
     record["recovery"] = {"point_utc": point, "restore_seconds": int(seconds)}
 if rollback_seconds:

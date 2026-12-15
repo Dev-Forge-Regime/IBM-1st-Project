@@ -18,4 +18,7 @@ export const paymentApi = {
   getMyPaymentDetail: (paymentId, signal) => api.get(`/payments/my/${paymentId}`, { signal }),
 
   createPaymentSummary: (paymentId, signal) => api.post('/ai/payment/summary', { paymentId }, { signal }),
+
+  createMonthlyStatement: ({ month, targetType }, signal) =>
+    api.post('/payments/my/monthly-statement', { month, ...(targetType ? { targetType } : {}) }, { signal }),
 };
