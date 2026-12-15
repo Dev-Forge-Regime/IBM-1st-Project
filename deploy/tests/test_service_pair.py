@@ -42,6 +42,10 @@ case "$1" in
                     if [[ $FAIL == records ]]; then echo 0; fi
                 fi ;;
             run)
+                if [[ $* == *'PYTHONPATH=/fixture'* ]]; then
+                    echo monthly >> "$TRACE"
+                    if [[ $FAIL == monthly ]]; then exit 1; fi
+                fi
                 if [[ $* == *service_pair_recovery.py* ]]; then echo "${!#}" >> "$TRACE"; fi
                 if [[ $* == *'smoke restart '* && $FAIL == retry ]]; then exit 1; fi ;;
             down) echo "down" >> "$TRACE" ;;
@@ -85,11 +89,22 @@ class RollbackTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 record = json.loads(self.record.read_text())
                 self.assertNotIn("rollback", record)
+                self.assertNotIn("monthly_statement", record)
                 self.assertEqual("recovery" in record, bool(args))
                 self.assertEqual(self.trace.read_text().count("pull "), 2)
 
+    def test_monthly_export_is_recorded_only_after_success(self):
+        failure = self.run_check((), VERIFY_MONTHLY_STATEMENT="true", FAIL="monthly")
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertTrue(self.trace.read_text().endswith("monthly\ndown\n"))
+        self.assertFalse(self.record.exists())
+        result = self.run_check((), VERIFY_MONTHLY_STATEMENT="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(self.record.read_text())["monthly_statement"])
+
     def test_invalid_or_identical_pair_stops_before_pull(self):
         for changes in (
+            {"VERIFY_MONTHLY_STATEMENT": "yes"},
             {"PREVIOUS_AI_REVISION": ""},
             {"PREVIOUS_SPRING_IMAGE": "fixture/backend:latest"},
             {"AI_REVISION": "invalid"},

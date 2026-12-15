@@ -63,6 +63,8 @@ public enum ErrorCode {
 
     // ===== Payment =====
     PAYMENT_NOT_FOUND(HttpStatus.NOT_FOUND, "PAYMENT_404", "결제 정보를 찾을 수 없습니다."),
+    PAYMENT_STATEMENT_TOO_LARGE(HttpStatus.UNPROCESSABLE_CONTENT, "PAYMENT_STATEMENT_TOO_LARGE",
+        "한 번에 최대 2,000건까지 받을 수 있습니다. 결제 구분을 선택해 주세요."),
     PAYMENT_ACCESS_DENIED(HttpStatus.FORBIDDEN, "PAYMENT_403", "해당 결제에 접근 권한이 없습니다."),
     PAYMENT_ALREADY_PAID(HttpStatus.BAD_REQUEST, "PAYMENT_400_1", "이미 결제 완료된 건입니다."),
     PAYMENT_ALREADY_CANCELED(HttpStatus.BAD_REQUEST, "PAYMENT_400_2", "이미 취소된 결제입니다."),
