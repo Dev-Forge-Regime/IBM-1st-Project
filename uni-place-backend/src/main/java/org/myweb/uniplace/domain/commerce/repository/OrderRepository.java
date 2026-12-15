@@ -26,6 +26,14 @@ public interface OrderRepository extends JpaRepository<Order, Integer> {
            "ORDER BY o.orderCreatedAt DESC")
     List<Order> findAllByUserIdWithItems(@Param("userId") String userId);
 
+    @Query("""
+        select distinct o from Order o
+        left join fetch o.orderItems item
+        left join fetch item.product
+        where o.user.userId = :userId and o.orderId in :orderIds
+        """)
+    List<Order> findOwnedWithItems(@Param("userId") String userId, @Param("orderIds") List<Integer> orderIds);
+
     // ── 2단계: roomServiceOrders fetch (MultipleBagFetchException 방지용 분리)
     // 같은 트랜잭션 안에서 호출 → JPA 1차 캐시에서 자동 병합됨
     @Query("SELECT DISTINCT o FROM Order o " +
