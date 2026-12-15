@@ -14,6 +14,56 @@ vi.mock('../../chat/api/downloadDocument', async (importOriginal) => ({
 
 beforeEach(() => vi.resetAllMocks());
 
+test('keeps the monthly totals on page changes and replaces them when the payment type changes', async () => {
+  const partial = {
+    paymentId: 31, targetType: 'order', paymentSt: 'paid', netPaid: '8000',
+    paymentAmounts: { currency: 'KRW', unit: 'major', captured: '10000', refunded: '2000' },
+  };
+  const full = {
+    paymentId: 32, targetType: 'monthly_charge', paymentSt: 'cancelled', netPaid: '0',
+    paymentAmounts: { currency: 'KRW', unit: 'major', captured: '20000', refunded: '20000' },
+  };
+  const combined = { currency: 'KRW', captured: '30000', refunded: '22000', netPaid: '8000', unresolvedCount: 0 };
+  paymentApi.getMyPayments.mockImplementation(async ({ page, targetType }) => ({
+    data: { data: {
+      content: [page === 1 ? partial : full],
+      totalElements: targetType ? 1 : 2, totalPages: targetType ? 1 : 2,
+      monthlyTotals: [targetType ? { ...combined, captured: '10000', refunded: '2000' } : combined],
+    } },
+  }));
+  paymentApi.getMyPaymentDetail.mockResolvedValue({ data: { data: full } });
+  render(<MyPaymentHistory inlineMode />);
+  const totals = await screen.findByLabelText('KRW 월 합계');
+  expect(totals).toHaveTextContent('실결제금액30,000원확정 환불액22,000원환불 후 결제금액8,000원');
+  expect(screen.getByRole('button', { name: /룸서비스.*부분 환불.*8,000원/ })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: '2' }));
+  fireEvent.click(await screen.findByRole('button', { name: /월세.*전액 환불.*환불 후 0원/ }));
+  expect(await screen.findByRole('row', { name: '환불 후 결제금액 0원' })).toBeInTheDocument();
+  expect(screen.getByLabelText('KRW 월 합계')).toHaveTextContent('30,000원');
+  fireEvent.click(screen.getByRole('button', { name: '룸서비스' }));
+  expect(await screen.findByLabelText('KRW 월 합계')).toHaveTextContent('실결제금액10,000원확정 환불액2,000원');
+  expect(paymentApi.getMyPayments).toHaveBeenLastCalledWith(expect.objectContaining({ targetType: 'order', page: 1 }));
+  expect(screen.queryByRole('table')).toBeNull();
+});
+
+test('keeps totals separate by currency and leaves unresolved refunds unknown', async () => {
+  const payment = {
+    paymentId: 40, targetType: 'order', paymentSt: 'disputed', netPaid: null,
+    paymentAmounts: { currency: 'KRW', unit: 'major', captured: '10000', refunded: null },
+  };
+  paymentApi.getMyPayments.mockResolvedValue({ data: { content: [payment], totalElements: 2, monthlyTotals: [
+    { currency: 'KRW', captured: '10000', refunded: null, netPaid: null, unresolvedCount: 1 },
+    { currency: 'USD', captured: '9007199254740993', refunded: '0', netPaid: '9007199254740993', unresolvedCount: 0 },
+  ] } });
+  paymentApi.getMyPaymentDetail.mockResolvedValue({ data: payment });
+  render(<MyPaymentHistory inlineMode />);
+  expect(await screen.findByLabelText('KRW 월 합계')).toHaveTextContent('실결제금액10,000원확정 환불액-환불 후 결제금액-');
+  expect(screen.getByLabelText('USD 월 합계')).toHaveTextContent('확정 환불액0 USD환불 후 결제금액9,007,199,254,740,993 USD');
+  expect(screen.getByText(/금액 미확인 1건/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /환불 후 금액 미확인/ }));
+  expect(await screen.findByRole('row', { name: '환불 후 결제금액 -' })).toBeInTheDocument();
+});
+
 test('keeps a missing requested amount distinct from a captured zero', async () => {
   const payment = {
     paymentId: 1, targetType: 'order', paymentSt: 'paid', totalPrice: 55,
@@ -25,6 +75,8 @@ test('keeps a missing requested amount distinct from a captured zero', async () 
   render(<MyPaymentHistory inlineMode />);
   fireEvent.click(await screen.findByText('결제완료'));
   const detail = within(await screen.findByRole('table'));
+  expect(screen.getByText('이 페이지 실결제 합계 0원')).toBeInTheDocument();
+  expect(detail.queryByText('환불 후 결제금액')).toBeNull();
   expect(detail.queryByText('확정 환불액')).toBeNull();
   expect(detail.getByRole('row', { name: '결제 요청 금액 -' })).toBeInTheDocument();
   expect(detail.getByRole('row', { name: '실결제금액 0원' })).toBeInTheDocument();
