@@ -292,3 +292,25 @@ test('does not offer a statement for an empty month', async () => {
   await screen.findByText(/해당 기간의 결제 내역이 없습니다/);
   expect(screen.queryByText(exportLabel)).toBeNull();
 });
+
+test('keeps a large month navigable and offers only the applicable limit advice', async () => {
+  paymentApi.getMyPayments.mockImplementation(async ({ page }) => ({
+    data: { content: [{ paymentId: page, targetType: 'order', paymentSt: 'paid' }],
+      totalElements: 2001, totalPages: 201, monthlyTotals: [] },
+  }));
+  paymentApi.createMonthlyStatement.mockRejectedValue({ response: { status: 422 } });
+  render(<MyPaymentHistory />);
+  const first = within(await screen.findByLabelText('결제 내역 페이지'));
+  expect(first.getAllByRole('button')).toHaveLength(7);
+  expect(first.getByLabelText('이전 페이지')).toBeDisabled();
+  fireEvent.click(first.getByText('201'));
+  const last = within(await screen.findByLabelText('결제 내역 페이지'));
+  expect(last.getByText('201')).toHaveAttribute('aria-current', 'page');
+  expect(last.getByLabelText('다음 페이지')).toBeDisabled();
+  fireEvent.click(last.getByLabelText('이전 페이지'));
+  expect(await screen.findByText('200')).toHaveAttribute('aria-current', 'page');
+  fireEvent.click(screen.getByText('룸서비스', { selector: 'button' }));
+  fireEvent.click(await screen.findByText(exportLabel));
+  expect(await screen.findByRole('alert')).toHaveTextContent('선택한 구분의 내역');
+  expect(screen.getByText('1')).toHaveAttribute('aria-current', 'page');
+});
