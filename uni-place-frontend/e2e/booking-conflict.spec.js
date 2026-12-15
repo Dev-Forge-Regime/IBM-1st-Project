@@ -46,11 +46,20 @@ test('two tenants contest a recommended slot, then the other tenant books it aft
       buildingId: slot.building_id, spaceId: slot.space_id, startAt: slot.start_at, endAt: slot.end_at,
     });
     const bookingUrl = origin + '/reservations/space/create?' + query;
-    await Promise.all(pages.map(async page => {
-      await page.goto(bookingUrl);
+    async function openRecommendation(page, navigate) {
+      // A cold timetable lookup can still be running after the page has loaded.
+      const timetable = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return response.request().method() === 'GET' && url.pathname === '/api/space-reservations/spaces'
+          && url.searchParams.get('buildingId') === String(slot.building_id) && url.searchParams.get('date') === date;
+      }, { timeout: 30000 });
+      const [response] = await Promise.all([timetable, navigate()]);
+      expect(response.status()).toBe(200);
+      await response.finished();
       await expect(page.getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
       await expect(confirm(page)).toBeEnabled();
-    }));
+    }
+    await Promise.all(pages.map(page => openRecommendation(page, () => page.goto(bookingUrl))));
     const responses = await Promise.all(pages.map(submit));
     expect(responses.map(r => r.status()).sort()).toEqual([200, 409]);
     const winnerIndex = responses.findIndex(r => r.ok());
@@ -100,8 +109,7 @@ test('two tenants contest a recommended slot, then the other tenant books it aft
     expect((await cancellation).status()).toBe(200);
     await expect(winner.getByText('취소됨', { exact: true })).toBeVisible();
     await expect(winner.getByRole('group', { name: /취소됨/ })).toBeFocused();
-    await loser.reload();
-    await expect(loser.getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
+    await openRecommendation(loser, () => loser.reload());
     const rebooking = await submit(loser);
     expect(rebooking.status()).toBe(200);
     const current = (await rebooking.json()).data;
