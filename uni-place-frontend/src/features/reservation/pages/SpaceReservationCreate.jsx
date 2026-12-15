@@ -1,5 +1,5 @@
 // features/reservation/pages/SpaceReservationCreate.jsx
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { reservationApi } from '../api/reservationApi';
@@ -230,10 +230,6 @@ function SpaceReservationForm({
   const recommendationUnavailable = matchingRecommendationDate && !suggestedSlot && !selectedSlot;
 
   useEffect(() => {
-    setSelectedSlot(null);
-  }, [spaceId]);
-
-  useEffect(() => {
     if (aiSlotAppliedRef.current || !matchingRecommendationDate) return;
     if (suggestedSlot && suggestedSpace?.spaceId !== currentSpace?.spaceId) return;
     aiSlotAppliedRef.current = true;
@@ -295,14 +291,15 @@ function SpaceReservationForm({
     setAvailabilityVersion(version => version + 1);
   });
   const { pending, loading: submitLoading, error: submitError } = submission;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!focusAfterRefresh.current || spacesLoading || (!spacesPage && !spacesError)) return;
+    if (spaces.length && !currentSpace) return;
     focusAfterRefresh.current = false;
     // A conflicting submission disables its button. Respect any focus move during the reload.
     if (submitError && (document.activeElement === document.body || document.activeElement?.disabled)) {
       (firstSlotButton.current ?? dateInput.current)?.focus();
     }
-  }, [spacesLoading, spacesPage, spacesError, submitError]);
+  }, [spacesLoading, spacesPage, spacesError, submitError, spaces.length, currentSpace]);
 
   const booking = !spacesLoading && selectedBuilding && currentSpace && validPeople && availableSlots.includes(selectedSlot)
     ? {
@@ -515,7 +512,10 @@ function SpaceReservationForm({
             id={spaceSelectId}
             className={styles.select}
             value={spaceId}
-            onChange={(e) => setSpaceId(e.target.value)}
+            onChange={(e) => {
+              setSelectedSlot(null);
+              setSpaceId(e.target.value);
+            }}
             disabled={!selectedBuilding || spacesLoading}
           >
             <option value="">선택하세요</option>
