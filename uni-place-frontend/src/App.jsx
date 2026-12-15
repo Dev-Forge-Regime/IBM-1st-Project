@@ -94,10 +94,6 @@ import Privacy from './shared/pages/Privacy';
 import Cookies from './shared/pages/Cookies';
 import SnsPage from './shared/pages/SnsPage';
 
-import {
-  GEMINI_API_KEY,
-  USE_BACKEND_AI,
-} from './features/chat/config/chatConfig';
 import { useAuth } from './features/user/hooks/useAuth';
 import { commerceApi } from './features/commerce/api/commerceApi';
 import {
@@ -396,12 +392,7 @@ export default function App() {
       {chatRole === 'admin' ? (
         <AdminChatBot key={chatKey} user={user} />
       ) : (
-        <ChatBot
-          key={chatKey}
-          user={user}
-          geminiApiKey={GEMINI_API_KEY}
-          useBackend={USE_BACKEND_AI}
-        />
+        <ChatBot key={chatKey} user={user} />
       )}
     </>
   );
