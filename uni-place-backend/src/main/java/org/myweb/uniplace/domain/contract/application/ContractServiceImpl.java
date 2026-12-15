@@ -1,8 +1,8 @@
 package org.myweb.uniplace.domain.contract.application;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.List;
 
 import org.myweb.uniplace.domain.contract.api.dto.request.ContractAdminSearchRequest;
@@ -49,8 +49,7 @@ import lombok.extern.slf4j.Slf4j;
 @Transactional
 public class ContractServiceImpl implements ContractService {
 
-    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
-
+    private final Clock bookingClock;
     private final ContractRepository contractRepository;
     private final ResidentRepository residentRepository;
     private final RoomRepository roomRepository;
@@ -211,7 +210,7 @@ public class ContractServiceImpl implements ContractService {
             c.setContractSt(targetStatus);
 
             if ((justApproved || justActivated) && c.getSignAt() == null) {
-                c.setSignAt(LocalDateTime.now(KST));
+                c.setSignAt(LocalDateTime.now(bookingClock));
             }
         }
 
@@ -301,7 +300,7 @@ public class ContractServiceImpl implements ContractService {
         for (Contract c : toActivate) {
             if (c.getContractSt() != ContractStatus.approved) continue;
             c.setContractSt(ContractStatus.active);
-            if (c.getSignAt() == null) c.setSignAt(LocalDateTime.now(KST));
+            if (c.getSignAt() == null) c.setSignAt(LocalDateTime.now(bookingClock));
             c = contractRepository.save(c);
             applyActivationEffects(c, false);
             log.info("[ContractScheduler] approved->active contractId={} userId={}", c.getContractId(),
@@ -373,8 +372,10 @@ public class ContractServiceImpl implements ContractService {
             }
         }
 
-        if (c.getRoom() != null) {
-            Room room = c.getRoom();
+        Room room = c.getRoom();
+        // The same run may already have activated the next contract for this room.
+        if (room != null && room.getRoomSt() == RoomStatus.contracted
+                && !contractRepository.existsByRoom_RoomIdAndContractSt(room.getRoomId(), ContractStatus.active)) {
             room.setRoomSt(RoomStatus.available);
             roomRepository.save(room);
             log.info("[Room] set available contractId={} roomId={} status={}",
@@ -414,7 +415,7 @@ public class ContractServiceImpl implements ContractService {
     }
 
     private LocalDate todayKst() {
-        return LocalDate.now(KST);
+        return LocalDate.now(bookingClock);
     }
 
     private void safeNotify(String userId, String code, String msg) {

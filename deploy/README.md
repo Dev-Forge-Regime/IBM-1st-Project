@@ -72,6 +72,21 @@ PAIR_RECORD_PATH="$PWD/service-pair.json" bash deploy/tests/verify-service-pair.
 
 The test uses an isolated Docker network and disposable volumes. Production uses the existing AI order-form PVC. Keep the order XLSX files and their hidden request, lock and expiration records together during replacement or restore. The deployment test exercises a deterministic administrator stock query. Live model-provider verification can use a separate staging request with the deployed credentials.
 
+The move-out check uses two synthetic residents of one building. It books the last day
+of a lease, checks that the next day is blocked, and ends the lease through the admin API.
+The former resident can cancel the booking and read the original payment and workbook.
+The other resident can book the released slot returned by FastAPI. Retrying the previous
+cancellation must leave the new booking intact.
+
+To check the same-room transition separately, run the following with JDK 21 and Docker.
+The test advances the Seoul clock through midnight and invokes the transition job directly.
+The default scheduled run remains at 00:05 Seoul time.
+
+```bash
+cd uni-place-backend
+bash gradlew test --tests '*ContractHandoverMySqlTest'
+```
+
 ## Purchase order notification delivery
 
 1. Deploy Spring with Flyway V27 and the administrator UI. Configure the same `AI_INTERNAL_TOKEN`

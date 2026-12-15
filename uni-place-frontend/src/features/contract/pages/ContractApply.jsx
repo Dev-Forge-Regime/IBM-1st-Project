@@ -19,22 +19,24 @@ import {
 const formatKRW = (v) =>
   v != null ? Number(v).toLocaleString('ko-KR') + '원' : '-';
 
-const toDateStr = (d) => d.toISOString().slice(0, 10);
-const todayStr = () => toDateStr(new Date());
+const seoulDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' });
+const todayStr = () => seoulDate.format(new Date());
 
+// 날짜 입력값(YYYY-MM-DD)은 UTC 자정으로 해석되므로 달력 계산도 UTC로 통일한다.
+const toDateStr = (d) => d.toISOString().slice(0, 10);
 const addMonths = (base, m) => {
   if (!base) return '';
   const d = new Date(base);
   if (isNaN(d.getTime())) return '';
-  d.setMonth(d.getMonth() + m);
-  d.setDate(d.getDate() - 1);
+  d.setUTCMonth(d.getUTCMonth() + Number(m));
+  d.setUTCDate(d.getUTCDate() - 1);
   return toDateStr(d);
 };
 const addDays = (base, days) => {
   if (!base) return '';
   const d = new Date(base);
   if (isNaN(d.getTime())) return '';
-  d.setDate(d.getDate() + days);
+  d.setUTCDate(d.getUTCDate() + days);
   return toDateStr(d);
 };
 const MIN_CONTRACT_DAYS = 7;
@@ -62,7 +64,7 @@ export default function ContractApply() {
 
   /* 폼 */
   const [form, setForm] = useState({
-    contractStart: toDateStr(new Date()),
+    contractStart: todayStr(),
     contractEnd: '',
     paymentDay: '',
     // 임대인 (입주자가 계약서 폼에 기입)
@@ -526,11 +528,12 @@ export default function ContractApply() {
               <div className={styles.docTable}>
                 <div className={styles.docRowGrid2}>
                   <div className={styles.docCell}>
-                    <span className={styles.docLabel}>
+                    <label htmlFor="contractStart" className={styles.docLabel}>
                       계약 시작일 <span className={styles.required}>*</span>
-                    </span>
+                    </label>
                     <input
                       type="date"
+                      id="contractStart"
                       name="contractStart"
                       value={form.contractStart}
                       onChange={handleChange}
@@ -545,11 +548,12 @@ export default function ContractApply() {
                     )}
                   </div>
                   <div className={styles.docCell}>
-                    <span className={styles.docLabel}>
+                    <label htmlFor="contractEnd" className={styles.docLabel}>
                       계약 종료일 <span className={styles.required}>*</span>
-                    </span>
+                    </label>
                     <input
                       type="date"
+                      id="contractEnd"
                       name="contractEnd"
                       value={form.contractEnd}
                       onChange={handleChange}

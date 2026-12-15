@@ -20,13 +20,13 @@ class Service:
         self.base = base.rstrip("/")
 
     def request(self, path: str, *, token: str | None = None, data: dict | bytes | None = None,
-                status: int = 200, content_type: str = "application/json") -> bytes:
+                status: int = 200, content_type: str = "application/json", method: str | None = None) -> bytes:
         headers = {"Content-Type": content_type} if data is not None else {}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         body = json.dumps(data).encode() if isinstance(data, dict) else data
         try:
-            with urlopen(Request(self.base + path, headers=headers, data=body), timeout=40) as response:
+            with urlopen(Request(self.base + path, headers=headers, data=body, method=method), timeout=40) as response:
                 if response.status != status:
                     raise AssertionError(f"{path}: expected HTTP {status}, got {response.status}")
                 return response.read()
@@ -198,6 +198,57 @@ def verify_delegations(service: Service, admin: str, tenant: str) -> None:
     print("Building inspection scope, server counts, revocation and replay passed")
 
 
+def verify_move_out(service: Service, admin: str, tenant: str, saved: dict) -> None:
+    other = service.login("pair-next")
+    contracts = service.data("/api/contracts/me", token=tenant)
+    last = datetime.fromisoformat(next(c["contractEnd"] for c in contracts if c["contractId"] == 974001))
+    bookings = "/api/space-reservations"
+    day = last.date().isoformat()
+    timetable = f"{bookings}/spaces/974003?buildingId=1&date={day}"
+
+    def slot(date: str) -> dict:
+        return {"buildingId": 1, "spaceId": 974003, "srNoPeople": 1,
+                "srStartAt": f"{date}T10:00", "srEndAt": f"{date}T12:00"}
+
+    def recommended(token: str, date: str) -> list:
+        result = service.data("/api/ai/common-space/recommend", token=token, data=slot(date))
+        return result["metadata"]["recommendations"]
+
+    later = (last + timedelta(days=1)).date().isoformat()
+    if recommended(tenant, later):
+        raise AssertionError("Recommendations extended beyond the end of the lease")
+    service.request(bookings, token=tenant, data=slot(later), status=403)
+    original = service.data(bookings, token=tenant, data=slot(day))["reservationId"]
+    boundary = "pair-handover"
+    body = (f'--{boundary}\r\nContent-Disposition: form-data; name="contractStatus"\r\n\r\n'
+            f'ended\r\n--{boundary}--\r\n').encode()
+    service.data("/api/admin/contracts/974001", token=admin, method="PUT", data=body,
+                 content_type=f"multipart/form-data; boundary={boundary}")
+    service.request(timetable, token=tenant, status=403)
+    former = service.login("pair-tenant")
+    cancel = f"{bookings}/cancel/{original}"
+    service.request(cancel, token=other, method="PUT", status=403)
+    service.data(cancel, token=former, method="PUT")
+    available = service.data(timetable, token=other)["availableSlots"]
+    starts = {datetime.fromisoformat(s["startAt"]) for s in available}
+    choices = recommended(other, day)
+    if not choices or datetime.fromisoformat(choices[0]["start_at"]) != last.replace(hour=10) or any(
+        c["space_id"] != 974003 or datetime.fromisoformat(c["start_at"]) not in starts for c in choices
+    ):
+        raise AssertionError("The released booking and recommended time do not match")
+    service.data(bookings, token=other, data=slot(day))
+    service.data(cancel, token=former, method="PUT")
+    if any(datetime.fromisoformat(s["startAt"]) == last.replace(hour=10)
+           for s in service.data(timetable, token=other)["availableSlots"]):
+        raise AssertionError("A delayed cancellation reopened another resident's booking")
+    service.data("/api/payments/my/940001", token=former)
+    service.request("/api/payments/my/940001", token=other, status=403)
+    if workbook_sha(service.request(saved["summary_link"], token=former)) != saved["summary_sha"]:
+        raise AssertionError("The former tenant lost the original summary")
+    service.request(saved["summary_link"], token=other, status=403)
+    print("Lease boundary, cancellation, recommended slot reuse and former tenant receipts passed")
+
+
 def verify_restart(service: Service, state: Path) -> None:
     saved = json.loads(state.read_text(encoding="utf-8"))
     admin = service.login("pair-admin")
@@ -232,6 +283,7 @@ def verify_restart(service: Service, state: Path) -> None:
     print("After AI replacement, repeated confirmation kept one notice and both original downloads")
     verify_inspections(service, admin, tenant)
     verify_delegations(service, admin, tenant)
+    verify_move_out(service, admin, tenant, saved)
 
 
 if __name__ == "__main__":
