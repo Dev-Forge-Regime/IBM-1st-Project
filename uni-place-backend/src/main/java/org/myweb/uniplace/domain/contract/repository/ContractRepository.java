@@ -53,8 +53,8 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
           from Contract c
          where c.room.roomId = :roomId
            and c.contractSt in :statuses
-           and c.contractStart < :endDt
-           and c.contractEnd   > :startDt
+           and c.contractStart <= :endDt
+           and c.contractEnd >= :startDt
     """)
     boolean existsOverlappedContract(
             @Param("roomId") Integer roomId,
@@ -78,8 +78,8 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
           from Contract c
          where c.user.userId = :userId
            and c.contractSt in :statuses
-           and c.contractStart < :endDt
-           and c.contractEnd   > :startDt
+           and c.contractStart <= :endDt
+           and c.contractEnd >= :startDt
     """)
     boolean existsOverlappedContractByUser(
             @Param("userId") String userId,
@@ -175,6 +175,8 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
     );
 
     boolean existsByUser_UserIdAndContractSt(String userId, ContractStatus status);
+
+    boolean existsByRoom_RoomIdAndContractSt(Integer roomId, ContractStatus status);
 
     /** 특정 방에 대해 active 또는 ended 계약 이력이 있는지 확인 (리뷰 작성 권한 체크용) */
     @Query("""
