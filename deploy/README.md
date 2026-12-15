@@ -194,6 +194,38 @@ checks are excluded. Temporary backups and test volumes are removed at exit.
 The fixture uses file-based policy search. Verify a restored Milvus collection separately
 with the AI service's [policy index recovery procedure](https://github.com/Dev-Forge-Regime/uniplace-ai/blob/main/docs/AI_API_CONTRACT.md#restoring-a-policy-index).
 
+## Rehearse a Spring and FastAPI rollback
+
+The manual **Verify published Spring and AI images** workflow accepts three operations.
+`restart` replaces FastAPI by default. `restore` runs the cold restore above. For `rollback`,
+provide the candidate digests and full commits plus `previous_spring_digest`,
+`previous_spring_revision`, `previous_ai_digest` and `previous_ai_revision` from the last
+verified pair. At least one image digest must change.
+
+For a local run, export the four [candidate variables](#verify-spring-and-fastapi-images-together)
+and the corresponding `PREVIOUS_SPRING_IMAGE`, `PREVIOUS_SPRING_REVISION`,
+`PREVIOUS_AI_IMAGE` and `PREVIOUS_AI_REVISION`. Use full digest references for both pairs.
+
+```bash
+PAIR_RECORD_PATH="$PWD/rollback.json" bash deploy/tests/verify-service-pair.sh --rollback
+python3 -B -m unittest discover -s deploy/tests -p 'test_*.py'
+```
+
+The rehearsal keeps one disposable MySQL container and the same file volumes throughout.
+The candidate initializes the schema and creates a reservation. The previous services
+replay the request, reject a competing booking, cancel the original and book the slot for
+the other resident. After switching back, a delayed cancellation must leave that booking
+intact. Both versions also check the payment, partial refund, original document links and
+permissions, policy references and pending order notification. The final retry must keep
+one administrator notice. Run with `LEGACY_EXECUTE_ENABLED=false` to exercise REST alone.
+
+The schema stays at the candidate version. Choose a previous pair compatible with that
+schema and file format. A startup or data check failure blocks verification. Test any
+database migration separately against a restored copy before deployment.
+The successful artifact records the previous pair under `rollback.previous`. The
+`rollback.rollback_seconds` and `rollback.return_seconds` values cover each switch through
+its API checks, excluding image pulls and the final notification and lease checks.
+
 ## Payment approval recovery
 
 Flyway V24 adds two nullable columns to persist the approval request before contacting the payment provider.

@@ -3,6 +3,11 @@ name: Verify published Spring and AI images
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Verification to run on disposable services
+        type: choice
+        default: restart
+        options: [restart, restore, rollback]
       spring_digest:
         description: Published uniplace-backend digest (sha256:...)
         required: true
@@ -15,6 +20,14 @@ on:
       ai_revision:
         description: Full uniplace-ai commit built into the AI image
         required: true
+      previous_spring_digest:
+        description: Previous backend digest (required for rollback)
+      previous_spring_revision:
+        description: Previous backend commit (required for rollback)
+      previous_ai_digest:
+        description: Previous AI digest (required for rollback)
+      previous_ai_revision:
+        description: Previous AI commit (required for rollback)
 
 permissions:
   contents: read
@@ -34,14 +47,25 @@ jobs:
           aws-region: ${{ secrets.AWS_REGION }}
       - uses: aws-actions/amazon-ecr-login@v2
         id: registry
-      - name: Verify paired digests with fresh MySQL and replace AI
+      - name: Verify service versions with disposable MySQL and volumes
         env:
+          PAIR_OPERATION: ${{ inputs.operation }}
           SPRING_IMAGE: ${{ steps.registry.outputs.registry }}/uniplace-backend@${{ inputs.spring_digest }}
           SPRING_REVISION: ${{ inputs.spring_revision }}
           AI_IMAGE: ${{ steps.registry.outputs.registry }}/uniplace-ai@${{ inputs.ai_digest }}
           AI_REVISION: ${{ inputs.ai_revision }}
+          PREVIOUS_SPRING_IMAGE: ${{ steps.registry.outputs.registry }}/uniplace-backend@${{ inputs.previous_spring_digest }}
+          PREVIOUS_SPRING_REVISION: ${{ inputs.previous_spring_revision }}
+          PREVIOUS_AI_IMAGE: ${{ steps.registry.outputs.registry }}/uniplace-ai@${{ inputs.previous_ai_digest }}
+          PREVIOUS_AI_REVISION: ${{ inputs.previous_ai_revision }}
           PAIR_RECORD_PATH: ${{ runner.temp }}/service-pair.json
-        run: bash deploy/tests/verify-service-pair.sh
+        run: |
+          case "$PAIR_OPERATION" in
+            restart) bash deploy/tests/verify-service-pair.sh ;;
+            restore) bash deploy/tests/verify-service-pair.sh --restore ;;
+            rollback) bash deploy/tests/verify-service-pair.sh --rollback ;;
+            *) exit 2 ;;
+          esac
       - uses: actions/upload-artifact@v4
         with:
           name: verified-service-pair
