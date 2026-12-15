@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { propertyApi } from '../../property/api/propertyApi';
@@ -33,11 +33,15 @@ it('uses the Seoul date and refreshes the standalone form after the selected tou
     .mockResolvedValueOnce({ availableSlots: [first, next] })
     .mockResolvedValueOnce({ availableSlots: [next] });
   reservationApi.createTourReservation.mockRejectedValueOnce({ errorCode: 'TOUR_RSV_409_STARTED', status: 409 });
-  const { container } = render(<MemoryRouter><TourReservationCreate initialBuildingId={1} /></MemoryRouter>);
-  const date = container.querySelector('input[type="date"]');
+  // Flush the mocked building, room and slot responses before advancing the reservation.
+  await act(async () => {
+    render(<MemoryRouter><TourReservationCreate initialBuildingId={1} /></MemoryRouter>);
+  });
+  const date = screen.getByLabelText('날짜');
   expect(date).toHaveValue('2026-12-05');
   expect(date).toHaveAttribute('min', '2026-12-05');
-  fireEvent.click(await screen.findByRole('button', { name: first.label }));
+  expect(screen.getByLabelText('방 선택')).toHaveValue('2');
+  fireEvent.click(screen.getByRole('button', { name: first.label }));
   fireEvent.change(screen.getByPlaceholderText('방문자 이름'), { target: { value: '테스트 방문' } });
   fireEvent.change(screen.getByPlaceholderText('010-0000-0000'), { target: { value: '01099900001' } });
   fireEvent.change(screen.getByPlaceholderText('조회·취소 시 사용'), { target: { value: '9031' } });
