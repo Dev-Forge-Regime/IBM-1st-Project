@@ -14,7 +14,7 @@ vi.mock('../../chat/api/downloadDocument', async (importOriginal) => ({
 
 beforeEach(() => vi.resetAllMocks());
 
-test('keeps the monthly totals on page changes and replaces them when the payment type changes', async () => {
+function mockPagedPayments() {
   const partial = {
     paymentId: 31, targetType: 'order', paymentSt: 'paid', netPaid: '8000',
     paymentAmounts: { currency: 'KRW', unit: 'major', captured: '10000', refunded: '2000' },
@@ -32,15 +32,28 @@ test('keeps the monthly totals on page changes and replaces them when the paymen
     } },
   }));
   paymentApi.getMyPaymentDetail.mockResolvedValue({ data: { data: full } });
+}
+
+test('keeps monthly totals while opening a fully refunded payment on a later page', async () => {
+  mockPagedPayments();
   render(<MyPaymentHistory inlineMode />);
   const totals = await screen.findByLabelText('KRW 월 합계');
   expect(totals).toHaveTextContent('실결제금액30,000원확정 환불액22,000원환불 후 결제금액8,000원');
-  expect(screen.getByRole('button', { name: /룸서비스.*부분 환불.*8,000원/ })).toBeEnabled();
-  fireEvent.click(screen.getByRole('button', { name: '2' }));
-  fireEvent.click(await screen.findByRole('button', { name: /월세.*전액 환불.*환불 후 0원/ }));
+  expect(within(screen.getByRole('list')).getByRole('button', { name: /룸서비스.*부분 환불.*8,000원/ })).toBeEnabled();
+  fireEvent.click(screen.getByText('2', { selector: 'button' }));
+  const secondPage = within(await screen.findByRole('list'));
+  fireEvent.click(secondPage.getByRole('button', { name: /월세.*전액 환불.*환불 후 0원/ }));
   expect(await screen.findByRole('row', { name: '환불 후 결제금액 0원' })).toBeInTheDocument();
   expect(screen.getByLabelText('KRW 월 합계')).toHaveTextContent('30,000원');
-  fireEvent.click(screen.getByRole('button', { name: '룸서비스' }));
+});
+
+test('selecting a payment type resets the page, closes the detail and replaces monthly totals', async () => {
+  mockPagedPayments();
+  render(<MyPaymentHistory inlineMode />);
+  fireEvent.click(await screen.findByText('2', { selector: 'button' }));
+  fireEvent.click(await screen.findByText('전액 환불'));
+  await screen.findByRole('table');
+  fireEvent.click(screen.getByText('룸서비스', { selector: 'button' }));
   expect(await screen.findByLabelText('KRW 월 합계')).toHaveTextContent('실결제금액10,000원확정 환불액2,000원');
   expect(paymentApi.getMyPayments).toHaveBeenLastCalledWith(expect.objectContaining({ targetType: 'order', page: 1 }));
   expect(screen.queryByRole('table')).toBeNull();
