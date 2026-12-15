@@ -6,7 +6,9 @@ import { paymentApi } from '../api/paymentApi';
 import MyPaymentHistory from './MyPaymentHistory';
 
 vi.mock('../api/paymentApi', () => ({
-  paymentApi: { getMyPayments: vi.fn(), getMyPaymentDetail: vi.fn(), createPaymentSummary: vi.fn() },
+  paymentApi: {
+    getMyPayments: vi.fn(), getMyPaymentDetail: vi.fn(), createPaymentSummary: vi.fn(), createMonthlyStatement: vi.fn(),
+  },
 }));
 vi.mock('../../chat/api/downloadDocument', async (importOriginal) => ({
   ...await importOriginal(), downloadDocument: vi.fn(),
@@ -89,6 +91,7 @@ test('keeps a missing requested amount distinct from a captured zero', async () 
   fireEvent.click(await screen.findByText('결제완료'));
   const detail = within(await screen.findByRole('table'));
   expect(screen.getByText('이 페이지 실결제 합계 0원')).toBeInTheDocument();
+  expect(screen.queryByText('월별 내역 엑셀 다운로드')).toBeNull();
   expect(detail.queryByText('환불 후 결제금액')).toBeNull();
   expect(detail.queryByText('확정 환불액')).toBeNull();
   expect(detail.getByRole('row', { name: '결제 요청 금액 -' })).toBeInTheDocument();
@@ -184,4 +187,108 @@ test('downloads the selected payment summary and generates a fresh link after ex
 
   expect(downloadDocument.mock.calls.map(([url]) => url)).toEqual([first, first, fresh]);
   expect(paymentApi.createPaymentSummary.mock.calls.map(([id]) => id)).toEqual([34, 34]);
+});
+
+const exportLabel = '월별 내역 엑셀 다운로드';
+
+function statementResult(month, paymentCount = 2, downloadUrl = '/api/files/45/download') {
+  return { data: { data: { month, paymentCount, downloadUrl } } };
+}
+
+test('exports the entire selected month even from page two and regenerates after filtering', async () => {
+  mockPagedPayments();
+  paymentApi.createMonthlyStatement.mockImplementation(async ({ month, targetType }) =>
+    statementResult(month, targetType ? 1 : 2, targetType ? '/api/files/46/download' : '/api/files/45/download'));
+  render(<MyPaymentHistory />);
+  fireEvent.click(await screen.findByText('2', { selector: 'button' }));
+  await screen.findByText('전액 환불');
+  const month = screen.getByLabelText('조회 연도').value + '-' + screen.getByLabelText('조회 월').value.padStart(2, '0');
+  fireEvent.click(screen.getByText(exportLabel));
+  await screen.findByText(/2건의 다운로드/);
+  fireEvent.click(screen.getByText('룸서비스', { selector: 'button' }));
+  fireEvent.click(await screen.findByText(exportLabel));
+  await screen.findByText(/1건의 다운로드/);
+  expect(paymentApi.createMonthlyStatement.mock.calls.map(([filter]) => filter)).toEqual([
+    { month, targetType: '' }, { month, targetType: 'order' },
+  ]);
+  expect(downloadDocument.mock.calls.map(([url]) => url)).toEqual(['/api/files/45/download', '/api/files/46/download']);
+  expect(paymentApi.createPaymentSummary).not.toHaveBeenCalled();
+});
+
+test('prevents duplicate exports and ignores a late file link from the previous month', async () => {
+  mockPagedPayments();
+  let finish;
+  paymentApi.createMonthlyStatement.mockImplementation(({ month }) => new Promise((resolve) => {
+    finish = () => resolve(statementResult(month));
+  }));
+  render(<MyPaymentHistory inlineMode />);
+  const button = await screen.findByText(exportLabel);
+  fireEvent.click(button);
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(paymentApi.createMonthlyStatement).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByLabelText('이전 달'));
+  await screen.findByText(exportLabel);
+  expect(paymentApi.createMonthlyStatement.mock.calls[0][1].aborted).toBe(true);
+  await act(async () => finish());
+  expect(downloadDocument).not.toHaveBeenCalled();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('cancels an in-progress file fetch when the type changes', async () => {
+  mockPagedPayments();
+  paymentApi.createMonthlyStatement.mockImplementation(async ({ month }) => statementResult(month));
+  let finish;
+  downloadDocument.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  render(<MyPaymentHistory />);
+  fireEvent.click(await screen.findByText(exportLabel));
+  await waitFor(() => expect(downloadDocument).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByText('룸서비스', { selector: 'button' }));
+  expect(downloadDocument.mock.calls[0][1].aborted).toBe(true);
+  await act(async () => finish());
+  expect(screen.queryByText(/다운로드를 시작/)).toBeNull();
+});
+
+test('rejects wrong months and unrelated links, then requests a new statement after expiration', async () => {
+  mockPagedPayments();
+  paymentApi.createMonthlyStatement
+    .mockResolvedValueOnce(statementResult('2000-01'))
+    .mockImplementationOnce(async ({ month }) => statementResult(month, 2, '/api/files/admin/45/download'))
+    .mockImplementationOnce(async ({ month }) => statementResult(month, 2, 'https://example.invalid/file'))
+    .mockImplementationOnce(async ({ month }) => statementResult(month, 0))
+    .mockImplementationOnce(async ({ month }) => statementResult(month))
+    .mockImplementation(async ({ month }) => statementResult(month, 3, '/api/files/47/download'));
+  downloadDocument.mockRejectedValueOnce({ response: { status: 410 } });
+  render(<MyPaymentHistory />);
+  const button = await screen.findByText(exportLabel);
+  for (let i = 0; i < 4; i++) {
+    fireEvent.click(button);
+    await screen.findByText(/내역을 확인하지 못했습니다/);
+    expect(downloadDocument).not.toHaveBeenCalled();
+  }
+  fireEvent.click(button);
+  await screen.findByText(/보관 기간이 끝났습니다/);
+  fireEvent.click(button);
+  await screen.findByText(/3건의 다운로드/);
+  expect(downloadDocument.mock.calls.map(([url]) => url)).toEqual(['/api/files/45/download', '/api/files/47/download']);
+});
+
+test('explains the row limit and a missing document service without starting a partial download', async () => {
+  mockPagedPayments();
+  paymentApi.createMonthlyStatement.mockRejectedValueOnce({ response: { status: 422 } })
+    .mockRejectedValueOnce({ response: { status: 503 } });
+  render(<MyPaymentHistory />);
+  const button = await screen.findByText(exportLabel);
+  fireEvent.click(button);
+  await screen.findByText(/최대 2,000건/);
+  fireEvent.click(button);
+  await screen.findByText(/잠시 후 다시 시도/);
+  expect(downloadDocument).not.toHaveBeenCalled();
+});
+
+test('does not offer a statement for an empty month', async () => {
+  paymentApi.getMyPayments.mockResolvedValue({ data: { content: [], totalElements: 0, monthlyTotals: [] } });
+  render(<MyPaymentHistory />);
+  await screen.findByText(/해당 기간의 결제 내역이 없습니다/);
+  expect(screen.queryByText(exportLabel)).toBeNull();
 });

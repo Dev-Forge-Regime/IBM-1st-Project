@@ -8,7 +8,7 @@ import org.springframework.data.domain.Page;
 public record MyPaymentPage(List<MyPaymentResponse> content, int page, int size, long totalElements,
                             int totalPages, List<MonthlyTotal> monthlyTotals) {
     public record MonthlyTotal(String currency, String captured, String refunded, String netPaid, long unresolvedCount) {
-        static MonthlyTotal from(PaymentRepository.CurrencyTotal row) {
+        public static MonthlyTotal from(PaymentRepository.CurrencyTotal row) {
             return new MonthlyTotal(row.getCurrency(), PaymentAmounts.decimalText(row.getCaptured()),
                     PaymentAmounts.decimalText(row.getRefunded()),
                     PaymentAmounts.afterRefund(row.getCaptured(), row.getRefunded()), row.getUnresolvedCount());
