@@ -66,8 +66,11 @@ jobs:
           AI_IMAGE: fixture/uniplace-ai@sha256:1111111111111111111111111111111111111111111111111111111111111111
         run: |
           docker compose --env-file /dev/null -f deploy/tests/service-pair.compose.yml config --quiet
+          docker compose --env-file /dev/null -f deploy/tests/service-pair.compose.yml -f deploy/tests/recovery.compose.yml config --quiet
           bash -n deploy/tests/verify-service-pair.sh
           python3 deploy/tests/service_pair_smoke.py --help
+          python3 deploy/tests/service_pair_recovery.py --help
+          python3 -m unittest discover -s deploy/tests -p 'test_*.py'
 
   ai-contract:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
