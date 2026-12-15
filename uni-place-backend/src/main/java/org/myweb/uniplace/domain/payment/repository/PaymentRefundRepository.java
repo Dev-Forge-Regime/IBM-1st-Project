@@ -53,7 +53,8 @@ public interface PaymentRefundRepository extends JpaRepository<PaymentRefund, In
 
     @Query("""
         select r.paymentId as paymentId,
-               case when count(r.refundPrice) = count(r) then sum(r.refundPrice) else null end as amount
+               case when count(r.refundPrice) = count(r) and min(r.refundPrice) >= 0
+                    then sum(r.refundPrice) else null end as amount
         from PaymentRefund r
         where r.paymentId in :ids and r.refundSt = :state
         group by r.paymentId
