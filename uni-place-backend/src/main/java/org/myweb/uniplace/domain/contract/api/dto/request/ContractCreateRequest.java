@@ -2,6 +2,7 @@ package org.myweb.uniplace.domain.contract.api.dto.request;
 
 import java.time.LocalDate;
 
+import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.springframework.web.multipart.MultipartFile;
 
 import jakarta.validation.constraints.Max;
@@ -19,6 +20,9 @@ public class ContractCreateRequest {
 
     @NotNull(message = "roomId는 필수입니다.")
     private Integer roomId;
+
+    // Older clients omit the type. When supplied it must match the room being booked.
+    private Contract.RentType rentType;
 
     @NotNull(message = "contractStart는 필수입니다.")
     private LocalDate contractStart;
