@@ -2,6 +2,7 @@ package org.myweb.uniplace.domain.billing.repository;
 
 import jakarta.persistence.LockModeType;
 import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -14,13 +15,48 @@ public interface MonthlyChargeRepository extends JpaRepository<MonthlyCharge, In
 
     List<MonthlyCharge> findByContractIdOrderByBillingDtDesc(Integer contractId);
 
-    Optional<MonthlyCharge> findByContractIdAndBillingDtAndChargeType(
+    boolean existsByContractIdAndBillingDtAndChargeType(
             Integer contractId,
             String billingDt,
             String chargeType
     );
 
-    List<MonthlyCharge> findByChargeSt(String chargeSt);
+    @Query("""
+        select count(c) > 0 from MonthlyCharge c
+        where c.chargeId in :ids and c.chargeType = 'rent' and exists (
+            select 1 from MonthlyCharge other
+            where other.contractId = c.contractId and other.billingDt = c.billingDt
+              and other.chargeType = c.chargeType and other.chargeId <> c.chargeId
+        )
+        """)
+    boolean hasDuplicateRentMonth(@Param("ids") List<Integer> ids);
+
+    interface BillingRow {
+        MonthlyCharge getCharge();
+        Integer getPaymentDay();
+    }
+
+    @Query("""
+        select charge as charge, lease.paymentDay as paymentDay from MonthlyCharge charge
+        join Contract lease on lease.contractId = charge.contractId
+        where (:contractId is null or charge.contractId = :contractId)
+        order by case when :contractId is not null then charge.billingDt end desc, charge.chargeId desc
+        """)
+    List<BillingRow> findAdminList(@Param("contractId") Integer contractId);
+
+    @Query("""
+        select charge as charge, lease.paymentDay as paymentDay from MonthlyCharge charge
+        join Contract lease on lease.contractId = charge.contractId where charge.chargeId = :chargeId
+        """)
+    Optional<BillingRow> findDetails(@Param("chargeId") Integer chargeId);
+
+    @Query("""
+        select c.chargeId from MonthlyCharge c
+        where c.chargeId > :after and c.chargeType = 'rent' and c.chargeSt = 'unpaid'
+          and c.paymentId is null and c.billingDt <= :through
+        order by c.chargeId
+        """)
+    List<Integer> findNoticeCandidates(@Param("after") int after, @Param("through") String through, Pageable page);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     List<MonthlyCharge> findByPaymentIdOrderByChargeIdAsc(Integer paymentId);
@@ -30,9 +66,10 @@ public interface MonthlyChargeRepository extends JpaRepository<MonthlyCharge, In
     Optional<MonthlyCharge> findForPaymentUpdate(@Param("id") Integer id);
 
     @Query("""
-        select charge.chargeSt from MonthlyCharge charge
+        select charge as charge, lease.paymentDay as paymentDay from MonthlyCharge charge
         join Contract lease on lease.contractId = charge.contractId
-        where charge.chargeId = :chargeId and lease.user.userId = :userId
+        where charge.chargeId in :ids and lease.user.userId = :userId
+        order by charge.billingDt, charge.chargeId
         """)
-    Optional<String> findOwnedChargeStatus(@Param("chargeId") Integer chargeId, @Param("userId") String userId);
+    List<BillingRow> findOwnedCharges(@Param("ids") List<Integer> ids, @Param("userId") String userId);
 }

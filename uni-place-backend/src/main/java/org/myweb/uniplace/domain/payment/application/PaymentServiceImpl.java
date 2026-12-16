@@ -643,6 +643,7 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     private void checkChargesUnderReview(String userId, List<Integer> chargeIds) {
+        paymentTargets.checkRentMonths(chargeIds);
         for (Payment payment : paymentRepository.findUnderReview(userId, TARGET_TYPE_MONTHLY_CHARGE)) {
             if (chargeIds.contains(payment.getTargetId()) || (isMonthlyBatchPayment(payment)
                 && !java.util.Collections.disjoint(chargeIds, parseMonthlyBatchChargeIds(payment.getIdempotencyKey())))) {
