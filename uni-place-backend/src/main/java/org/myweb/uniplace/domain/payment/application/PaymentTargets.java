@@ -21,7 +21,7 @@ import org.springframework.util.StringUtils;
 
 @Component
 @RequiredArgsConstructor
-class PaymentTargets {
+public class PaymentTargets {
     static final String MONTHLY_BATCH_IDEMPOTENCY_PREFIX = "MCB:";
     private static final String TARGET_TYPE_MONTHLY_CHARGE = "monthly_charge";
 
@@ -35,6 +35,12 @@ class PaymentTargets {
 
     Settlement lockForRecovery(Payment payment) {
         return lockTargets(payment, true);
+    }
+
+    void checkRentMonths(List<Integer> chargeIds) {
+        if (charges.hasDuplicateRentMonth(chargeIds)) {
+            throw new BusinessException(ErrorCode.BILLING_DUPLICATE_RENT);
+        }
     }
 
     private Settlement lockTargets(Payment payment, boolean providerConfirmed) {
@@ -61,9 +67,8 @@ class PaymentTargets {
         if (!TARGET_TYPE_MONTHLY_CHARGE.equals(payment.getTargetType())) {
             throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
         }
-        List<Integer> ids = isMonthlyBatchPayment(payment) ? parseMonthlyBatchChargeIds(payment.getIdempotencyKey())
-            : List.of(payment.getTargetId());
-        if (ids.isEmpty() || !ids.contains(payment.getTargetId())) {
+        List<Integer> ids = monthlyChargeIds(payment);
+        if (ids.isEmpty()) {
             throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
         }
 
@@ -91,6 +96,8 @@ class PaymentTargets {
         if (payment.getTotalPrice().compareTo(total) != 0) {
             throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
         }
+        // Provider-confirmed money must still be reconciled, even for legacy duplicate charges.
+        if (!providerConfirmed) checkRentMonths(ids);
         return new Settlement(null, targets);
     }
 
@@ -115,6 +122,15 @@ class PaymentTargets {
                 charge.markPaid(paymentId);
             }
         }
+    }
+
+    public static List<Integer> monthlyChargeIds(Payment payment) {
+        if (!TARGET_TYPE_MONTHLY_CHARGE.equals(payment.getTargetType()) || payment.getTargetId() == null) {
+            return List.of();
+        }
+        if (!isMonthlyBatchPayment(payment)) return List.of(payment.getTargetId());
+        List<Integer> ids = parseMonthlyBatchChargeIds(payment.getIdempotencyKey());
+        return ids.contains(payment.getTargetId()) ? ids : List.of();
     }
 
     static boolean isMonthlyBatchPayment(Payment payment) {

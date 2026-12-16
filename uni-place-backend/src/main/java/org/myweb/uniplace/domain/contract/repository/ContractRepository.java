@@ -1,17 +1,19 @@
 package org.myweb.uniplace.domain.contract.repository;
 
+import jakarta.persistence.LockModeType;
 import java.time.LocalDate;
-import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Optional;
 
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
+import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -20,6 +22,13 @@ import org.springframework.stereotype.Repository;
 public interface ContractRepository extends JpaRepository<Contract, Integer> {
 
     boolean existsByContractIdAndUser_UserId(Integer contractId, String userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from Contract c where c.contractId = :id")
+    Optional<Contract> lockForBilling(@Param("id") Integer id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Contract> findByContractIdAndUser_UserId(Integer contractId, String userId);
 
     java.util.List<Contract> findTop30ByUser_UserIdOrderByCreatedAtDescContractIdDesc(String userId);
 

@@ -4,7 +4,10 @@ import jakarta.persistence.*;
 import lombok.*;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.time.format.DateTimeParseException;
 
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -69,5 +72,16 @@ public class MonthlyCharge {
 
     public void markOverdue() {
         this.chargeSt = ST_OVERDUE;
+    }
+
+    public LocalDate rentDueDate(Integer paymentDay) {
+        if (!"rent".equalsIgnoreCase(chargeType) || billingDt == null
+                || paymentDay == null || paymentDay < 1 || paymentDay > 31) return null;
+        try {
+            var month = YearMonth.parse(billingDt);
+            return month.atDay(Math.min(paymentDay, month.lengthOfMonth()));
+        } catch (DateTimeParseException invalidMonth) {
+            return null;
+        }
     }
 }

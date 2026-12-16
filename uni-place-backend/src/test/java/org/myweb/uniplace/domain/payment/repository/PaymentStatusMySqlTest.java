@@ -131,6 +131,37 @@ class PaymentStatusMySqlTest {
         verify(gateway, times(2)).execute(sent.capture());
         assertThat(sent.getAllValues()).extracting(value -> value.getSlots().get("chargeStatus"))
             .containsExactly("UNKNOWN", "overdue");
+        assertThat(sent.getAllValues().getFirst().getSlots()).doesNotContainKeys("dueDate", "chargeSchedule");
+        assertThat(sent.getValue().getSlots()).containsEntry("dueDate", "2040-12-15");
+    }
+
+    @Test
+    void rentBatchesUseEveryOwnedMonthAndIgnoreClientDeadlines() {
+        jdbc.update("""
+            insert into contract (contract_id,user_id,room_id,contract_start,contract_end,rent_price,payment_day,
+                                  lessor_nm,lessor_tel,lessor_addr,lessor_rrn)
+            select 910020, ?, room_id, '2040-02-01','2040-03-31',200,31,'fixture','000','fixture','fixture'
+            from rooms order by room_id limit 1
+            """, OWNER);
+        jdbc.update("""
+            insert into monthly_charge (charge_id,contract_id,charge_type,billing_dt,price,charge_st)
+            values (910021,910020,'rent','2040-03',200,'unpaid'), (910022,910020,'rent','2040-02',200,'paid')
+            """);
+        addPayment(910023, OWNER, "monthly_charge", 910021, "cancelled", "2040-01-01 00:00:00");
+        addPayment(910024, OWNER, "monthly_charge", 910021, "ready", "2040-01-02 00:00:00");
+        jdbc.update("update payment set idempotency_key='MCB:NAVER~42:910021,910022' where payment_id=910023");
+        jdbc.update("update payment set idempotency_key='MCB:NAVER:910021,999999' where payment_id=910024");
+        summary.execute(request(OWNER, Map.of("paymentId", 910023, "dueDate", "2000-01-01", "chargeSchedule", "fake")));
+        summary.execute(request(OWNER, Map.of("paymentId", 910024, "chargeStatus", "paid")));
+        var sent = ArgumentCaptor.forClass(AiGatewayRequest.class);
+        verify(gateway, times(2)).execute(sent.capture());
+        assertThat(sent.getAllValues().getFirst().getSlots())
+            .containsEntry("billingMonth", "2040-01").containsEntry("chargeStatus", "UNKNOWN")
+            .doesNotContainKey("dueDate").containsEntry("chargeSchedule", java.util.List.of(
+                Map.of("billingMonth", "2040-02", "chargeStatus", "paid", "dueDate", "2040-02-29"),
+                Map.of("billingMonth", "2040-03", "chargeStatus", "unpaid", "dueDate", "2040-03-31")));
+        assertThat(sent.getValue().getSlots()).containsEntry("chargeStatus", "UNKNOWN")
+            .doesNotContainKeys("dueDate", "chargeSchedule");
     }
 
     @Test
