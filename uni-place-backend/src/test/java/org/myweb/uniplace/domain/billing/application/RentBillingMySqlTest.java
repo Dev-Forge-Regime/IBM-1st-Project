@@ -1,0 +1,206 @@
+package org.myweb.uniplace.domain.billing.application;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
+import org.myweb.uniplace.domain.notification.application.NotificationFactory;
+import org.myweb.uniplace.global.exception.BusinessException;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.mysql.MySQLContainer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.when;
+
+@DataJpaTest(showSql = false, properties = "billing.notice-cron=-")
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@Import({BillingOverdueScheduler.class, MonthlyChargeServiceImpl.class, NotificationFactory.class})
+@Testcontainers(disabledWithoutDocker = true)
+@Transactional(propagation = Propagation.NOT_SUPPORTED)
+class RentBillingMySqlTest {
+    @Container static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4");
+    @Autowired JdbcTemplate jdbc;
+    @Autowired MonthlyChargeService billing;
+    @Autowired MonthlyChargeRepository charges;
+    @Autowired BillingOverdueScheduler scheduler;
+    @Autowired TransactionTemplate transactions;
+    @MockitoBean Clock bookingClock;
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry properties) {
+        properties.add("spring.datasource.url", MYSQL::getJdbcUrl);
+        properties.add("spring.datasource.username", MYSQL::getUsername);
+        properties.add("spring.datasource.password", MYSQL::getPassword);
+    }
+
+    @BeforeEach
+    void prepare() {
+        when(bookingClock.getZone()).thenReturn(ZoneId.of("Asia/Seoul"));
+        when(bookingClock.instant()).thenReturn(Instant.parse("2040-02-28T15:00:00Z"));
+        jdbc.update("delete from notification where code like 'BILL_%'");
+        jdbc.update("delete from monthly_charge where contract_id=972011");
+        jdbc.update("delete from contract where contract_id=972011");
+        jdbc.update("""
+            insert into contract (contract_id, user_id, room_id, contract_start, contract_end, rent_price,
+                 payment_day, contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
+            select 972011,'user1',room_id,'2040-01-01','2040-12-31',70000,31,'active',
+                   'test','000','test','test' from rooms order by room_id limit 1
+            """);
+    }
+
+    @Test
+    void openingTheFirstInvoiceInMultipleTabsCreatesOneChargePerMonth() throws Exception {
+        assertThatThrownBy(() -> billing.getByContract("user2", 972011)).isInstanceOf(BusinessException.class);
+        assertThat(chargeCount()).isZero();
+        concurrent(4, () -> assertThat(billing.getByContract("user1", 972011)).hasSize(12));
+        assertThat(chargeCount()).isEqualTo(12);
+    }
+
+    @Test
+    void aReminderFollowsTheSeoulCalendarAndSurvivesDeletionAndReplay() throws Exception {
+        charge(972012, "2040-02", "rent");
+        when(bookingClock.instant()).thenReturn(Instant.parse("2040-02-25T14:59:59Z"));
+        scheduler.checkOverdueAndNotify();
+        assertThat(notices(972012)).isZero();
+        when(bookingClock.instant()).thenReturn(Instant.parse("2040-02-25T15:00:00Z"));
+        concurrent(2, scheduler::checkOverdueAndNotify);
+        assertThat(notices(972012)).isOne();
+        assertThat(jdbc.queryForObject("select url_path from notification where target_id=972012", String.class))
+            .isEqualTo("/me?tab=myroom&sub=rent-payment&contractId=972011&chargeId=972012");
+        jdbc.update("delete from notification where target_id=972012");
+        scheduler.checkOverdueAndNotify();
+        assertThat(notices(972012)).isZero();
+        when(bookingClock.instant()).thenReturn(Instant.parse("2040-02-28T15:00:00Z"));
+        concurrent(2, scheduler::checkOverdueAndNotify);
+        assertThat(state(972012)).isEqualTo("unpaid");
+        when(bookingClock.instant()).thenReturn(Instant.parse("2040-02-29T15:00:00Z"));
+        concurrent(2, scheduler::checkOverdueAndNotify);
+        assertThat(state(972012)).isEqualTo("overdue");
+        assertThat(jdbc.queryForList("select code from notification where target_id=972012 order by notification_id",
+            String.class)).containsExactly("BILL_DUE_TODAY", "BILL_OVERDUE");
+    }
+
+    @Test
+    void listAndDetailPreserveAdjustedChargesAndExposeOnlyTheOwnersDueDates() {
+        charge(972016, "2040-02", "rent");
+        charge(972017, "2040-02", "parking");
+        var all = billing.getByContract("user1", 972011);
+        assertThat(all).hasSize(13);
+        var feb = all.stream().filter(row -> row.getChargeId() == 972016).findFirst().orElseThrow();
+        assertThat(feb.getPrice()).isEqualByComparingTo("71000");
+        assertThat(feb.getDueDate()).isEqualTo("2040-02-29");
+        assertThat(billing.getDetail("user1", 972016).getDueDate()).isEqualTo(feb.getDueDate());
+        assertThat(billing.getDetail("user1", 972017).getDueDate()).isNull();
+        assertThatThrownBy(() -> billing.getDetail("user2", 972016)).isInstanceOf(BusinessException.class);
+        assertThat(charges.findAdminList(972011)).hasSize(13);
+        assertThat(charges.findAdminList(null)).anyMatch(row -> row.getCharge().getChargeId() == 972016);
+        jdbc.update("update contract set payment_day=32 where contract_id=972011");
+        assertThat(billing.getDetail("user1", 972016).getDueDate()).isNull();
+        scheduler.checkOverdueAndNotify();
+        assertThat(notices(972016)).isZero();
+    }
+
+    @Test
+    void anApprovalCommittedAfterTheCandidateScanWinsOverTheOverdueCheck() {
+        charge(972018, "2040-01", "rent");
+        var ids = charges.findNoticeCandidates(972017, "2040-02", org.springframework.data.domain.PageRequest.of(0, 10));
+        assertThat(ids).contains(972018);
+        jdbc.update("update monthly_charge set charge_st='paid' where charge_id=972018");
+        transactions.executeWithoutResult(tx -> scheduler.checkCharge(972018, LocalDate.of(2040, 2, 1)));
+        assertThat(state(972018)).isEqualTo("paid");
+        assertThat(notices(972018)).isZero();
+    }
+
+    @Test
+    void aRolledBackNoticeCanBeRetriedWithoutLosingTheOverdueTransition() {
+        charge(972019, "2040-01", "rent");
+        transactions.executeWithoutResult(tx -> {
+            scheduler.checkCharge(972019, LocalDate.of(2040, 2, 1));
+            tx.setRollbackOnly();
+        });
+        assertThat(state(972019)).isEqualTo("unpaid");
+        assertThat(notices(972019)).isZero();
+        scheduler.checkOverdueAndNotify();
+        assertThat(state(972019)).isEqualTo("overdue");
+        assertThat(notices(972019)).isOne();
+    }
+
+    @Test
+    void legacyDuplicateMonthsArePreservedWithoutSendingCollectionNotices() {
+        charge(972020, "2040-01", "rent");
+        charge(972021, "2040-01", "rent");
+        scheduler.checkOverdueAndNotify();
+        assertThat(notices(972020) + notices(972021)).isZero();
+        assertThat(state(972020)).isEqualTo("unpaid");
+        assertThat(state(972021)).isEqualTo("unpaid");
+        assertThat(billing.getByContract("user1", 972011)).hasSize(13);
+    }
+
+    @Test
+    void excludesOtherChargesAndIneligibleContracts() {
+        charge(972013, "2020-02", "parking");
+        charge(972014, "2020-03", "rent");
+        jdbc.update("update monthly_charge set charge_st='paid' where charge_id=972014");
+        scheduler.checkOverdueAndNotify();
+        assertThat(state(972013)).isEqualTo("unpaid");
+        assertThat(state(972014)).isEqualTo("paid");
+        assertThat(notices(972013) + notices(972014)).isZero();
+        charge(972015, "2020-04", "rent");
+        jdbc.update("update contract set contract_st='cancelled' where contract_id=972011");
+        scheduler.checkOverdueAndNotify();
+        assertThat(state(972015)).isEqualTo("unpaid");
+        assertThat(notices(972015)).isZero();
+    }
+
+    private void charge(int id, String month, String type) {
+        jdbc.update("""
+            insert into monthly_charge (charge_id, contract_id, charge_type, billing_dt, price)
+            values (?,972011,?,?,71000)
+            """, id, type, month);
+    }
+
+    private int chargeCount() {
+        return jdbc.queryForObject("select count(*) from monthly_charge where contract_id=972011", Integer.class);
+    }
+
+    private String state(int id) {
+        return jdbc.queryForObject("select charge_st from monthly_charge where charge_id=?", String.class, id);
+    }
+
+    private int notices(int id) {
+        return jdbc.queryForObject("select count(*) from notification where target_id=? and code like 'BILL_%'", Integer.class, id);
+    }
+
+    private static void concurrent(int count, Runnable task) throws Exception {
+        try (var pool = Executors.newFixedThreadPool(count)) {
+            var start = new CountDownLatch(count);
+            var calls = IntStream.range(0, count).mapToObj(i -> pool.submit(() -> {
+                start.countDown();
+                assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
+                task.run();
+                return null;
+            })).toList();
+            for (var call : calls) call.get(30, TimeUnit.SECONDS);
+        }
+    }
+}

@@ -20,6 +20,9 @@ const BILLING_FILTERS = [
   { key: 'overdue', label: '연체 내역' },
 ];
 
+const CHARGE_STATES = { paid: '납부 완료', unpaid: '미납', overdue: '연체' };
+const OVERDUE_NOTICE = '연체 월세는 이번 결제에 포함되지 않습니다. 납부 방법은 관리자에게 문의해 주세요.';
+
 const PAYMENT_OPTIONS = [
   {
     id: 'kakao',
@@ -85,19 +88,29 @@ function chargeTotal(charges) {
 
 function paymentSelection(rows) {
   const selected = rows.filter((row) => row.selected && row.payPlan > 0);
-  const charges = selected.flatMap((row) => row.payableCharges.slice(0, row.payPlan));
+  const charges = selected.flatMap((row) =>
+    row.payableCharges.slice(0, row.payPlan).map((charge) => ({ ...charge, room: row.room }))
+  );
   const chargeIds = charges.map((charge) => charge.chargeId);
   const invalidIds = chargeIds.some((id) => !id) || new Set(chargeIds).size !== chargeIds.length;
-  const amount = invalidIds ? null : chargeTotal(charges);
+  const duplicate = charges.find((charge) => charge.duplicateMonth);
+  const amount = invalidIds || duplicate ? null : chargeTotal(charges);
   let error = '';
   if (invalidIds) {
     error = '청구 번호가 없거나 중복되었습니다. 청구 내역을 다시 조회해 주세요.';
+  } else if (charges.some((charge) => !charge.billingDt)) {
+    error = '선택한 월세의 청구월을 확인할 수 없습니다. 청구 내역을 다시 조회해 주세요.';
+  } else if (duplicate) {
+    error = `${duplicate.room} ${duplicate.billingDt} 월세가 중복 청구되었습니다. 관리자에게 확인해 주세요.`;
   } else if (amount == null) {
     error = '선택한 월세의 청구 금액을 확인할 수 없습니다. 청구 내역을 다시 조회해 주세요.';
   } else if (charges.length && amount === 0) {
     error = '선택한 월세의 결제 금액이 0원입니다. 결제가 필요하지 않습니다.';
   }
-  return { chargeIds, amount, count: selected.length, error };
+  return {
+    charges, chargeIds, amount, count: selected.length, error,
+    hasOverdue: selected.some((row) => row.statusKey === 'overdue'),
+  };
 }
 
 function sortByBillingDtAsc(list) {
@@ -119,23 +132,29 @@ function summarizeContract(contract, charges, currentMonth) {
   const scheduledMonths = totalMonths ? Math.max(0, Math.min(totalMonths, currentMonth - start + 1)) : 0;
 
   const rentCharges = sortByBillingDtAsc(
-    (charges ?? []).filter((c) => String(c?.chargeType || '').toLowerCase() === 'rent')
+    (charges ?? [])
+      .filter((c) => String(c?.chargeType || '').toLowerCase() === 'rent' &&
+        (c.contractId == null || String(c.contractId) === String(contract.contractId)))
+      .map((charge) => {
+        const status = String(charge.chargeSt || '').toLowerCase();
+        return {
+          chargeId: nonnegativeInteger(charge.chargeId),
+          billingDt: /^\d{4}-(0[1-9]|1[0-2])$/.test(charge.billingDt) ? charge.billingDt : null,
+          dueDate: charge.dueDate,
+          price: nonnegativeInteger(charge.price),
+          status: Object.hasOwn(CHARGE_STATES, status) ? status : 'unknown',
+        };
+      })
   );
-
-  const paidCharges = rentCharges.filter(
-    (c) => String(c?.chargeSt || '').toLowerCase() === 'paid'
-  );
-  const payableCharges = rentCharges
-    .filter((c) => String(c?.chargeSt || '').toLowerCase() === 'unpaid')
-    .map((charge) => ({
-      chargeId: nonnegativeInteger(charge.chargeId),
-      billingDt: charge.billingDt,
-      price: nonnegativeInteger(charge.price),
-    }));
-  const overdueCharges = rentCharges.filter(
-    (c) => String(c?.chargeSt || '').toLowerCase() === 'overdue'
-  );
-  const paidMonths = paidCharges.length;
+  const counts = new Map();
+  for (const { billingDt } of rentCharges) {
+    if (billingDt) counts.set(billingDt, (counts.get(billingDt) ?? 0) + 1);
+  }
+  for (const charge of rentCharges) charge.duplicateMonth = counts.get(charge.billingDt) > 1;
+  const paidMonths = new Set(rentCharges.filter((charge) => charge.status === 'paid')
+    .map((charge) => charge.billingDt)).size;
+  const payableCharges = rentCharges.filter((charge) => charge.status === 'unpaid');
+  const overdueCharges = rentCharges.filter((charge) => charge.status === 'overdue');
 
   let statusKey = 'paid';
   let statusLabel = '완납';
@@ -151,15 +170,21 @@ function summarizeContract(contract, charges, currentMonth) {
   } else if (paidMonths > scheduledMonths) {
     statusKey = 'paid';
     statusLabel = `선납(${paidMonths - scheduledMonths})`;
+  } else if (payableCharges.length) {
+    statusKey = 'unpaid';
+    statusLabel = '다음 납부 예정';
+  } else if (paidMonths !== rentCharges.length) {
+    statusKey = 'unknown';
+    statusLabel = '상태 미확인';
   }
 
   return {
     contractId: contract.contractId,
-    buildingNm: contract.buildingNm || '-',
-    roomNo: contract.roomNo || '-',
+    room: `${contract.buildingNm || '-'} ${contract.roomNo || '-'}호`,
     contractStatusKey: toStatusKey(contract.contractStatus),
     monthProgress: `${totalMonths}개월 / 예정 ${scheduledMonths} / 납입 ${paidMonths}`,
-    billingMonth: payableCharges[0]?.billingDt || '-',
+    rentCharges,
+    hasDuplicates: rentCharges.some((charge) => charge.duplicateMonth),
     statusKey,
     statusLabel,
     payableCharges,
@@ -170,8 +195,100 @@ function summarizeContract(contract, charges, currentMonth) {
   };
 }
 
+// Older reminders include only a charge ID. Resolve it against the user's
+// fetched contracts and never use a notification ID to request a record.
+function findNoticeCharge(rows, contractId, chargeId) {
+  if (!/^[1-9]\d*$/.test(chargeId)) return null;
+  const matches = rows
+    .filter((row) => contractId == null || String(row.contractId) === contractId)
+    .flatMap((row) => row.rentCharges.filter((charge) => String(charge.chargeId) === chargeId));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function focusNotice(element) {
+  element?.focus({ preventScroll: true });
+  element?.scrollIntoView?.({ block: 'center' });
+}
+
+function RentCard({ row, notice, onSelect, onStep }) {
+  const planned = row.payableCharges.slice(0, row.payPlan);
+  const preview = row.payPlan ? planned : row.payableCharges.slice(0, 1);
+  const overdue = row.statusKey === 'overdue';
+  const planLabel = row.selected ? `납부 예정 ${row.payPlan}회` : `${row.payPlan}회 예상 금액 · 계약 선택 필요`;
+  return (
+    <article className={styles.contract} aria-label={row.room}>
+      <header className={styles.heading}>
+        <label className={styles.checkboxLabel}>
+          <input
+            type="checkbox"
+            aria-label={`${row.room} 월세 선택`}
+            disabled={!row.maxPlan}
+            checked={row.selected}
+            onChange={(event) => onSelect(event.target.checked)}
+          />
+          <strong>{row.room}</strong>
+        </label>
+        <span className={styles.progress}>{row.monthProgress}</span>
+        <strong className={styles[row.statusKey]}>{row.statusLabel}</strong>
+      </header>
+      {overdue && <p className={styles.overdueNotice}>{OVERDUE_NOTICE}</p>}
+      {row.rentCharges.length > 0 && (
+        <details className={styles.history} open={overdue || !!notice || row.hasDuplicates}>
+          <summary>월별 청구 내역 ({row.rentCharges.length}건)</summary>
+          <ul aria-label={`${row.room} 월별 청구 내역`}>
+            {row.rentCharges.map((charge, index) => {
+              const current = charge === notice;
+              return (
+                <li
+                  key={`${charge.chargeId}-${index}`}
+                  aria-current={current ? 'true' : undefined}
+                  tabIndex={current ? -1 : undefined}
+                  ref={current ? focusNotice : undefined}
+                >
+                  <strong>{charge.billingDt || '청구월 미확인'}</strong>
+                  <span className={styles[charge.status]}>{CHARGE_STATES[charge.status] || '상태 미확인'}</span>
+                  <span>납부기한 {charge.dueDate || '미확인'}</span>
+                  <span className={styles.chargePrice}>청구 {formatMoney(charge.price, 'KRW', '금액 미확인')}</span>
+                  <span className={styles.marker}>
+                    {charge.duplicateMonth && <strong className={styles.overdue}>중복 청구</strong>}
+                    {current && <strong>알림 청구</strong>}
+                    {row.selected && planned.includes(charge) && <strong>결제 선택</strong>}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
+      <div className={styles.plan}>
+        <div>
+          <span className={styles.planLabel}>미납 월세 납부 횟수 · 오래된 순</span>
+          <div className={styles.stepper}>
+            <button type="button" aria-label={`${row.room} 납부 횟수 줄이기`}
+              disabled={row.payPlan === 0} onClick={() => onStep(-1)}>−</button>
+            <span>{row.payPlan}</span>
+            <button type="button" aria-label={`${row.room} 납부 횟수 늘리기`}
+              disabled={row.payPlan >= row.maxPlan} onClick={() => onStep(1)}>+</button>
+            <small>최대 {row.maxPlan}회</small>
+          </div>
+        </div>
+        {row.maxPlan ? (
+          <div className={styles.preview}>
+            <span className={styles.planLabel}>{row.payPlan ? planLabel : '다음 납부 가능 월'}</span>
+            <span>{preview.map((charge) => charge.billingDt || '청구월 미확인').join(', ')}</span>
+            <strong>{formatMoney(chargeTotal(preview), 'KRW', '금액 미확인')}</strong>
+          </div>
+        ) : <span>납부 가능한 미납 월세 없음</span>}
+      </div>
+    </article>
+  );
+}
+
 export default function MyMonthlyCharges({ focusContractId = null }) {
   const [searchParams] = useSearchParams();
+  const contractId = searchParams.get('contractId') ?? focusContractId?.toString();
+  const chargeId = searchParams.get('chargeId');
+  const ambiguous = searchParams.getAll('contractId').length > 1 || searchParams.getAll('chargeId').length > 1;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [rows, setRows] = useState([]);
@@ -215,7 +332,7 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
 
       setRows(contracts.map((contract) => {
         const row = summarizeContract(contract, chargeMap.get(contract.contractId), year * 12 + month);
-        return { ...row, selected: row.maxPlan > 0 && Number(row.contractId) === Number(focusId) };
+        return { ...row, selected: row.maxPlan > 0 && String(row.contractId) === focusId };
       }));
     } catch (e) {
       if (activeLoad.current !== request) return;
@@ -230,12 +347,20 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
     setCheckout(null);
     setPayError('');
     setPayLoading(false);
-    loadData(focusContractId);
+    setContractFilter(new Set());
+    setBillingFilter(new Set());
+    loadData(!ambiguous && chargeId == null ? contractId : null);
     return () => {
       activeLoad.current = null;
       activePayment.current = null;
     };
-  }, [loadData, focusContractId]);
+  }, [loadData, contractId, chargeId, ambiguous]);
+
+  const linkedContract = rows.find((row) => String(row.contractId) === contractId);
+  const notice = ambiguous ? null : findNoticeCharge(rows, contractId, chargeId);
+  const missingNotice = ambiguous ||
+    (contractId != null && !linkedContract) ||
+    (chargeId != null && !notice && !(linkedContract?.loadFailed ?? rows.some((row) => row.loadFailed)));
 
   const shownRows = useMemo(() => {
     return rows.filter((row) => {
@@ -381,6 +506,11 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
       </div>
 
       {loading && <div className={styles.stateBox}>불러오는 중..</div>}
+      {!loading && !error && missingNotice && (
+        <div role="alert" className={styles.errorBox}>
+          알림에 해당하는 월세 청구를 찾을 수 없습니다. 내 계약과 청구 내역을 확인해 주세요.
+        </div>
+      )}
       {!checkout && payError && <div role="alert" className={styles.errorBox}>{payError}</div>}
       {!loading && (error || rows.some((row) => row.loadFailed)) && (
         <div role="alert" className={styles.errorBox}>
@@ -396,80 +526,16 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
 
       {!loading && !error && shownRows.length > 0 && (
         <>
-          <div className={styles.tableWrap} inert={!!checkout}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th />
-                  <th>건물명</th>
-                  <th>방호실</th>
-                  <th>계약/예정/납입</th>
-                  <th>청구월</th>
-                  <th>상태</th>
-                  <th>지불 예정</th>
-                  <th>청구 금액</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shownRows.map((row) => (
-                  <tr key={row.contractId}>
-                    <td>
-                      <input
-                        type="checkbox"
-                        aria-label={`${row.buildingNm} ${row.roomNo}호 월세 선택`}
-                        disabled={!row.maxPlan}
-                        checked={row.selected}
-                        onChange={(e) =>
-                          setRowValue(row.contractId, (current) => ({
-                            ...current,
-                            selected: e.target.checked,
-                          }))
-                        }
-                      />
-                    </td>
-                    <td>{row.buildingNm}</td>
-                    <td>{row.roomNo}호</td>
-                    <td>{row.monthProgress}</td>
-                    <td>{row.billingMonth}</td>
-                    <td style={
-                      row.statusKey === 'overdue' ? { color: '#dc2626', fontWeight: 700 }
-                      : row.statusKey === 'unpaid' ? { color: '#d97706', fontWeight: 600 }
-                      : {}
-                    }>{row.statusLabel}</td>
-                    <td>
-                      <div className={styles.stepper}>
-                        <button
-                          type="button"
-                          aria-label={`${row.buildingNm} ${row.roomNo}호 납부 횟수 줄이기`}
-                          disabled={row.payPlan === 0}
-                          onClick={() => updatePlan(row, -1)}
-                        >
-                          {'<'}
-                        </button>
-                        <span>{row.payPlan}</span>
-                        <button
-                          type="button"
-                          aria-label={`${row.buildingNm} ${row.roomNo}호 납부 횟수 늘리기`}
-                          disabled={row.payPlan >= row.maxPlan}
-                          onClick={() => updatePlan(row, 1)}
-                        >
-                          {'>'}
-                        </button>
-                      </div>
-                      <div className={styles.maxText}>최대 {row.maxPlan}</div>
-                    </td>
-                    <td>
-                      {row.maxPlan ? (
-                        <>
-                          {formatMoney(chargeTotal(row.payableCharges.slice(0, row.payPlan || 1)), 'KRW', '금액 미확인')}
-                          <div className={styles.maxText}>{row.payPlan ? `${row.payPlan}회 합계` : '다음 1회'}</div>
-                        </>
-                      ) : '-'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className={styles.contracts} inert={!!checkout}>
+            {shownRows.map((row) => (
+              <RentCard
+                key={row.contractId}
+                row={row}
+                notice={row.rentCharges.includes(notice) ? notice : null}
+                onSelect={(selected) => setRowValue(row.contractId, (current) => ({ ...current, selected }))}
+                onStep={(delta) => updatePlan(row, delta)}
+              />
+            ))}
           </div>
 
           <div className={styles.footerBar} aria-live="polite">
@@ -505,6 +571,18 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
           size="md"
         >
           <div className={styles.modalBody}>
+            <div className={styles.review}>
+              <strong>납부할 월세 확인</strong>
+              <ul aria-label="결제할 월세">
+                {checkout.charges.map((charge) => (
+                  <li key={charge.chargeId}>
+                    <span>{charge.room} · {charge.billingDt}</span>
+                    <strong>{formatMoney(charge.price)}</strong>
+                  </li>
+                ))}
+              </ul>
+              {checkout.hasOverdue && <p className={styles.overdueNotice}>{OVERDUE_NOTICE}</p>}
+            </div>
             <PaymentOptionPanel
               options={PAYMENT_OPTIONS}
               selectedOption={payMethod}

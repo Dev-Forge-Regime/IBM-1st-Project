@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { api } from '../../../app/http/axiosInstance';
 import { contractApi } from '../../contract/api/contractApi';
@@ -23,6 +23,16 @@ function charge(id, month, price, chargeSt = 'unpaid', chargeType = 'rent') {
 
 function showPage(focusContractId) {
   return render(<MemoryRouter><MyMonthlyCharges focusContractId={focusContractId} /></MemoryRouter>);
+}
+
+function showNotice(query) {
+  const path = '/me?tab=myroom&sub=rent-payment&';
+  return render(
+    <MemoryRouter initialEntries={[path + query]}>
+      <Link to={path + 'contractId=1&chargeId=999'}>다른 알림</Link>
+      <MyMonthlyCharges />
+    </MemoryRouter>
+  );
 }
 
 async function select(count = 1, room = 101) {
@@ -85,12 +95,127 @@ test('sends the exact oldest unpaid rents and displayed total across contracts',
   expect(within(view.container).queryByRole('dialog')).toBeNull();
   expect(dialog.getByText('결제 예정 금액')).toHaveTextContent('31,100원');
   expect(dialog.getByText('계약 2건 · 월세 3건')).toBeInTheDocument();
+  const review = within(dialog.getByRole('list', { name: '결제할 월세' }));
+  expect(review.getAllByRole('listitem')).toHaveLength(3);
+  expect(review.getByText('가온 101호 · 2024-03').closest('li')).toHaveTextContent('3,600원');
+  expect(review.getByText('가온 101호 · 2024-05').closest('li')).toHaveTextContent('15,000원');
+  expect(review.getByText('가온 102호 · 2024-02').closest('li')).toHaveTextContent('12,500원');
   fireEvent.click(dialog.getByText('토스페이'));
   fireEvent.click(dialog.getByText('선택한 수단으로 결제'));
   expect(api.post).toHaveBeenCalledWith('/payments/prepare/monthly-batch', {
     serviceGoodsId: 2, chargeIds: [3, 5, 7], provider: 'TOSS', expectedTotalPrice: 31100,
   });
   await waitFor(() => expect(window.location.hash).toBe('#monthly-checkout'));
+});
+
+test('opens the overdue month, keeps it out of checkout and confirms each upcoming rent', async () => {
+  billingApi.listByContract.mockResolvedValue([
+    { ...charge(3, '03', 36000), dueDate: '2024-03-31' },
+    { ...charge(2, '02', 32500, 'overdue'), contractId: 1, dueDate: '2024-02-29' },
+    { ...charge(1, '01', 30000, 'paid'), dueDate: null },
+    charge(4, '04', 42000),
+  ]);
+  showNotice('contractId=1&chargeId=2');
+  const list = within(await screen.findByRole('list', { name: '가온 101호 월별 청구 내역' }));
+  const [paid, overdue, next, later] = list.getAllByRole('listitem');
+  expect(paid).toHaveTextContent('납부 완료');
+  expect(paid).toHaveTextContent('납부기한 미확인');
+  expect(overdue).toHaveFocus();
+  expect(overdue).toHaveAttribute('aria-current', 'true');
+  expect(overdue).toHaveTextContent('알림 청구');
+  expect(overdue).toHaveTextContent('연체');
+  expect(overdue).toHaveTextContent('납부기한 2024-02-29');
+  expect(overdue).toHaveTextContent('32,500원');
+  expect(next).toHaveTextContent('미납');
+  expect(next).toHaveTextContent('납부기한 2024-03-31');
+  expect(later).toHaveTextContent('납부기한 미확인');
+  expect(screen.getByText(/연체 월세는 이번 결제에 포함되지 않습니다/)).toBeVisible();
+  expect(screen.getByLabelText('가온 101호 월세 선택')).not.toBeChecked();
+  expect(total()).toHaveTextContent('총 0원');
+  await select();
+  expect(next).toHaveTextContent('결제 선택');
+  expect(overdue).not.toHaveTextContent('결제 선택');
+  expect(later).not.toHaveTextContent('결제 선택');
+  const dialog = openCheckout();
+  expect(dialog.getByText(/연체 월세는 이번 결제에 포함되지 않습니다/)).toBeVisible();
+  expect(dialog.getByRole('listitem')).toHaveTextContent('2024-03');
+  expect(dialog.getByRole('listitem')).toHaveTextContent('36,000원');
+  expect(dialog.getByText('결제 예정 금액')).toHaveTextContent('36,000원');
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByText('선택한 수단으로 결제'));
+  await waitFor(() => expect(window.location.hash).toBe('#monthly-checkout'));
+  expect(api.post).toHaveBeenCalledWith('/payments/prepare/monthly-batch', {
+    serviceGoodsId: 2, provider: 'KAKAO', chargeIds: [3], expectedTotalPrice: 36000,
+  });
+});
+
+test('a paid notification and an overdue-only contract cannot start a payment', async () => {
+  billingApi.listByContract.mockResolvedValue([charge(1, '01', 1200, 'paid'), charge(2, '02', 2000, 'overdue')]);
+  showNotice('contractId=1&chargeId=1');
+  const notified = (await screen.findByText('알림 청구')).closest('li');
+  expect(notified).toHaveTextContent('납부 완료');
+  expect(screen.getByLabelText('가온 101호 월세 선택')).toBeDisabled();
+  expect(screen.getByLabelText('가온 101호 납부 횟수 늘리기')).toBeDisabled();
+  fireEvent.click(screen.getByText('결제하기'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('legacy charge-only links highlight a unique month and a new link clears the old selection', async () => {
+  billingApi.listByContract.mockResolvedValue([charge(1, '01', 24000), charge(2, '02', 27500)]);
+  showNotice('chargeId=2');
+  const notified = (await screen.findByText('알림 청구')).closest('li');
+  expect(notified).toHaveTextContent('2024-02');
+  expect(notified).toBeVisible();
+  expect(screen.getByLabelText('가온 101호 월세 선택')).not.toBeChecked();
+  await select();
+  expect(total()).toHaveTextContent('24,000원');
+  fireEvent.click(screen.getByText('다른 알림'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('월세 청구를 찾을 수 없습니다');
+  expect(screen.queryByText('알림 청구')).toBeNull();
+  expect(screen.getByLabelText('가온 101호 월세 선택')).not.toBeChecked();
+  expect(total()).toHaveTextContent('총 0원');
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  'contractId=1&chargeId=2', 'contractId=99&chargeId=1', 'contractId=1&chargeId=999',
+  'contractId=1&chargeId=', 'contractId=1&chargeId=1.0', 'contractId=1e0&chargeId=1',
+  'contractId=1&chargeId=1&chargeId=2', 'contractId=1&contractId=2&chargeId=1',
+  'contractId=1&chargeId=3', 'contractId=1&chargeId=4',
+])('an invalid or unrelated link never selects a different charge (%s)', async (query) => {
+  contractApi.myContracts.mockResolvedValue([contract(1), contract(2)]);
+  billingApi.listByContract.mockImplementation(async (id) => id === 1 ? [
+    charge(1, '01', 21000), charge(3, '02', 13000, 'unpaid', 'parking'),
+    { ...charge(4, '02', 40000), contractId: 9 },
+  ] : [charge(2, '01', 10000)]);
+  showNotice(query);
+  expect(await screen.findByRole('alert')).toHaveTextContent('월세 청구를 찾을 수 없습니다');
+  expect(billingApi.listByContract.mock.calls).toEqual([[1], [2]]);
+  expect(screen.queryByText('알림 청구')).toBeNull();
+  expect(screen.getByLabelText('가온 101호 월세 선택')).not.toBeChecked();
+  expect(screen.getByLabelText('가온 102호 월세 선택')).not.toBeChecked();
+  expect(total()).toHaveTextContent('총 0원');
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('a temporary failure loading a linked charge offers retry without treating it as missing', async () => {
+  billingApi.listByContract.mockRejectedValueOnce(new Error('offline'));
+  showNotice('contractId=1&chargeId=1');
+  expect(await screen.findByRole('alert')).toHaveTextContent('불러오지 못했습니다');
+  expect(screen.queryByText(/월세 청구를 찾을 수 없습니다/)).toBeNull();
+  fireEvent.click(screen.getByText('다시 조회'));
+  expect(await screen.findByText('알림 청구')).toBeVisible();
+  expect(screen.getByLabelText('가온 101호 월세 선택')).not.toBeChecked();
+});
+
+test('a missing billing month prevents a payment without a verifiable month', async () => {
+  billingApi.listByContract.mockResolvedValue([{ ...charge(1, '01', 25000), billingDt: null }]);
+  showPage();
+  await select();
+  expect(screen.getByRole('alert')).toHaveTextContent('청구월을 확인할 수 없습니다');
+  expect(screen.getByText('결제하기')).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test('hides filtered selections from both the total and the payment request', async () => {
@@ -144,6 +269,22 @@ test('keeps a known zero distinct from missing amounts and rejects invalid or du
   await select(1, 102);
   expect(screen.getByRole('alert')).toHaveTextContent('청구 번호');
   expect(screen.getByText('결제하기')).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('flags duplicate rent months within one contract even when a previous charge was paid', async () => {
+  contractApi.myContracts.mockResolvedValue([contract(1), contract(2)]);
+  billingApi.listByContract.mockResolvedValueOnce([charge(1, '01', 9000, 'paid'), charge(2, '01', 9000)])
+    .mockResolvedValueOnce([charge(3, '01', 8000)]);
+  showPage();
+  await select();
+  expect(screen.getAllByText('중복 청구')).toHaveLength(2);
+  expect(screen.getByRole('alert')).toHaveTextContent('101호 2024-01 월세가 중복 청구');
+  expect(screen.getByText('결제하기')).toBeDisabled();
+  fireEvent.click(screen.getByLabelText('가온 101호 월세 선택'));
+  await select(1, 102);
+  expect(total()).toHaveTextContent('8,000원');
+  expect(screen.getByText('결제하기')).toBeEnabled();
   expect(api.post).not.toHaveBeenCalled();
 });
 

@@ -37,6 +37,7 @@ import org.myweb.uniplace.domain.ai.application.usecase.PaymentSummaryUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.RoomAvailabilityUseCase;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
+import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
 import org.myweb.uniplace.domain.buildingaccess.BuildingAccess;
 import org.myweb.uniplace.domain.buildingaccess.BuildingStatusClient;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
@@ -587,7 +588,11 @@ class AiWireContractTest {
             .paymentSt("paid").paidAt(paidAt).totalPrice(new BigDecimal("2147483648"))
             .capturedPrice(BigDecimal.ZERO).build();
         when(payments.findByPaymentIdAndUserId(42, USER)).thenReturn(Optional.of(payment));
-        when(charges.findOwnedChargeStatus(75, USER)).thenReturn(Optional.of("paid"));
+        var row = mock(MonthlyChargeRepository.BillingRow.class);
+        when(row.getCharge()).thenReturn(MonthlyCharge.builder().chargeId(75).chargeType("rent")
+                .billingDt("2026-11").chargeSt("paid").build());
+        when(row.getPaymentDay()).thenReturn(31);
+        when(charges.findOwnedCharges(List.of(75), USER)).thenReturn(List.of(row));
 
         var response = AiChatResponse.from(new PaymentStatusUseCase(gateway, payments, charges, paymentAmounts).execute(
             request(PAYMENT_STATUS_SUMMARY, Map.of("paymentId", 42, "userId", "synthetic-other",
@@ -598,7 +603,7 @@ class AiWireContractTest {
         assertThat(status.path("payment_id").intValue()).isEqualTo(42);
         assertThat(status.path("payment_amounts")).isEqualTo(json.valueToTree(PaymentAmounts.from(payment, BigDecimal.ZERO)));
         assertThat(status.path("charge_status").asText()).isEqualTo("PAID");
-        assertThat(status.path("due_text").asText()).isEqualTo("N/A");
+        assertThat(status.path("due_text").asText()).isEqualTo("납부 완료");
     }
 
     @Test

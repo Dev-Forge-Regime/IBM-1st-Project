@@ -17,43 +17,108 @@
 .filterGroup { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 13.5px; color: #484848; }
 .checkboxLabel { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 
-.tableWrap { overflow-x: auto; border: 1px solid #e8e2d6; }
-.table { width: 100%; border-collapse: collapse; min-width: 980px; }
-.table th {
-  background: #f5f2ec;
-  padding: 11px 14px;
-  text-align: left;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: #6b5e45;
-  border-bottom: 2px solid rgba(184,148,90,0.25);
-}
-.table td {
-  border-bottom: 1px solid #f0ece4;
-  padding: 12px 14px;
-  text-align: left;
-  font-size: 13.5px;
-  vertical-align: middle;
+.contracts { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.contract {
+  container-type: inline-size;
+  border: 1px solid #e8e2d6;
   color: #2a2a2a;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
 }
-.table tr:last-child td { border-bottom: none; }
-.table tr:hover td { background: #fdfcf9; }
-
+.heading, .plan {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 14px 16px;
+}
+.heading { background: #f5f2ec; }
+.heading .checkboxLabel { font-size: 15px; }
+.progress, .planLabel { font-size: 12px; color: #6b5e45; }
+.unpaid { color: #965000; }
+.paid { color: #246747; }
+.overdue { color: #ae2f2f; }
+.overdueNotice {
+  margin: 0;
+  padding: 10px 16px;
+  color: #8a2020;
+  background: #fff5f5;
+  font-size: 13px;
+  line-height: 1.55;
+  word-break: keep-all;
+}
+.history { border-bottom: 1px solid #e8e2d6; }
+.history summary { padding: 12px 16px; font-weight: 600; cursor: pointer; }
+.history ul, .review ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 18rem;
+  overflow-y: auto;
+}
+.history li {
+  display: grid;
+  grid-template-columns: 6em 5em minmax(10em, 1fr) minmax(8em, auto) minmax(5em, auto);
+  align-items: center;
+  gap: 6px 10px;
+  border-top: 1px solid #f0ece4;
+  padding: 12px 16px;
+  font-size: 13px;
+}
+.history li[aria-current] {
+  background: #fdf7e9;
+  box-shadow: inset 3px 0 #b8945a;
+  outline-offset: -2px;
+}
+.chargePrice { text-align: right; font-variant-numeric: tabular-nums; }
+.marker { display: flex; flex-wrap: wrap; gap: 6px; justify-content: end; color: #76571c; }
+.planLabel { display: block; margin-bottom: 6px; }
+.preview { text-align: right; }
+.preview strong { display: block; margin-top: 4px; font-size: 15px; }
 .stepper { display: inline-flex; align-items: center; gap: 8px; }
 .stepper button {
-  width: 26px;
-  height: 26px;
-  border: 1px solid #e8e2d6;
+  width: 36px;
+  height: 36px;
+  border: 1px solid #dcd3c2;
   background: #fff;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 18px;
   transition: border-color 0.15s, background 0.15s;
 }
 .stepper button:hover:not(:disabled) { border-color: var(--primary,#b8945a); background: #fdfcf9; }
 .stepper span { width: 26px; text-align: center; font-weight: 700; font-size: 14px; }
-.maxText { margin-top: 4px; font-size: 11px; color: #696052; }
+.stepper small { color: #696052; font-size: 12px; }
+
+@container (max-width: 620px) {
+  .history li { grid-template-columns: minmax(0, 1fr) auto; }
+  .history li > :nth-child(2) { text-align: right; }
+  .marker { grid-column: 1 / -1; justify-content: start; }
+  .marker:empty { display: none; }
+  .progress { order: 1; width: 100%; }
+}
+@container (max-width: 400px) {
+  .heading, .plan, .history li, .history summary, .overdueNotice { padding: 12px; }
+  .history li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .history li > :nth-child(3) { grid-column: 1 / -1; }
+  .chargePrice { grid-column: 1 / -1; text-align: left; }
+  .plan { flex-direction: column; align-items: start; gap: 14px; }
+  .preview { text-align: left; max-width: 100%; }
+}
+
+.review { padding: 12px 12px 0; font-size: 13px; color: #34302a; }
+.review ul { margin-top: 8px; max-height: 9rem; }
+.review li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  padding: 8px 0;
+  border-top: 1px solid #e8e2d6;
+  overflow-wrap: anywhere;
+}
+.review .overdueNotice { padding: 8px 10px; }
 
 .footerBar {
   display: flex;
