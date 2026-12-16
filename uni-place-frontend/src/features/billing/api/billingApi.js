@@ -80,7 +80,7 @@ export const billingApi = {
     return payload?.data ?? payload;
   },
 
-  prepareMonthlyBatch: async (chargeIds, provider) => {
+  prepareMonthlyBatch: async (chargeIds, provider, expectedTotalPrice) => {
     const normalizedProvider = String(provider || '').trim().toUpperCase();
     if (!normalizedProvider) {
       throw new Error('결제 수단(provider)이 올바르지 않습니다.');
@@ -91,6 +91,7 @@ export const billingApi = {
         serviceGoodsId: MONTHLY_SERVICE_GOODS_ID,
         chargeIds,
         provider: normalizedProvider,
+        ...(expectedTotalPrice != null ? { expectedTotalPrice } : {}),
       });
       const payload = res?.data;
       if (payload?.success === false) {
@@ -103,7 +104,10 @@ export const billingApi = {
         e?.response?.data?.error?.message ||
         e?.message ||
         '일괄 결제 준비에 실패했습니다.';
-      throw new Error(message);
+      const error = new Error(message);
+      error.status = e?.response?.status;
+      error.errorCode = e?.response?.data?.errorCode;
+      throw error;
     }
   },
 };

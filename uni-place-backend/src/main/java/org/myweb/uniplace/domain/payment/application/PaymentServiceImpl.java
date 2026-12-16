@@ -32,8 +32,10 @@ import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.domain.entity.PaymentAttempt;
 import org.myweb.uniplace.domain.payment.domain.entity.PaymentIntent;
 import org.myweb.uniplace.domain.payment.domain.entity.PaymentIntentStatus;
+import org.myweb.uniplace.domain.payment.domain.entity.PaymentRefund;
 import org.myweb.uniplace.domain.payment.domain.entity.ServiceGoods;
 import org.myweb.uniplace.domain.payment.repository.PaymentIntentRepository;
+import org.myweb.uniplace.domain.payment.repository.PaymentRefundRepository;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
 import org.myweb.uniplace.domain.payment.repository.ServiceGoodsRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -58,7 +60,6 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -79,6 +80,7 @@ public class PaymentServiceImpl implements PaymentService {
 
     private final PaymentRepository paymentRepository;
     private final PaymentIntentRepository paymentIntentRepository;
+    private final PaymentRefundRepository paymentRefundRepository;
     private final PaymentGatewayFactory paymentGatewayFactory;
     private final PaymentAttemptService paymentAttemptService;
     private final OrderRepository orderRepository;
@@ -108,6 +110,10 @@ public class PaymentServiceImpl implements PaymentService {
         BigDecimal taxExScopeAmount = resolveTaxExScopeAmount(request.getTaxExScopeAmount(), target.totalPrice());
         BigDecimal taxScopeAmount = target.totalPrice().subtract(taxExScopeAmount);
         String idempotencyKey = blankToNull(request.getIdempotencyKey());
+        if (idempotencyKey != null && (idempotencyKey.length() > 100
+                || idempotencyKey.strip().toUpperCase(Locale.ROOT).startsWith(MONTHLY_BATCH_IDEMPOTENCY_PREFIX))) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
 
         Payment existingByTarget = paymentRepository
             .findOpenForPreparation(userId, target.targetType(), target.targetId())
@@ -115,6 +121,7 @@ public class PaymentServiceImpl implements PaymentService {
         if (existingByTarget != null) {
             checkCanReissue(existingByTarget);
             if (sameProvider(existingByTarget.getProvider(), requestedProvider)) {
+                validateSingleSelection(existingByTarget, target, requestedProvider);
                 return reissueReadyForExisting(existingByTarget, target.itemName());
             }
         }
@@ -124,6 +131,7 @@ public class PaymentServiceImpl implements PaymentService {
                 .findTopByUserIdAndIdempotencyKeyOrderByPaymentIdDesc(userId, idempotencyKey)
                 .orElse(null);
             if (existing != null) {
+                validateSingleSelection(existing, target, requestedProvider);
                 if (ST_PAID.equalsIgnoreCase(existing.getPaymentSt())) {
                     return buildPrepareResponse(existing);
                 }
@@ -157,6 +165,7 @@ public class PaymentServiceImpl implements PaymentService {
                     .findTopByUserIdAndIdempotencyKeyOrderByPaymentIdDesc(userId, idempotencyKey)
                     .orElse(null);
                 if (existing != null) {
+                    validateSingleSelection(existing, target, requestedProvider);
                     return buildPrepareResponse(existing);
                 }
             }
@@ -176,17 +185,20 @@ public class PaymentServiceImpl implements PaymentService {
         request.setProvider(requestedProvider);
 
         List<Integer> chargeIds = normalizeChargeIds(request.getChargeIds());
-        if (chargeIds.isEmpty()) {
+        BigDecimal expected = request.getExpectedTotalPrice();
+        if (chargeIds.isEmpty() || (expected != null && (expected.signum() < 0 || expected.stripTrailingZeros().scale() > 0))) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
-        List<MonthlyCharge> charges = new ArrayList<>();
+        // Approval and refund both lock payments first, then charges in ID order.
+        var history = paymentRepository.lockMonthlyBatches(userId, requestedProvider, chargeIds);
         List<Integer> payableChargeIds = new ArrayList<>();
         BigDecimal totalPrice = BigDecimal.ZERO;
 
         for (Integer chargeId : chargeIds) {
-            MonthlyCharge charge = monthlyChargeRepository.findById(chargeId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.BILLING_CHARGE_NOT_FOUND));
+            MonthlyCharge charge = monthlyChargeRepository.findForPaymentUpdate(chargeId)
+                .orElseThrow(() -> new BusinessException(expected == null
+                    ? ErrorCode.BILLING_CHARGE_NOT_FOUND : ErrorCode.PAYMENT_SELECTION_CHANGED));
 
             if (!contractRepository.existsByContractIdAndUser_UserId(charge.getContractId(), userId)) {
                 throw new BusinessException(ErrorCode.PAYMENT_ACCESS_DENIED);
@@ -200,35 +212,58 @@ public class PaymentServiceImpl implements PaymentService {
                 continue;
             }
 
-            if (charge.getPrice() == null) {
+            if (charge.getPrice() == null || charge.getPrice().signum() < 0 || charge.getPaymentId() != null) {
                 throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
             }
             totalPrice = totalPrice.add(charge.getPrice());
-            charges.add(charge);
             payableChargeIds.add(chargeId);
         }
 
-        if (charges.isEmpty()) {
+        if (expected != null && (payableChargeIds.size() != chargeIds.size() || expected.compareTo(totalPrice) != 0)) {
+            throw new BusinessException(ErrorCode.PAYMENT_SELECTION_CHANGED);
+        }
+        if (payableChargeIds.isEmpty()) {
             throw new BusinessException(ErrorCode.BILLING_CHARGE_ALREADY_PAID);
+        }
+        if (totalPrice.signum() == 0) {
+            throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
         }
 
         checkChargesUnderReview(userId, payableChargeIds);
         validateServiceGoodsMapping(request.getServiceGoodsId(), TARGET_TYPE_MONTHLY_CHARGE);
-        String idempotencyKey = MONTHLY_BATCH_IDEMPOTENCY_PREFIX
-            + requestedProvider
-            + ":"
-            + joinChargeIds(payableChargeIds);
         BigDecimal taxExScopeAmount = resolveTaxExScopeAmount(request.getTaxExScopeAmount(), totalPrice);
         BigDecimal taxScopeAmount = totalPrice.subtract(taxExScopeAmount);
-
-        Payment existing = paymentRepository
-            .findTopByUserIdAndIdempotencyKeyOrderByPaymentIdDesc(userId, idempotencyKey)
-            .orElse(null);
-        if (existing != null) {
-            if (ST_PAID.equalsIgnoreCase(existing.getPaymentSt())) {
-                return buildPrepareResponse(existing);
+        var previous = history.stream()
+            .filter(p -> normalizeChargeIds(parseMonthlyBatchChargeIds(p.getIdempotencyKey())).equals(payableChargeIds))
+            .findFirst().orElse(null);
+        String scope = requestedProvider;
+        if (previous != null) {
+            if (ST_CANCELLED.equalsIgnoreCase(previous.getPaymentSt()) && previous.getPaidAt() != null) {
+                requireFullRefund(previous);
+                // Keep the original key on the receipt. Only the immediately preceding payment identifies this cycle.
+                scope += "~" + previous.getPaymentId();
+            } else {
+                checkCanReissue(previous);
+                if (ST_PAID.equalsIgnoreCase(previous.getPaymentSt()) || previous.getTotalPrice().compareTo(totalPrice) != 0) {
+                    throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
+                }
+                PaymentPrepareResponse recent = recentBatchCheckout(previous);
+                return recent != null ? recent : reissueReadyForExisting(previous, "monthly-rent-batch");
             }
-            return reissueReadyForExisting(existing, "monthly-rent-batch");
+        }
+        String idempotencyKey = MONTHLY_BATCH_IDEMPOTENCY_PREFIX + scope + ":" + joinChargeIds(payableChargeIds);
+        if (idempotencyKey.length() > 100) throw new BusinessException(ErrorCode.PAYMENT_BATCH_TOO_LARGE);
+
+        // Another request may have committed while we waited on the first charge. Never lock
+        // a newly discovered payment here, as its approval can already be waiting on that charge.
+        Payment concurrent = paymentRepository.findByUserIdAndIdempotencyKey(userId, idempotencyKey).orElse(null);
+        if (concurrent != null) {
+            if (isMonthlyBatchPayment(concurrent) && sameProvider(concurrent.getProvider(), requestedProvider)
+                    && concurrent.getTotalPrice().compareTo(totalPrice) == 0) {
+                PaymentPrepareResponse recent = recentBatchCheckout(concurrent);
+                if (recent != null) return recent;
+            }
+            throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
         }
 
         Payment payment = Payment.builder()
@@ -244,24 +279,38 @@ public class PaymentServiceImpl implements PaymentService {
             .provider(request.getProvider())
             .merchantUid(IdGenerator.generate("PAY"))
             .idempotencyKey(idempotencyKey)
-            .targetId(charges.get(0).getChargeId())
+            .targetId(payableChargeIds.getFirst())
             .targetType(TARGET_TYPE_MONTHLY_CHARGE)
             .paymentSt(ST_READY)
             .build();
 
-        try {
-            paymentRepository.save(payment);
-        } catch (DataIntegrityViolationException e) {
-            Payment dup = paymentRepository
-                .findTopByUserIdAndIdempotencyKeyOrderByPaymentIdDesc(userId, idempotencyKey)
-                .orElse(null);
-            if (dup != null) {
-                return buildPrepareResponse(dup);
-            }
-            throw e;
-        }
-
+        paymentRepository.save(payment);
         return readyPayment(payment, "monthly-rent-batch", false);
+    }
+
+    private static void validateSingleSelection(Payment existing, PreparedTarget target, String provider) {
+        if (isMonthlyBatchPayment(existing) || !sameProvider(existing.getProvider(), provider)
+                || !target.targetType().equals(existing.getTargetType()) || !target.targetId().equals(existing.getTargetId())
+                || existing.getTotalPrice().compareTo(target.totalPrice()) != 0) {
+            throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
+        }
+    }
+
+    private void requireFullRefund(Payment payment) {
+        var totals = paymentRefundRepository.findTotals(List.of(payment.getPaymentId()), PaymentRefund.RefundSt.done);
+        if (totals.size() != 1 || totals.getFirst().getAmount() == null || payment.getCapturedPrice().signum() <= 0
+                || totals.getFirst().getAmount().compareTo(payment.getCapturedPrice()) != 0) {
+            throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
+        }
+    }
+
+    private PaymentPrepareResponse recentBatchCheckout(Payment payment) {
+        if (!ST_READY.equalsIgnoreCase(payment.getPaymentSt()) || payment.hasUnresolvedApproval()) return null;
+        var intent = paymentIntentRepository.findRecentCheckout(payment.getPaymentId()).orElse(null);
+        if (intent == null || intent.getIntentSt() != PaymentIntentStatus.READY_OK) return null;
+        var response = buildPrepareResponse(payment, intent);
+        return hasText(response.getRedirectPcUrl()) || hasText(response.getRedirectMobileUrl())
+            || hasText(response.getRedirectAppUrl()) ? response : null;
     }
 
     @Override
@@ -659,6 +708,9 @@ public class PaymentServiceImpl implements PaymentService {
         if (!MonthlyCharge.ST_UNPAID.equalsIgnoreCase(charge.getChargeSt())) {
             throw new BusinessException(ErrorCode.BILLING_CHARGE_ALREADY_PAID);
         }
+        if (charge.getPaymentId() != null || charge.getPrice() == null || charge.getPrice().signum() <= 0) {
+            throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
+        }
 
         checkChargesUnderReview(userId, List.of(charge.getChargeId()));
         return new PreparedTarget(
@@ -727,11 +779,7 @@ public class PaymentServiceImpl implements PaymentService {
 
     private static List<Integer> normalizeChargeIds(List<Integer> ids) {
         if (ids == null || ids.isEmpty()) return List.of();
-        LinkedHashSet<Integer> dedup = new LinkedHashSet<>();
-        for (Integer id : ids) {
-            if (id != null && id > 0) dedup.add(id);
-        }
-        return new ArrayList<>(dedup);
+        return ids.stream().filter(id -> id != null && id > 0).distinct().sorted().toList();
     }
 
     private static String joinChargeIds(List<Integer> ids) {
@@ -743,6 +791,10 @@ public class PaymentServiceImpl implements PaymentService {
             .findTopByPaymentIdOrderByPaymentIntentIdDesc(payment.getPaymentId())
             .orElse(null);
 
+        return buildPrepareResponse(payment, intent);
+    }
+
+    private PaymentPrepareResponse buildPrepareResponse(Payment payment, PaymentIntent intent) {
         RedirectUrls redirectUrls = parseRedirectUrls(intent);
 
         return PaymentPrepareResponse.builder()

@@ -314,6 +314,30 @@ To verify with synthetic accounts and MySQL, run from `uni-place-backend` with J
 bash gradlew test --tests '*PaymentDeliveryMySqlTest' --tests '*PartialRefundMySqlTest'
 ```
 
+## Monthly rent checkout and repayment
+
+Deploy Spring before the updated billing screen. The screen sends the selected unpaid rent
+IDs and their sum in whole won as `expectedTotalPrice` to `POST /api/payments/prepare/monthly-batch`.
+Spring locks the charges and calculates the amount from their stored prices. When a charge
+disappears, becomes ineligible for payment or the sum changes, the screen handles HTTP 409
+(`PAYMENT_SELECTION_CHANGED`) by refreshing the list and asking the tenant to select again.
+Clients that omit the amount still skip paid charges. A negative line or a zero total cannot
+start checkout.
+
+Repeated requests from the same tenant for the same provider and set of charges share the
+latest ready checkout for up to 30 seconds. A later request can renew that checkout. Once the
+payment has been fully refunded, a new payment references the previous payment ID in its key.
+The original receipt and refund records keep their IDs. Review unresolved approvals and
+payments with missing refund evidence before retrying. If the key would exceed the existing
+100-character column, split the selection into smaller groups (`PAYMENT_BATCH_TOO_LARGE`).
+
+Run these checks from the repository root with JDK 21, Docker and frontend dependencies installed.
+
+```bash
+(cd uni-place-backend && bash gradlew test --tests '*PaymentDeliveryMySqlTest' --tests '*PaymentServiceImplTest')
+(cd uni-place-frontend && npm test -- src/features/billing/pages/MyMonthlyCharges.test.jsx)
+```
+
 ## Kakao refund recovery
 
 Flyway V25 adds two nullable refund columns. Move refund traffic to the release that reads these columns

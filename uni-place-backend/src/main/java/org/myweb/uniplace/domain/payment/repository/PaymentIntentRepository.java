@@ -13,7 +13,13 @@ public interface PaymentIntentRepository extends JpaRepository<PaymentIntent, Lo
 
     Optional<PaymentIntent> findTopByPaymentIdOrderByPaymentIntentIdDesc(Integer paymentId);
 
-    Optional<PaymentIntent> findByPaymentIdAndProviderRefId(Integer paymentId, String providerRefId);
+    // Compare DATETIME to the same database clock that supplied its default.
+    @Query(value = """
+        select * from payment_intent
+        where payment_id = :id and created_at >= current_timestamp - interval 30 second
+        order by payment_intent_id desc limit 1
+        """, nativeQuery = true)
+    Optional<PaymentIntent> findRecentCheckout(@Param("id") Integer paymentId);
 
     List<PaymentIntent> findByPaymentIdAndIntentSt(Integer paymentId, PaymentIntentStatus intentSt);
 
