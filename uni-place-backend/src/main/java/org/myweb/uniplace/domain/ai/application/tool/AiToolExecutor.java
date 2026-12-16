@@ -2,6 +2,7 @@ package org.myweb.uniplace.domain.ai.application.tool;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.myweb.uniplace.domain.contract.domain.RentDueDates;
 import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
@@ -101,6 +102,12 @@ public class AiToolExecutor {
             period.plusMonths(1).atDay(1).atStartOfDay(), building, building);
         if (charges.size() > AiBillingReportQueries.MAX_ROWS || payments.size() > AiBillingReportQueries.MAX_ROWS) {
             return AiToolResponse.fail("BILLING_REPORT_TOO_LARGE");
+        }
+        for (var charge : charges) {
+            var day = (Integer) charge.remove("payment_day");
+            if ("rent".equalsIgnoreCase((String) charge.get("charge_type"))) {
+                charge.put("due_date", RentDueDates.forMonth(period, day));
+            }
         }
         return AiToolResponse.ok(List.of(), Map.of("charges", convertRows(charges), "payments", convertRows(payments)));
     }
