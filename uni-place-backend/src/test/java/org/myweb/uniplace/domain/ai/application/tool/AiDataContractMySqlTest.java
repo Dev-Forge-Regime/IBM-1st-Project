@@ -98,6 +98,7 @@ class AiDataContractMySqlTest {
             WHERE b.building_nm = ? ORDER BY r.room_id LIMIT 1
             """, Integer.class, deliveryBuilding);
         try (Connection connection = connection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("UPDATE contract SET payment_day=31 WHERE contract_id=1");
             statement.executeUpdate("""
                 INSERT INTO monthly_charge (charge_id, contract_id, charge_type, billing_dt, price, charge_st)
                 VALUES (931001, 1, 'rent', '2031-02', 2147483648, 'paid'),
@@ -148,6 +149,8 @@ class AiDataContractMySqlTest {
         @SuppressWarnings("unchecked")
         var payments = (List<Map<String, Object>>) result.getMeta().get("payments");
         assertThat(charges).extracting(row -> row.get("price")).containsExactly("2147483648", "0");
+        assertThat(charges.getFirst()).containsEntry("due_date", "2031-02-28").doesNotContainKey("payment_day");
+        assertThat(charges.getLast()).doesNotContainKeys("due_date", "payment_day");
         assertThat(payments).extracting(row -> row.get("payment_id")).containsExactlyInAnyOrder(931001, 931005);
         assertThat(payments).filteredOn(row -> row.get("payment_id").equals(931001)).singleElement()
             .satisfies(row -> assertThat(row).containsEntry("building_nm", deliveryBuilding)
