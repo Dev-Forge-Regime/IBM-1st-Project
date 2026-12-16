@@ -125,8 +125,9 @@ public class TossGateway implements PaymentGateway {
         if (!isApiSuccess(status)) {
             throw new PaymentGatewayException("TOSS", "TOSS_STATUS_FAILED", "toss status failed", status == null ? null : status.toString());
         }
-        String paymentKey = firstNonBlank(text(status, "paymentKey"), request.getProviderPaymentId());
-        if (!hasText(paymentKey) || !orderNo.equals(text(status, "orderId"))
+        String paymentKey = request.getProviderPaymentId();
+        if (!hasText(paymentKey) || !paymentKey.equals(text(status, "paymentKey"))
+                || !orderNo.equals(text(status, "orderId"))
                 || !Integer.toString(remaining).equals(text(status, "balanceAmount"))) {
             return PaymentGatewayRefundResponse.builder().success(false).build();
         }
@@ -138,10 +139,11 @@ public class TossGateway implements PaymentGateway {
 
         TossCancelResponse tossRes = client.cancel(paymentKey, cancelReq, request.getIdempotencyKey());
 
-        boolean success = ("CANCELED".equalsIgnoreCase(tossRes.getStatus())
-                || "PARTIAL_CANCELED".equalsIgnoreCase(tossRes.getStatus()))
+        int expectedBalance = remaining - cancelAmount;
+        String expectedStatus = expectedBalance == 0 ? "CANCELED" : "PARTIAL_CANCELED";
+        boolean success = expectedStatus.equalsIgnoreCase(tossRes.getStatus())
             && paymentKey.equals(tossRes.getPaymentKey()) && orderNo.equals(tossRes.getOrderId())
-            && tossRes.getBalanceAmount() != null && tossRes.getBalanceAmount() == remaining - cancelAmount;
+            && tossRes.getBalanceAmount() != null && tossRes.getBalanceAmount() == expectedBalance;
 
         return PaymentGatewayRefundResponse.builder()
             .success(success)

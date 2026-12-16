@@ -178,38 +178,16 @@ public class PaymentReconcileService {
             paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
             return;
         }
-        if (isApprovedStatus(normalized)) {
-            String orderId = firstNonBlank(text(payload, "orderNo"), text(payload, "orderId"));
+        boolean approved = isApprovedStatus(normalized);
+        if (approved || isCanceledStatus(normalized)) {
             String paymentKey = firstNonBlank(text(payload, "payToken"), text(payload, "paymentKey"));
-            String currency = text(payload, "currency");
-            BigDecimal captured = firstNonNull(decimal(payload, "amount"), decimal(payload, "totalAmount"));
-
-            if (!hasText(paymentKey)
-                || (payment.hasUnresolvedApproval() && (!hasText(orderId) || captured == null))
-                || (hasText(orderId) && !payment.getMerchantUid().equals(orderId))
-                || (captured != null && payment.getTotalPrice() != null && payment.getTotalPrice().compareTo(captured) != 0)
-                || (hasText(currency) && hasText(payment.getCurrency())
-                    && !payment.getCurrency().equalsIgnoreCase(currency))) {
-                markDisputed(payment, "TOSS_APPROVE_MISMATCH");
-                paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
-                return;
+            if (!matchesTossTransaction(payment, payload, paymentKey, approved, normalized)) {
+                rejectMismatch(payment, approved ? "TOSS_APPROVE_MISMATCH" : "TOSS_CANCEL_MISMATCH");
+            } else if (approved) {
+                settleApproved(payment, paymentKey, payment.getTotalPrice());
+            } else {
+                settleCanceled(payment);
             }
-
-            if (hasText(payment.getProviderPaymentId()) && !payment.getProviderPaymentId().equals(paymentKey)) {
-                markDisputed(payment, "PROVIDER_PAYMENT_ID_MISMATCH");
-                paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
-                return;
-            }
-
-            settleApproved(payment, paymentKey, captured == null ? payment.getTotalPrice() : captured);
-            return;
-        }
-
-        if (isCanceledStatus(normalized)) {
-            payment.markCanceled();
-            paymentRepository.save(payment);
-            paymentOrders.cancel(payment);
-            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
             return;
         }
 
@@ -246,13 +224,10 @@ public class PaymentReconcileService {
         NaverHistoryResponse.HistoryItem cancel = findSuccessfulHistory(payload, "03", "04");
         if (cancel != null) {
             if (matchesNaverTransaction(payment, lookupId, cancel)) {
-                payment.markCanceled();
-                paymentRepository.save(payment);
-                paymentOrders.cancel(payment);
+                settleCanceled(payment);
             } else {
-                markDisputed(payment, "NAVER_CANCEL_MISMATCH");
+                rejectMismatch(payment, "NAVER_CANCEL_MISMATCH");
             }
-            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
             return;
         }
 
@@ -272,7 +247,7 @@ public class PaymentReconcileService {
     }
 
     private void reconcileKakao(Payment payment, int requestedCount) {
-        String tid = resolveKakaoTid(payment);
+        String tid = providerReference(payment);
         if (!hasText(tid)) {
             handleUnresolved(payment, requestedCount, "KAKAO_TID_EMPTY");
             return;
@@ -303,31 +278,31 @@ public class PaymentReconcileService {
             paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
             return;
         }
-        if (isKakaoApprovedStatus(normalized)) {
-            if (!matchesKakaoApproval(payment, payload, tid)
-                || (payment.hasUnresolvedApproval() && (!hasText(payload.getPartnerOrderId())
-                    || payload.getAmount() == null || payload.getAmount().getTotal() == null))) {
-                markDisputed(payment, "KAKAO_APPROVE_MISMATCH");
-                paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
-                return;
+        boolean approved = isKakaoApprovedStatus(normalized);
+        if (approved || isCanceledStatus(normalized)) {
+            if (!matchesKakaoTransaction(payment, payload, tid, approved, normalized)) {
+                rejectMismatch(payment, approved ? "KAKAO_APPROVE_MISMATCH" : "KAKAO_CANCEL_MISMATCH");
+            } else if (approved) {
+                settleApproved(payment, tid, payment.getTotalPrice());
+            } else {
+                settleCanceled(payment);
             }
-
-            BigDecimal captured = payload.getAmount() != null && payload.getAmount().getTotal() != null
-                ? BigDecimal.valueOf(payload.getAmount().getTotal())
-                : payment.getTotalPrice();
-            settleApproved(payment, tid, captured);
-            return;
-        }
-
-        if (isCanceledStatus(normalized)) {
-            payment.markCanceled();
-            paymentRepository.save(payment);
-            paymentOrders.cancel(payment);
-            paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
             return;
         }
 
         handleUnresolved(payment, requestedCount, "KAKAO_STATUS_" + normalized);
+    }
+
+    private void rejectMismatch(Payment payment, String reason) {
+        markDisputed(payment, reason);
+        paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
+    }
+
+    private void settleCanceled(Payment payment) {
+        payment.markCanceled();
+        paymentRepository.save(payment);
+        paymentOrders.cancel(payment);
+        paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
     }
 
     private void handleUnresolved(Payment payment, int requestedCount, String reason) {
@@ -496,10 +471,7 @@ public class PaymentReconcileService {
         return payment.getTotalPrice().compareTo(BigDecimal.valueOf(item.getTotalPayAmount())) == 0;
     }
 
-    private String resolveKakaoTid(Payment payment) {
-        if (payment == null) {
-            return null;
-        }
+    private String providerReference(Payment payment) {
         String lookup = firstNonBlank(payment.getProviderPaymentId(), payment.getApprovalLookupRef());
         if (hasText(lookup)) {
             return lookup;
@@ -513,20 +485,52 @@ public class PaymentReconcileService {
         return intent.getProviderRefId();
     }
 
-    private static boolean matchesKakaoApproval(Payment payment, KakaoOrderResponse payload, String tid) {
-        if (payment == null || payload == null) {
+    private boolean matchesTossTransaction(Payment payment, JsonNode payload, String key, boolean approved, String status) {
+        String merchant = payment.getMerchantUid();
+        String expectedKey = providerReference(payment);
+        // Toss ready can store the merchant order number until the payment key is issued.
+        boolean placeholder = !hasText(payment.getProviderPaymentId()) && merchant.equals(expectedKey);
+        if (!merchant.equals(firstNonBlank(text(payload, "orderNo"), text(payload, "orderId")))
+                || (payload.hasNonNull("orderId") && !merchant.equals(text(payload, "orderId")))
+                || (payload.hasNonNull("paymentKey") && !java.util.Objects.equals(key, text(payload, "paymentKey")))
+                || (hasText(expectedKey) && !placeholder && !expectedKey.equals(key))
+                || (!isUncapturedFailure(status) && !hasText(key))) {
             return false;
         }
-        if (hasText(payload.getTid()) && !payload.getTid().equals(tid)) {
-            return false;
-        }
-        if (hasText(payload.getPartnerOrderId()) && !payload.getPartnerOrderId().equals(payment.getMerchantUid())) {
-            return false;
-        }
-        if (payload.getAmount() != null && payload.getAmount().getTotal() != null && payment.getTotalPrice() != null) {
-            return payment.getTotalPrice().compareTo(BigDecimal.valueOf(payload.getAmount().getTotal())) == 0;
-        }
-        return true;
+        String currency = text(payload, "currency");
+        BigDecimal total = payment.getTotalPrice();
+        return (!hasText(currency) || payment.getCurrency().equalsIgnoreCase(currency))
+            && (!approved || payload.hasNonNull("amount") || payload.hasNonNull("totalAmount"))
+            && matchesAmount(payload, "amount", total) && matchesAmount(payload, "totalAmount", total)
+            && (isUncapturedFailure(status) || matchesAmount(payload, "balanceAmount", approved ? total : BigDecimal.ZERO));
+    }
+
+    private static boolean matchesAmount(JsonNode payload, String field, BigDecimal expected) {
+        if (!payload.hasNonNull(field)) return true;
+        BigDecimal actual = decimal(payload, field);
+        return actual != null && expected.compareTo(actual) == 0;
+    }
+
+    private static boolean matchesKakaoTransaction(Payment payment, KakaoOrderResponse payload, String tid,
+                                                     boolean approved, String status) {
+        BigDecimal total = payment.getTotalPrice();
+        return tid.equals(payload.getTid()) && payment.getMerchantUid().equals(payload.getPartnerOrderId())
+            && (!approved || payload.getAmount() != null)
+            && matchesAmount(payload.getAmount(), total)
+            && (isUncapturedFailure(status) || (matchesAmount(payload.getCancelAvailableAmount(), approved ? total : BigDecimal.ZERO)
+                && matchesAmount(payload.getCanceledAmount(), approved ? BigDecimal.ZERO : total)));
+    }
+
+    private static boolean matchesAmount(KakaoOrderResponse.Amount amount, BigDecimal expected) {
+        return amount == null || (amount.getTotal() != null && expected.compareTo(BigDecimal.valueOf(amount.getTotal())) == 0);
+    }
+
+    // No funds were captured in an abandoned checkout. Its balance need not be a refund balance.
+    private static boolean isUncapturedFailure(String status) {
+        return switch (status) {
+            case "ABORTED", "EXPIRED", "USER_CANCEL", "QUIT_PAYMENT", "FAIL_PAYMENT" -> true;
+            default -> false;
+        };
     }
 
     private static String text(JsonNode node, String field) {
@@ -594,10 +598,6 @@ public class PaymentReconcileService {
             }
         }
         return null;
-    }
-
-    private static BigDecimal firstNonNull(BigDecimal first, BigDecimal second) {
-        return first != null ? first : second;
     }
 
     private void notifyAdmins(String code, String message, String senderId, Integer paymentId, String urlPath) {
