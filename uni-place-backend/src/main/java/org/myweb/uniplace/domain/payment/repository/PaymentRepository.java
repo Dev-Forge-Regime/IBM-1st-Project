@@ -91,10 +91,22 @@ public interface PaymentRepository extends JpaRepository<Payment, Integer> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<Payment> findTopByUserIdAndIdempotencyKeyOrderByPaymentIdDesc(String userId, String idempotencyKey);
 
+    Optional<Payment> findByUserIdAndIdempotencyKey(String userId, String idempotencyKey);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+        select p from Payment p where p.userId = :userId and p.provider = :provider
+        and p.targetType = 'monthly_charge' and p.targetId in :ids and p.idempotencyKey like 'MCB:%'
+        order by p.paymentId desc
+        """)
+    List<Payment> lockMonthlyBatches(@Param("userId") String userId, @Param("provider") String provider,
+                                     @Param("ids") List<Integer> ids);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
         select p from Payment p where p.userId = :userId and p.targetType = :type and p.targetId = :id
         and p.paymentSt in ('ready', 'pending', 'disputed')
+        and (:type <> 'monthly_charge' or p.idempotencyKey is null or p.idempotencyKey not like 'MCB:%')
         order by case when p.paymentSt = 'disputed' or p.approvalRequestedAt is not null then 0 else 1 end, p.paymentId desc limit 1
         """)
     Optional<Payment> findOpenForPreparation(@Param("userId") String userId, @Param("type") String type,

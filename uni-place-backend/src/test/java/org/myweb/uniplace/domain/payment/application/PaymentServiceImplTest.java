@@ -214,14 +214,14 @@ class PaymentServiceImplTest {
             .pgReadyJson("{\"ok\":true}")
             .build();
 
-        given(monthlyChargeRepository.findById(201)).willReturn(Optional.of(chargeA));
-        given(monthlyChargeRepository.findById(301)).willReturn(Optional.of(chargeB));
+        given(monthlyChargeRepository.findForPaymentUpdate(201)).willReturn(Optional.of(chargeA));
+        given(monthlyChargeRepository.findForPaymentUpdate(301)).willReturn(Optional.of(chargeB));
         given(contractRepository.existsByContractIdAndUser_UserId(300, userId)).willReturn(true);
         given(contractRepository.existsByContractIdAndUser_UserId(400, userId)).willReturn(true);
         given(contractRepository.findById(300)).willReturn(Optional.of(contract(300, ContractStatus.active)));
         given(contractRepository.findById(400)).willReturn(Optional.of(contract(400, ContractStatus.approved)));
         given(serviceGoodsRepository.findById(2)).willReturn(Optional.of(goods));
-        given(paymentRepository.findTopByUserIdAndIdempotencyKeyOrderByPaymentIdDesc(userId, "MCB:KAKAO:201,301"))
+        given(paymentRepository.findByUserIdAndIdempotencyKey(userId, "MCB:KAKAO:201,301"))
             .willReturn(Optional.empty());
         given(paymentGatewayFactory.get("KAKAO")).willReturn(paymentGateway);
         given(paymentGateway.ready(any(PaymentGatewayReadyRequest.class))).willReturn(ready);
