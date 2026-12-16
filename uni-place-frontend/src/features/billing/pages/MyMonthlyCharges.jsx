@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import Modal from '../../../shared/components/Modal/Modal';
 import { formatMoney } from '../../../shared/utils/formatMoney';
-import { currentSeoulMonth } from '../../../shared/utils/seoulMonth';
+import { currentSeoulDate } from '../../../shared/utils/seoulMonth';
 import PaymentOptionPanel from '../../payment/components/PaymentOptionPanel';
 import { contractApi } from '../../contract/api/contractApi';
 import { billingApi } from '../api/billingApi';
@@ -15,6 +15,7 @@ const CONTRACT_FILTERS = [
 ];
 
 const BILLING_FILTERS = [
+  { key: 'upcoming', label: '납부 예정' },
   { key: 'unpaid', label: '미납내역' },
   { key: 'paid', label: '결제 완료' },
   { key: 'overdue', label: '연체 내역' },
@@ -125,22 +126,43 @@ function toStatusKey(contractStatus) {
   return 'ended';
 }
 
-function summarizeContract(contract, charges, currentMonth) {
+function rentProgress(contract, rentCharges, today, paidMonths) {
+  if (rentCharges.length && rentCharges.every((charge) => charge.hasDeadline)) {
+    const months = (rows) => new Set(rows.map((row) => row.billingDt)).size;
+    const due = rentCharges.filter((row) => row.dueDate <= today);
+    return {
+      totalMonths: months(rentCharges),
+      scheduledMonths: months(due),
+      outstanding: months(due.filter((row) => row.status === 'unpaid')),
+      prepaid: months(rentCharges.filter((row) => row.status === 'paid' && row.dueDate > today)),
+    };
+  }
+  // Older responses have only a billing month.
   const start = contractMonth(contract.contractStart);
   const end = contractMonth(contract.contractEnd);
   const totalMonths = start == null || end == null ? 0 : Math.max(0, end - start + 1);
-  const scheduledMonths = totalMonths ? Math.max(0, Math.min(totalMonths, currentMonth - start + 1)) : 0;
+  const scheduledMonths = totalMonths ? Math.max(0, Math.min(totalMonths, contractMonth(today) - start + 1)) : 0;
+  return {
+    totalMonths, scheduledMonths,
+    outstanding: Math.min(rentCharges.filter((row) => row.status === 'unpaid').length, Math.max(0, scheduledMonths - paidMonths)),
+    prepaid: Math.max(0, paidMonths - scheduledMonths),
+  };
+}
 
+function summarizeContract(contract, charges, today) {
   const rentCharges = sortByBillingDtAsc(
     (charges ?? [])
       .filter((c) => String(c?.chargeType || '').toLowerCase() === 'rent' &&
         (c.contractId == null || String(c.contractId) === String(contract.contractId)))
       .map((charge) => {
         const status = String(charge.chargeSt || '').toLowerCase();
+        const hasDeadline = contractMonth(charge.dueDate) != null && charge.dueDate.slice(0, 7) === charge.billingDt;
         return {
           chargeId: nonnegativeInteger(charge.chargeId),
           billingDt: /^\d{4}-(0[1-9]|1[0-2])$/.test(charge.billingDt) ? charge.billingDt : null,
           dueDate: charge.dueDate,
+          hasDeadline,
+          upcoming: hasDeadline && status === 'unpaid' && charge.dueDate > today,
           price: nonnegativeInteger(charge.price),
           status: Object.hasOwn(CHARGE_STATES, status) ? status : 'unknown',
         };
@@ -155,6 +177,7 @@ function summarizeContract(contract, charges, currentMonth) {
     .map((charge) => charge.billingDt)).size;
   const payableCharges = rentCharges.filter((charge) => charge.status === 'unpaid');
   const overdueCharges = rentCharges.filter((charge) => charge.status === 'overdue');
+  const { totalMonths, scheduledMonths, outstanding, prepaid } = rentProgress(contract, rentCharges, today, paidMonths);
 
   let statusKey = 'paid';
   let statusLabel = '완납';
@@ -164,14 +187,14 @@ function summarizeContract(contract, charges, currentMonth) {
   } else if (overdueCharges.length > 0) {
     statusKey = 'overdue';
     statusLabel = `연체(${overdueCharges.length})`;
-  } else if (payableCharges.length > 0 && paidMonths < scheduledMonths) {
+  } else if (outstanding > 0) {
     statusKey = 'unpaid';
-    statusLabel = `미납(${Math.min(payableCharges.length, scheduledMonths - paidMonths)})`;
-  } else if (paidMonths > scheduledMonths) {
+    statusLabel = `미납(${outstanding})`;
+  } else if (prepaid > 0) {
     statusKey = 'paid';
-    statusLabel = `선납(${paidMonths - scheduledMonths})`;
+    statusLabel = `선납(${prepaid})`;
   } else if (payableCharges.length) {
-    statusKey = 'unpaid';
+    statusKey = 'upcoming';
     statusLabel = '다음 납부 예정';
   } else if (paidMonths !== rentCharges.length) {
     statusKey = 'unknown';
@@ -246,7 +269,9 @@ function RentCard({ row, notice, onSelect, onStep }) {
                   ref={current ? focusNotice : undefined}
                 >
                   <strong>{charge.billingDt || '청구월 미확인'}</strong>
-                  <span className={styles[charge.status]}>{CHARGE_STATES[charge.status] || '상태 미확인'}</span>
+                  <span className={styles[charge.upcoming ? 'upcoming' : charge.status]}>
+                    {charge.upcoming ? '납부 예정' : CHARGE_STATES[charge.status] || '상태 미확인'}
+                  </span>
                   <span>납부기한 {charge.dueDate || '미확인'}</span>
                   <span className={styles.chargePrice}>청구 {formatMoney(charge.price, 'KRW', '금액 미확인')}</span>
                   <span className={styles.marker}>
@@ -262,7 +287,7 @@ function RentCard({ row, notice, onSelect, onStep }) {
       )}
       <div className={styles.plan}>
         <div>
-          <span className={styles.planLabel}>미납 월세 납부 횟수 · 오래된 순</span>
+          <span className={styles.planLabel}>월세 납부 횟수 · 오래된 순</span>
           <div className={styles.stepper}>
             <button type="button" aria-label={`${row.room} 납부 횟수 줄이기`}
               disabled={row.payPlan === 0} onClick={() => onStep(-1)}>−</button>
@@ -328,10 +353,10 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
       );
       if (activeLoad.current !== request) return;
       const chargeMap = new Map(chargeResults);
-      const { year, month } = currentSeoulMonth();
+      const today = currentSeoulDate();
 
       setRows(contracts.map((contract) => {
-        const row = summarizeContract(contract, chargeMap.get(contract.contractId), year * 12 + month);
+        const row = summarizeContract(contract, chargeMap.get(contract.contractId), today);
         return { ...row, selected: row.maxPlan > 0 && String(row.contractId) === focusId };
       }));
     } catch (e) {

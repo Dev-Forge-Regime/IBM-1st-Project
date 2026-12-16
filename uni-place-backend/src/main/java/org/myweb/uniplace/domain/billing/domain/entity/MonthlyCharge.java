@@ -2,6 +2,7 @@ package org.myweb.uniplace.domain.billing.domain.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.myweb.uniplace.domain.contract.domain.RentDueDates;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -75,11 +76,9 @@ public class MonthlyCharge {
     }
 
     public LocalDate rentDueDate(Integer paymentDay) {
-        if (!"rent".equalsIgnoreCase(chargeType) || billingDt == null
-                || paymentDay == null || paymentDay < 1 || paymentDay > 31) return null;
+        if (!"rent".equalsIgnoreCase(chargeType) || billingDt == null) return null;
         try {
-            var month = YearMonth.parse(billingDt);
-            return month.atDay(Math.min(paymentDay, month.lengthOfMonth()));
+            return RentDueDates.forMonth(YearMonth.parse(billingDt), paymentDay);
         } catch (DateTimeParseException invalidMonth) {
             return null;
         }

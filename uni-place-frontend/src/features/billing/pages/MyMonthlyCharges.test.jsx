@@ -75,6 +75,39 @@ test.each([
   expect(screen.getByText(`미납(${due})`)).toBeVisible();
 });
 
+test.each([
+  ['2024-02-28T14:59:59Z', 0, '다음 납부 예정', '납부 예정'],
+  ['2024-02-28T15:00:00Z', 1, '미납(1)', '미납'],
+])('counts actual payment dates and separates upcoming rent at Seoul midnight %s', async (instant, due, status, detail) => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(instant));
+  contractApi.myContracts.mockResolvedValue([{
+    ...contract(1), contractStart: '2024-02-15', contractEnd: '2024-04-14',
+  }]);
+  billingApi.listByContract.mockResolvedValue([
+    { ...charge(1, '02', 30000), dueDate: '2024-02-29' },
+    { ...charge(2, '03', 30000), dueDate: '2024-03-31' },
+  ]);
+  showNotice('contractId=1&chargeId=1');
+  expect(await screen.findByText(`2개월 / 예정 ${due} / 납입 0`)).toBeVisible();
+  expect(screen.getByText(status)).toBeVisible();
+  expect(screen.getByText('알림 청구').closest('li')).toHaveTextContent(detail);
+  expect(screen.getByLabelText('가온 101호 월세 선택')).not.toBeChecked();
+  fireEvent.click(screen.getByLabelText('미납내역'));
+  expect(Boolean(screen.queryByText(status))).toBe(due === 1);
+});
+
+test('a paid future month does not hide an unpaid month that is due', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2024-02-01T01:00:00Z'));
+  billingApi.listByContract.mockResolvedValue([
+    { ...charge(1, '01', 31000), dueDate: '2024-01-31' },
+    { ...charge(2, '02', 30000, 'paid'), dueDate: '2024-02-29' },
+  ]);
+  showPage();
+  expect(await screen.findByText('미납(1)')).toBeVisible();
+});
+
 test('sends the exact oldest unpaid rents and displayed total across contracts', async () => {
   contractApi.myContracts.mockResolvedValue([contract(1), contract(2, 'ended'), contract(3, 'cancelled')]);
   billingApi.listByContract.mockImplementation(async (id) => id === 1 ? [

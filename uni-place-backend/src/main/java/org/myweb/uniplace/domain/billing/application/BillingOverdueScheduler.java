@@ -8,6 +8,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
+import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
 import org.myweb.uniplace.domain.notification.application.NotificationFactory;
@@ -36,7 +37,11 @@ public class BillingOverdueScheduler {
     @Scheduled(cron = "${billing.notice-cron:0 0 0 * * *}", zone = "Asia/Seoul")
     public void checkOverdueAndNotify() {
         LocalDate today = LocalDate.now(bookingClock);
-        String through = YearMonth.from(today.plusDays(3)).toString();
+        LocalDate reminder = today.plusDays(3);
+        // A tenant need not open the billing page. Never backfill historical debt from this job.
+        prepareInvoices(today);
+        prepareInvoices(reminder);
+        String through = YearMonth.from(reminder).toString();
         int after = 0;
         List<Integer> ids;
         do {
@@ -53,6 +58,36 @@ public class BillingOverdueScheduler {
         } while (ids.size() == PAGE_SIZE);
     }
 
+    private void prepareInvoices(LocalDate due) {
+        int day = due.getDayOfMonth();
+        int lastDay = day == due.lengthOfMonth() ? 31 : day;
+        YearMonth month = YearMonth.from(due);
+        int after = 0;
+        List<Integer> ids;
+        do {
+            ids = contracts.findMissingRentInvoices(after, RentSchedule.BILLABLE, Contract.RentType.monthly_rent,
+                    due, day, lastDay, month.toString(), PageRequest.of(0, PAGE_SIZE));
+            for (Integer id : ids) {
+                try {
+                    transactions.executeWithoutResult(tx -> prepareInvoice(id, due));
+                } catch (RuntimeException failure) {
+                    log.error("Rent invoice failed for contract {} due {}", id, due, failure);
+                }
+                after = id;
+            }
+        } while (ids.size() == PAGE_SIZE);
+    }
+
+    void prepareInvoice(Integer id, LocalDate due) {
+        var contract = contracts.lockForBilling(id).orElse(null);
+        if (contract == null) return;
+        var charge = RentSchedule.invoiceFor(contract, YearMonth.from(due));
+        if (charge == null || !due.equals(charge.rentDueDate(contract.getPaymentDay()))) return;
+        if (!charges.existsByContractIdAndBillingDtAndChargeType(id, charge.getBillingDt(), charge.getChargeType())) {
+            charges.save(charge);
+        }
+    }
+
     void checkCharge(Integer id, LocalDate today) {
         var charge = charges.findForPaymentUpdate(id).orElse(null);
         if (charge == null || !MonthlyCharge.ST_UNPAID.equalsIgnoreCase(charge.getChargeSt())
@@ -62,7 +97,8 @@ public class BillingOverdueScheduler {
                 || contract.getContractSt() == ContractStatus.requested) return;
 
         LocalDate due = charge.rentDueDate(contract.getPaymentDay());
-        if (due == null || (today.isBefore(due) && !today.plusDays(3).equals(due))) return;
+        if (!RentSchedule.covers(contract, due) || charge.getPrice().signum() <= 0
+                || (today.isBefore(due) && !today.plusDays(3).equals(due))) return;
         if (charges.hasDuplicateRentMonth(List.of(id))) return;
         String month = charge.getBillingDt().replace("-", "년 ") + "월";
         String code;

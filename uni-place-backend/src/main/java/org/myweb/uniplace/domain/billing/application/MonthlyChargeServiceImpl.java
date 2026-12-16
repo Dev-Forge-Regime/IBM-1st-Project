@@ -7,7 +7,6 @@ import org.myweb.uniplace.domain.billing.api.dto.response.MonthlyChargeResponse;
 import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
-import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
@@ -60,7 +59,7 @@ public class MonthlyChargeServiceImpl implements MonthlyChargeService {
         if (userId == null || userId.isBlank() || contractId == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
-        // Both manual creation and the first tenant visit lock the same parent before checking for gaps.
+        // The reminder job, manual creation and the first visit all lock the parent before checking for gaps.
         Contract contract = contractRepository.findByContractIdAndUser_UserId(contractId, userId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_ACCESS_DENIED));
         var charges = new ArrayList<>(monthlyChargeRepository.findByContractIdOrderByBillingDtDesc(contractId));
@@ -86,21 +85,15 @@ public class MonthlyChargeServiceImpl implements MonthlyChargeService {
     private void ensureMonthlyRentCharges(Contract contract, List<MonthlyCharge> charges) {
         var start = contract.getContractStart();
         var end = contract.getContractEnd();
-        if (start == null || end == null || start.isAfter(end) || contract.getRentPrice() == null
-                || contract.getContractSt() == ContractStatus.cancelled
-                || contract.getContractSt() == ContractStatus.requested) return;
+        if (start == null || end == null || start.isAfter(end)) return;
 
         var existing = charges.stream().filter(c -> "rent".equalsIgnoreCase(c.getChargeType()))
                 .map(MonthlyCharge::getBillingDt).collect(Collectors.toSet());
         YearMonth last = YearMonth.from(end);
         for (YearMonth month = YearMonth.from(start); !month.isAfter(last); month = month.plusMonths(1)) {
             if (existing.contains(month.toString())) continue;
-            charges.add(monthlyChargeRepository.save(MonthlyCharge.builder()
-                    .contractId(contract.getContractId())
-                    .chargeType("rent")
-                    .billingDt(month.toString())
-                    .price(contract.getRentPrice())
-                    .build()));
+            var invoice = RentSchedule.invoiceFor(contract, month);
+            if (invoice != null) charges.add(monthlyChargeRepository.save(invoice));
         }
     }
 }
