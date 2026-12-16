@@ -8,6 +8,7 @@ import java.util.Base64;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
@@ -18,9 +19,13 @@ import org.myweb.uniplace.domain.payment.api.dto.request.PaymentApproveRequest;
 import org.myweb.uniplace.domain.payment.api.dto.request.PaymentPrepareMonthlyBatchRequest;
 import org.myweb.uniplace.domain.payment.api.dto.request.PaymentPrepareRequest;
 import org.myweb.uniplace.domain.payment.api.dto.request.PaymentRefundRequest;
+import org.myweb.uniplace.domain.payment.api.dto.response.PaymentPrepareResponse;
 import org.myweb.uniplace.domain.payment.application.gateway.PaymentGateway;
 import org.myweb.uniplace.domain.payment.application.gateway.PaymentGatewayFactory;
 import org.myweb.uniplace.domain.payment.application.gateway.dto.PaymentGatewayApproveResponse;
+import org.myweb.uniplace.domain.payment.application.gateway.dto.PaymentGatewayReadyRequest;
+import org.myweb.uniplace.domain.payment.application.gateway.dto.PaymentGatewayReadyResponse;
+import org.myweb.uniplace.domain.payment.application.gateway.dto.PaymentGatewayRefundRequest;
 import org.myweb.uniplace.domain.payment.application.gateway.dto.PaymentGatewayRefundResponse;
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.KakaoPayClient;
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoOrderResponse;
@@ -29,6 +34,7 @@ import org.myweb.uniplace.domain.payment.application.gateway.naver.dto.NaverHist
 import org.myweb.uniplace.domain.payment.application.gateway.toss.TossClient;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
+import org.myweb.uniplace.global.security.JwtProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -48,6 +54,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {
@@ -65,6 +72,7 @@ class PaymentDeliveryMySqlTest {
 
     @Autowired JdbcTemplate jdbc;
     @Autowired MockMvc mvc;
+    @Autowired JwtProvider jwt;
     @Autowired ObjectMapper json;
     @Autowired RefundService refunds;
     @Autowired PaymentService payments;
@@ -448,6 +456,226 @@ class PaymentDeliveryMySqlTest {
             Integer.class, payment)).containsExactly(98103, 98104);
         assertThat(payments.approve("user1", approval).getPaymentSt()).isEqualTo("paid");
         verify(gateway).approve(any());
+    }
+
+    @Test
+    void aRefundedBatchCanBePaidAgainWithoutReusingTheRefundedPayment() throws Exception {
+        addCharges(98401, "2042-01", "2042-02");
+        int original = 98400;
+        jdbc.update("""
+            insert into payment (payment_id, user_id, service_goods_id, target_type, target_id, total_price,
+                                 captured_price, provider, provider_payment_id, merchant_uid, payment_st, paid_at, idempotency_key)
+            values (?, 'user1', 2, 'monthly_charge', 98402, 100, 100, 'NAVER', 'paid-98400', 'merchant-98400',
+                    'paid', now(), 'MCB:NAVER:98402,98401')
+            """, original);
+        jdbc.update("update monthly_charge set charge_st='paid', payment_id=? where charge_id in (98401,98402)", original);
+        var gateway = batchGateway();
+        var refund = new PaymentRefundRequest();
+        refund.setPaymentId(original);
+        refund.setRefundPrice(BigDecimal.valueOf(30));
+        refunds.refund("user1", refund);
+        assertThatThrownBy(() -> prepareBatch(98401, 98402)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.BILLING_CHARGE_ALREADY_PAID));
+        refund.setRefundPrice(null);
+        refunds.refund("user1", refund);
+
+        var one = new AtomicReference<PaymentPrepareResponse>();
+        var two = new AtomicReference<PaymentPrepareResponse>();
+        concurrently(() -> one.set(prepareBatch(98402, 98401)), () -> two.set(prepareBatch(98401, 98402, 98401)));
+        int next = one.get().getPaymentId();
+        assertThat(next).isNotEqualTo(original);
+        assertThat(two.get().getPaymentId()).isEqualTo(next);
+        assertThat(two.get().getRedirectPcUrl()).isEqualTo(one.get().getRedirectPcUrl()).isNotBlank();
+        verify(gateway).ready(any());
+        assertThat(jdbc.queryForObject("select count(*) from payment_intent where payment_id=?", Integer.class, next)).isOne();
+        assertThat(jdbc.queryForObject("select idempotency_key from payment where payment_id=?", String.class, original))
+            .isEqualTo("MCB:NAVER:98402,98401");
+        assertThat(jdbc.queryForObject("select sum(refund_price) from payment_refund where payment_id=? and refund_st='done'",
+            Integer.class, original)).isEqualTo(100);
+        assertThatThrownBy(() -> payments.retry("user1", original)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_ALREADY_CANCELED));
+        payments.cancelFromCallback(original, "merchant-98400");
+        assertThat(state(next)).isEqualTo("ready");
+
+        var approval = new PaymentApproveRequest();
+        approval.setPaymentId(next);
+        approval.setPgToken("paid-" + next);
+        when(gateway.approve(any())).thenReturn(PaymentGatewayApproveResponse.builder()
+            .gatewayStatus("SUCCESS").providerPaymentId("paid-" + next).merchantUid(one.get().getMerchantUid())
+            .currency("KRW").capturedPrice(BigDecimal.valueOf(100)).build());
+        payments.approve("user1", approval);
+        assertThat(jdbc.queryForList("select charge_id from monthly_charge where payment_id=? and charge_st='paid' order by charge_id",
+            Integer.class, next)).containsExactly(98401, 98402);
+        assertThat(state(original)).isEqualTo("cancelled");
+        refund.setPaymentId(next);
+        refunds.refund("user1", refund);
+        int third = prepareBatch(98401, 98402).getPaymentId();
+        assertThat(third).isNotIn(original, next);
+        assertThat(state(next)).isEqualTo("cancelled");
+        assertThat(state(third)).isEqualTo("ready");
+        verify(gateway, times(2)).ready(any());
+    }
+
+    @Test
+    void singleChargePreparationNeverReusesABatchOrAnotherChargesKey() {
+        addCharges(98403, "2042-03", "2042-04");
+        var gateway = batchGateway();
+        var batch = prepareBatch(98403, 98404);
+        var single = new PaymentPrepareRequest();
+        single.setServiceGoodsId(2);
+        single.setChargeId(98403);
+        single.setProvider("NAVER");
+        single.setIdempotencyKey("single-98403");
+        var first = payments.prepare("user1", single);
+        assertThat(first.getPaymentId()).isNotEqualTo(batch.getPaymentId());
+        assertThat(jdbc.queryForObject("select total_price from payment where payment_id=?", Integer.class, first.getPaymentId()))
+            .isEqualTo(40);
+        single.setChargeId(98404);
+        assertThatThrownBy(() -> payments.prepare("user1", single)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_INVALID_TARGET));
+        single.setIdempotencyKey(" mcb:NAVER:98403,98404 ");
+        assertThatThrownBy(() -> payments.prepare("user1", single)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.BAD_REQUEST));
+        verify(gateway, times(2)).ready(any());
+    }
+
+    @Test
+    void concurrentFirstBatchUsesOneCheckoutForTheSameSetOfCharges() throws Exception {
+        addCharges(98405, "2042-05", "2042-06");
+        var gateway = batchGateway();
+        var first = new AtomicReference<PaymentPrepareResponse>();
+        var second = new AtomicReference<PaymentPrepareResponse>();
+        concurrently(() -> first.set(prepareBatch(98405, 98406)), () -> second.set(prepareBatch(98406, 98405)));
+        assertThat(first.get().getPaymentId()).isEqualTo(second.get().getPaymentId());
+        assertThat(first.get().getProviderRefId()).isEqualTo(second.get().getProviderRefId());
+        verify(gateway).ready(any());
+    }
+
+    @Test
+    void staleAmountOrPaidChargeRequiresANewSelectionBeforeContactingTheProvider() throws Exception {
+        addCharges(98407, "2042-07", "2042-08");
+        String token = "Bearer " + jwt.createAccessToken("user1", "user");
+        String path = "/payments/prepare/monthly-batch";
+        String payload = """
+            {"serviceGoodsId":2,"provider":"NAVER","chargeIds":[98407,98408],"expectedTotalPrice":100}
+            """;
+        jdbc.update("update monthly_charge set price=50 where charge_id=98407");
+        mvc.perform(post(path).header("Authorization", token).contentType("application/json").content(payload))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PAYMENT_SELECTION_CHANGED"));
+        jdbc.update("update monthly_charge set charge_st='paid' where charge_id=98407");
+        jdbc.update("update monthly_charge set price=100 where charge_id=98408");
+        mvc.perform(post(path).header("Authorization", token).contentType("application/json").content(payload))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PAYMENT_SELECTION_CHANGED"));
+        assertThat(jdbc.queryForObject("select count(*) from payment where target_type='monthly_charge' and target_id in (98407,98408)",
+            Integer.class)).isZero();
+        verifyNoInteractions(gateways);
+
+        var gateway = batchGateway();
+        String refreshed = payload.replace("98407,", "");
+        mvc.perform(post(path).header("Authorization", token).contentType("application/json").content(refreshed))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.paymentSt").value("ready"));
+        // Legacy clients may still send a selection with already paid charges.
+        var same = prepareBatch(98407, 98408);
+        assertThat(same.getPaymentSt()).isEqualTo("ready");
+        verify(gateway).ready(any());
+    }
+
+    @Test
+    void cancellationWithoutAConfirmedFullRefundDoesNotOpenAnotherCheckout() {
+        addCharges(98409, "2042-09", "2042-10");
+        jdbc.update("""
+            insert into payment (user_id, service_goods_id, target_type, target_id, total_price,
+                                 captured_price, provider, merchant_uid, payment_st, paid_at, idempotency_key)
+            values ('user1', 2, 'monthly_charge', 98409, 100, 100, 'NAVER', 'unverified-batch',
+                    'cancelled', now(), 'MCB:98409,98410')
+            """);
+        jdbc.update("""
+            insert into payment_refund (payment_id, refund_price, refund_st)
+            select payment_id, 100, 'requested' from payment where merchant_uid='unverified-batch'
+            """);
+        assertThatThrownBy(() -> prepareBatch(98409, 98410)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_REVIEW_REQUIRED));
+        verifyNoInteractions(gateways);
+    }
+
+    @Test
+    void onlyRecentReadyCheckoutsAreShared() {
+        addCharges(98411, "2042-11", "2042-12");
+        var gateway = batchGateway();
+        doReturn(
+            PaymentGatewayReadyResponse.builder().providerRefId("old-checkout").redirectPcUrl("https://fixture.invalid/old").build(),
+            PaymentGatewayReadyResponse.builder().providerRefId("new-checkout").redirectPcUrl("https://fixture.invalid/new").build())
+            .when(gateway).ready(any());
+        var first = prepareBatch(98411, 98412);
+        assertThat(prepareBatch(98412, 98411).getProviderRefId()).isEqualTo("old-checkout");
+        jdbc.update("update payment_intent set created_at=current_timestamp - interval 1 minute where payment_id=?", first.getPaymentId());
+        var fresh = prepareBatch(98411, 98412);
+        assertThat(fresh.getPaymentId()).isEqualTo(first.getPaymentId());
+        assertThat(fresh.getProviderRefId()).isEqualTo("new-checkout");
+        verify(gateway, times(2)).ready(any());
+    }
+
+    @Test
+    void zeroTotalAndNegativeLinesCannotStartACheckout() {
+        addCharges(98413, "2045-01", "2045-02");
+        jdbc.update("update monthly_charge set price=0 where charge_id=98413");
+        var single = new PaymentPrepareRequest();
+        single.setServiceGoodsId(2);
+        single.setChargeId(98413);
+        single.setProvider("NAVER");
+        assertThatThrownBy(() -> payments.prepare("user1", single)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_INVALID_TARGET));
+        assertThatThrownBy(() -> prepareBatch(98413)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_INVALID_TARGET));
+        jdbc.update("update monthly_charge set price=-10 where charge_id=98413");
+        assertThatThrownBy(() -> prepareBatch(98413, 98414)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_INVALID_TARGET));
+        verifyNoInteractions(gateways);
+    }
+
+    @Test
+    void anOversizedBatchIsRejectedBeforeAProviderOrDatabaseWrite() {
+        Integer[] ids = new Integer[16];
+        for (int offset = 0; offset < ids.length; offset++) {
+            ids[offset] = 98500 + offset;
+            jdbc.update("""
+                insert into monthly_charge (charge_id, contract_id, charge_type, billing_dt, price, charge_st)
+                values (?, 1, 'rent', ?, 100, 'unpaid')
+                """, ids[offset], java.time.YearMonth.of(2043, 1).plusMonths(offset).toString());
+        }
+        assertThatThrownBy(() -> prepareBatch(ids)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_BATCH_TOO_LARGE));
+        verifyNoInteractions(gateways);
+        assertThat(jdbc.queryForObject("select count(*) from payment where target_type='monthly_charge' and target_id=98500",
+            Integer.class)).isZero();
+    }
+
+    private void addCharges(int first, String month, String nextMonth) {
+        jdbc.update("""
+            insert into monthly_charge (charge_id, contract_id, charge_type, billing_dt, price, charge_st)
+            values (?, 1, 'rent', ?, 40, 'unpaid'), (?, 1, 'rent', ?, 60, 'unpaid')
+            """, first, month, first + 1, nextMonth);
+    }
+
+    private PaymentGateway batchGateway() {
+        var gateway = mock(PaymentGateway.class);
+        when(gateways.get("NAVER")).thenReturn(gateway);
+        when(gateway.ready(any())).thenAnswer(call -> {
+            int payment = call.<PaymentGatewayReadyRequest>getArgument(0).getPaymentId();
+            return PaymentGatewayReadyResponse.builder().providerRefId("ref-" + payment)
+                .redirectPcUrl("https://fixture.invalid/pay/" + payment).build();
+        });
+        when(gateway.refund(any())).thenAnswer(call -> PaymentGatewayRefundResponse.builder().success(true)
+            .confirmedRefundPrice(call.<PaymentGatewayRefundRequest>getArgument(0).getRefundPrice()).build());
+        return gateway;
+    }
+
+    private PaymentPrepareResponse prepareBatch(Integer... ids) {
+        var batch = new PaymentPrepareMonthlyBatchRequest();
+        batch.setChargeIds(List.of(ids));
+        batch.setServiceGoodsId(2);
+        batch.setProvider("NAVER");
+        return payments.prepareMonthlyChargeBatch("user1", batch);
     }
 
     @Test
