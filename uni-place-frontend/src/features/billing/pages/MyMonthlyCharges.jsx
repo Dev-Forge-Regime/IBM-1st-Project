@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import Modal from '../../../shared/components/Modal/Modal';
 import { formatMoney } from '../../../shared/utils/formatMoney';
+import { currentSeoulMonth } from '../../../shared/utils/seoulMonth';
 import PaymentOptionPanel from '../../payment/components/PaymentOptionPanel';
 import { contractApi } from '../../contract/api/contractApi';
 import { billingApi } from '../api/billingApi';
@@ -58,27 +59,11 @@ function hasText(value) {
   return value !== null && value !== undefined && String(value).trim() !== '';
 }
 
-function parseDate(value) {
-  if (!value) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-function toMonthStart(date) {
-  return new Date(date.getFullYear(), date.getMonth(), 1);
-}
-
-function monthDiff(start, end) {
-  return (
-    (end.getFullYear() - start.getFullYear()) * 12 +
-    (end.getMonth() - start.getMonth())
-  );
-}
-
-function monthRangeInclusive(start, end) {
-  if (!start || !end) return 0;
-  const diff = monthDiff(toMonthStart(start), toMonthStart(end));
-  return diff >= 0 ? diff + 1 : 0;
+// Spring LocalDate values are calendar dates. Converting them to a browser time
+// can move the first of a month into the preceding month.
+function contractMonth(value) {
+  const parts = /^(\d{4})-(0[1-9]|1[0-2])-\d{2}$/.exec(value);
+  return parts ? Number(parts[1]) * 12 + Number(parts[2]) : null;
 }
 
 function nonnegativeInteger(value) {
@@ -127,14 +112,11 @@ function toStatusKey(contractStatus) {
   return 'ended';
 }
 
-function summarizeContract(contract, charges, now) {
-  const contractStart = parseDate(contract?.contractStart);
-  const contractEnd = parseDate(contract?.contractEnd);
-  const totalMonths = monthRangeInclusive(contractStart, contractEnd);
-
-  const elapsedMonthsRaw =
-    contractStart && now ? monthDiff(toMonthStart(contractStart), toMonthStart(now)) + 1 : 0;
-  const scheduledMonths = Math.max(0, Math.min(totalMonths, elapsedMonthsRaw));
+function summarizeContract(contract, charges, currentMonth) {
+  const start = contractMonth(contract.contractStart);
+  const end = contractMonth(contract.contractEnd);
+  const totalMonths = start == null || end == null ? 0 : Math.max(0, end - start + 1);
+  const scheduledMonths = totalMonths ? Math.max(0, Math.min(totalMonths, currentMonth - start + 1)) : 0;
 
   const rentCharges = sortByBillingDtAsc(
     (charges ?? []).filter((c) => String(c?.chargeType || '').toLowerCase() === 'rent')
@@ -229,10 +211,10 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
       );
       if (activeLoad.current !== request) return;
       const chargeMap = new Map(chargeResults);
-      const now = new Date();
+      const { year, month } = currentSeoulMonth();
 
       setRows(contracts.map((contract) => {
-        const row = summarizeContract(contract, chargeMap.get(contract.contractId), now);
+        const row = summarizeContract(contract, chargeMap.get(contract.contractId), year * 12 + month);
         return { ...row, selected: row.maxPlan > 0 && Number(row.contractId) === Number(focusId) };
       }));
     } catch (e) {
