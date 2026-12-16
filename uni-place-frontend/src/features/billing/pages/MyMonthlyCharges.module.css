@@ -51,9 +51,9 @@
   font-size: 14px;
   transition: border-color 0.15s, background 0.15s;
 }
-.stepper button:hover { border-color: var(--primary,#b8945a); background: #fdfcf9; }
+.stepper button:hover:not(:disabled) { border-color: var(--primary,#b8945a); background: #fdfcf9; }
 .stepper span { width: 26px; text-align: center; font-weight: 700; font-size: 14px; }
-.maxText { margin-top: 4px; font-size: 11px; color: #9a9080; }
+.maxText { margin-top: 4px; font-size: 11px; color: #696052; }
 
 .footerBar {
   display: flex;
@@ -78,7 +78,8 @@
   text-transform: uppercase;
   transition: background 0.2s, transform 0.15s;
 }
-.payBtn:hover { background: var(--primary,#b8945a); transform: translateY(-1px); }
+.payBtn:hover:not(:disabled) { background: var(--primary,#b8945a); transform: translateY(-1px); }
+.wrap button:disabled { opacity: .55; cursor: not-allowed; }
 .payBtn:active { transform: scale(0.97); }
 
 .stateBox {
@@ -90,6 +91,10 @@
   font-size: 13.5px;
 }
 .errorBox {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   border-left: 3px solid #c03030;
   background: #fff5f5;
   color: #8a2020;
@@ -98,21 +103,6 @@
 }
 
 .modalBody { display: flex; flex-direction: column; gap: 12px; }
-.modalAmount { font-size: 15px; color: #1a1a1a; font-weight: 600; }
-.kakaoBtn {
-  border: 0;
-  background: #fee500;
-  color: #2e2e2e;
-  font-weight: 800;
-  padding: 11px 16px;
-  cursor: pointer;
-  font-size: 13.5px;
-  font-family: inherit;
-  transition: filter 0.15s;
-}
-.kakaoBtn:hover { filter: brightness(0.96); }
-.kakaoBtn:disabled { opacity: 0.55; cursor: not-allowed; }
-
 .refreshMiniBtn {
   border: 1px solid #e8e2d6;
   background: #fff;
@@ -124,17 +114,3 @@
   font-family: inherit;
 }
 .refreshMiniBtn:hover { border-color: var(--primary,#b8945a); color: var(--primary,#b8945a); }
-
-.qrList { display: grid; gap: 12px; margin-top: 6px; }
-.qrCard {
-  border: 1px solid #e8e2d6;
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  background: #fdfcf9;
-}
-.qrTitle { font-size: 12.5px; color: #484848; font-weight: 600; }
-.qrImage { width: 230px; height: 230px; object-fit: contain; }
-.qrLink { color: var(--primary,#b8945a); text-decoration: none; font-size: 12.5px; font-weight: 700; }
