@@ -281,6 +281,13 @@ export function resolveNotificationPath(item) {
   const raw = item?.urlPath;
 
   const normalized = normalizeFromRawPath(raw, item);
+  // Older rent notifications stored the charge ID only in targetId.
+  if (
+    ['BILL_REMINDER', 'BILL_DUE_TODAY', 'BILL_OVERDUE'].includes(code) &&
+    (!normalized || normalized === '/me?tab=myroom&sub=rent-payment')
+  ) {
+    return withQuery('/me', { tab: 'myroom', sub: 'rent-payment', chargeId: item?.targetId });
+  }
   if (normalized && normalized !== '/') return normalized;
 
   // urlPath 없을 때 code 기반 fallback
