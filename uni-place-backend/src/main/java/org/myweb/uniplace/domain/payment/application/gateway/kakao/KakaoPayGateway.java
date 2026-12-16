@@ -125,11 +125,10 @@ public class KakaoPayGateway implements PaymentGateway {
 
         Integer canceled = kakaoRes.getApproved_cancel_amount() == null ? null : kakaoRes.getApproved_cancel_amount().getTotal();
         Integer available = kakaoRes.getCancel_available_amount() == null ? null : kakaoRes.getCancel_available_amount().getTotal();
-        boolean success = ("CANCEL_PAYMENT".equalsIgnoreCase(kakaoRes.getStatus())
-                || "PART_CANCEL_PAYMENT".equalsIgnoreCase(kakaoRes.getStatus())
-                || "CANCEL".equalsIgnoreCase(kakaoRes.getStatus()))
+        int expectedBalance = remaining - cancelAmount;
+        boolean success = matchesRefundStatus(kakaoRes.getStatus(), expectedBalance)
             && request.getProviderPaymentId().equals(kakaoRes.getTid())
-            && canceled != null && canceled == cancelAmount && available != null && available == remaining - cancelAmount;
+            && canceled != null && canceled == cancelAmount && available != null && available == expectedBalance;
 
         return PaymentGatewayRefundResponse.builder()
             .success(success)
@@ -162,6 +161,12 @@ public class KakaoPayGateway implements PaymentGateway {
             .filter(action -> request.getIdempotencyKey().equals(action.getPayload())).toList();
         return actions.size() == 1 && "CANCEL".equals(actions.getFirst().getActionType())
             && hasText(actions.getFirst().getAid()) && Objects.equals(amount, actions.getFirst().getAmount());
+    }
+
+    private static boolean matchesRefundStatus(String status, int remaining) {
+        return remaining == 0
+            ? "CANCEL_PAYMENT".equalsIgnoreCase(status) || "CANCEL".equalsIgnoreCase(status)
+            : "PART_CANCEL_PAYMENT".equalsIgnoreCase(status);
     }
 
     private boolean hasTotal(KakaoOrderResponse.Amount amount, int total) {

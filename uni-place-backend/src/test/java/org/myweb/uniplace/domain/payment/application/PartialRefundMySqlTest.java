@@ -313,6 +313,50 @@ class PartialRefundMySqlTest {
     }
 
     @Test
+    void tossNeverRedirectsARefundToADifferentProviderTransaction() throws Exception {
+        int id = 98614;
+        addOrder(id);
+        jdbc.update("update payment set provider='TOSS', provider_payment_id='expected-token' where payment_id=?", id);
+        var toss = mock(TossClient.class);
+        var properties = new TossProperties();
+        properties.setSecret_key("synthetic-toss-key");
+        when(gateways.get("TOSS")).thenReturn(new TossGateway(toss, properties, json));
+        String order = jdbc.queryForObject("select merchant_uid from payment where payment_id=?", String.class, id);
+        when(toss.getByOrderId(order)).thenReturn(json.readTree("""
+            {"paymentKey":"different-token","orderId":"%s","balanceAmount":1000}
+            """.formatted(order)));
+        ownerRefund(id, 300).andExpect(status().isBadGateway());
+        verify(toss, never()).cancel(any(), any(), any());
+        assertThat(refunds(id)).isEmpty();
+        assertThat(orderState(id)).isEqualTo("paid");
+    }
+
+    @Test
+    void providerCancellationStatusMustMatchTheRemainingBalance() {
+        var toss = mock(TossClient.class);
+        var properties = new TossProperties();
+        properties.setSecret_key("synthetic-toss-key");
+        var tossGateway = new TossGateway(toss, properties, json);
+        when(toss.getByOrderId("fixture-order")).thenReturn(json.readTree("""
+            {"paymentKey":"fixture-token","orderId":"fixture-order","balanceAmount":700}
+            """));
+        for (int amount : List.of(300, 700)) {
+            var request = PaymentGatewayRefundRequest.builder().paymentId(98613).providerPaymentId("fixture-token")
+                .orderNo("fixture-order").refundPrice(BigDecimal.valueOf(amount)).refundablePrice(BigDecimal.valueOf(700))
+                .originalTotalPrice(BigDecimal.valueOf(1000)).idempotencyKey("fixture-refund-key").build();
+            when(toss.cancel(any(), any(), any())).thenReturn(json.readValue("""
+                {"paymentKey":"fixture-token","orderId":"fixture-order","status":"%s","balanceAmount":%d}
+                """.formatted(amount == 700 ? "PARTIAL_CANCELED" : "CANCELED", 700 - amount), TossCancelResponse.class));
+            when(kakao.cancel(any())).thenReturn(json.readValue("""
+                {"tid":"fixture-token","status":"%s","approved_cancel_amount":{"total":%d},"cancel_available_amount":{"total":%d}}
+                """.formatted(amount == 700 ? "PART_CANCEL_PAYMENT" : "CANCEL_PAYMENT", amount, 700 - amount),
+                KakaoCancelResponse.class));
+            assertThat(tossGateway.refund(request).isSuccess()).isFalse();
+            assertThat(kakaoGateway.refund(request).isSuccess()).isFalse();
+        }
+    }
+
+    @Test
     void providerAdaptersRequireEvidenceOfTheSpecificPartialCancellation() {
         var request = PaymentGatewayRefundRequest.builder().paymentId(98605).providerPaymentId("fixture-token")
             .orderNo("fixture-order").refundPrice(BigDecimal.valueOf(300)).refundablePrice(BigDecimal.valueOf(1000))

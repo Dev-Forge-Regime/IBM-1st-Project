@@ -104,13 +104,28 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
     private Void ingestWebhook(String provider, JsonNode event, String payload, String merchantUid,
                                String providerRefId) {
         Payment payment = findPayment(provider, merchantUid, providerRefId);
-        if (payment == null) {
+        if (payment == null || !payment.isAwaitingApproval()) {
             return null;
         }
 
         PaymentIntent latest = paymentIntentRepository.findTopByPaymentIdOrderByPaymentIntentIdDesc(payment.getPaymentId())
             .orElse(null);
-        PaymentIntent intent = resolveIntent(payment.getPaymentId(), provider, providerRefId, latest);
+        // A late delivery for an older checkout must not displace the current one.
+        String expected = payment.getProviderPaymentId();
+        if (!hasText(expected) && latest != null) {
+            expected = latest.getProviderRefId();
+            // Toss ready can return a checkout URL before a payment key is assigned.
+            if ("TOSS".equals(provider) && payment.getMerchantUid().equals(expected)) expected = null;
+        }
+        if (hasText(expected) && hasText(providerRefId) && !expected.equals(providerRefId)) {
+            return null;
+        }
+        PaymentIntent intent = latest != null ? latest : PaymentIntent.builder()
+            .paymentId(payment.getPaymentId())
+            .provider(provider)
+            .intentSt(PaymentIntentStatus.RETURNED)
+            .providerRefId(blankToNull(providerRefId))
+            .build();
         if (event.equals(readJson(intent.getReturnedParamsJson()))) {
             return null;
         }
@@ -119,28 +134,6 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         paymentIntentRepository.save(intent);
         paymentReconcileService.triggerFromWebhook(payment.getPaymentId());
         return null;
-    }
-
-    private PaymentIntent resolveIntent(Integer paymentId, String provider, String providerRefId, PaymentIntent latest) {
-        if (latest != null && (!hasText(providerRefId) || providerRefId.equals(latest.getProviderRefId()))) {
-            return latest;
-        }
-        if (hasText(providerRefId)) {
-            PaymentIntent existing = paymentIntentRepository
-                .findByPaymentIdAndProviderRefId(paymentId, providerRefId)
-                .orElse(null);
-            if (existing != null) {
-                return existing;
-            }
-        }
-
-        return PaymentIntent.builder()
-            .paymentId(paymentId)
-            .provider(provider)
-            .intentSt(PaymentIntentStatus.RETURNED)
-            .providerRefId(blankToNull(providerRefId))
-            .returnedParamsJson(null)
-            .build();
     }
 
     private Payment findPayment(String provider, String merchantUid, String providerRefId) {

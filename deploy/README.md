@@ -298,6 +298,16 @@ GROUP BY payment_st;
 The reconciler checks the provider and updates the payment and all linked charges in one transaction. Review
 disputed payments against the provider's history.
 
+For Toss and Kakao, an approval lookup must identify the order and transaction and include the original
+amount. A cancellation for another order or transaction, or a reported total or remaining refund balance
+that contradicts the result, leaves the order and inventory unchanged. Review these payments in
+`disputed` before opening another checkout. Notifications for a superseded checkout reference do not
+replace the current checkout or spend its retry allowance.
+
+Toss refunds must use the stored transaction key and match the order lookup. A full refund must leave
+zero available, and a partial refund must leave the expected positive balance. For Kakao, keep the
+pending receipt if the response disagrees with the balance and follow the recovery checks below.
+
 To verify with synthetic accounts and MySQL, run from `uni-place-backend` with JDK 21 and Docker.
 
 ```bash

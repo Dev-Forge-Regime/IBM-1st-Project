@@ -204,6 +204,103 @@ class PaymentDeliveryMySqlTest {
     }
 
     @Test
+    void lateNotificationsNeverReplaceTheActiveCheckoutReferenceOrSpendItsBudget() throws Exception {
+        int id = 98013;
+        addPayment(id);
+        jdbc.update("""
+            insert into payment_intent (payment_id, provider, intent_st, provider_ref_id)
+            values (?, 'TOSS', 'CANCELED', 'old-token'), (?, 'TOSS', 'READY_OK', 'token-98013')
+            """, id, id);
+        deliver(event(id, "PAY_COMPLETE").replace("token-98013", "old-token"));
+        deliver(event(id, "UPDATED").replace("token-98013", "unknown-token"));
+        assertThat(state(id)).isEqualTo("ready");
+        assertThat(attempts(id, "requested")).isZero();
+        assertThat(jdbc.queryForList("select provider_ref_id from payment_intent where payment_id=? order by payment_intent_id",
+            String.class, id)).containsExactly("old-token", "token-98013");
+        verifyNoInteractions(gateways, toss);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"TOSS", "KAKAO"})
+    void conflictingCancellationCannotReleaseReservedInventory(String provider) throws Exception {
+        boolean isToss = provider.equals("TOSS");
+        int start = isToss ? 98200 : 98220;
+        for (int offset = 0; offset < 5; offset++) {
+            int id = start + offset;
+            addPayment(id);
+            jdbc.update("update payment set provider=?, provider_payment_id=? where payment_id=?", provider, "token-" + id, id);
+            jdbc.update("""
+                insert into product_building_stock (prod_id, building_id, stock)
+                values (1, 1, 3) on duplicate key update stock=3
+                """);
+            jdbc.update("""
+                insert into order_items (order_id, prod_id, building_id, order_quantity, order_price)
+                values (?, 1, 1, 2, 100)
+                """, id);
+            String order = offset == 0 ? "another-order" : "merchant-" + id;
+            String ref = offset == 1 ? "another-token" : "token-" + id;
+            int total = offset == 2 ? 150 : 100;
+            int balance = offset == 3 ? 20 : 0;
+            if (isToss) {
+                when(toss.getByOrderId("merchant-" + id)).thenReturn(json.readTree("""
+                    {"status":"CANCELED","orderId":"%s","paymentKey":"%s","totalAmount":%d,"balanceAmount":%d}
+                    """.formatted(order, ref, total, balance)));
+            } else {
+                when(kakao.order(any())).thenReturn(json.readValue("""
+                    {"status":"CANCEL_PAYMENT","partner_order_id":"%s","tid":"%s","amount":{"total":%d},
+                     "canceled_amount":{"total":100},"cancel_available_amount":{"total":%d}}
+                    """.formatted(order, ref, total, balance), KakaoOrderResponse.class));
+            }
+
+            reconcile.triggerFromWebhook(id);
+            reconcile.triggerFromWebhook(id);
+            boolean verified = offset == 4;
+            assertThat(state(id)).as("payment %s", id).isEqualTo(verified ? "cancelled" : "disputed");
+            assertThat(orderState(id)).isEqualTo(verified ? "cancelled" : "ordered");
+            assertThat(attempts(id, "requested")).isOne();
+            assertThat(jdbc.queryForObject("select stock from product_building_stock where prod_id=1 and building_id=1", Integer.class))
+                .isEqualTo(verified ? 5 : 3);
+        }
+    }
+
+    @Test
+    void tossCheckoutCanAcquireItsFirstPaymentKeyFromAVerifiedLookup() throws Exception {
+        int id = 98014;
+        addPayment(id);
+        jdbc.update("""
+            insert into payment_intent (payment_id, provider, intent_st, provider_ref_id)
+            values (?, 'TOSS', 'READY_OK', 'merchant-98014')
+            """, id);
+        when(toss.getByOrderId("merchant-" + id)).thenReturn(json.readTree("""
+            {"status":"DONE","paymentKey":"token-98014","orderId":"merchant-98014","totalAmount":100,"balanceAmount":100}
+            """));
+        deliver(event(id, "UPDATED"));
+        assertThat(orderState(id)).isEqualTo("paid");
+        assertThat(jdbc.queryForObject("select provider_payment_id from payment where payment_id=?", String.class, id))
+            .isEqualTo("token-98014");
+        assertThat(jdbc.queryForObject("select count(*) from payment_intent where payment_id=?", Integer.class, id)).isOne();
+    }
+
+    @Test
+    void aCheckoutWithoutACapturedAmountCannotBeSettledForTheRequestedPrice() throws Exception {
+        addPayment(98015);
+        when(toss.getByOrderId("merchant-98015")).thenReturn(json.readTree("""
+            {"status":"DONE","paymentKey":"token-98015","orderId":"merchant-98015"}
+            """));
+        addPayment(98016);
+        jdbc.update("update payment set provider='KAKAO', provider_payment_id='token-98016' where payment_id=98016");
+        when(kakao.order(any())).thenReturn(json.readValue("""
+            {"status":"SUCCESS_PAYMENT","tid":"token-98016","partner_order_id":"merchant-98016"}
+            """, KakaoOrderResponse.class));
+        for (int id : List.of(98015, 98016)) {
+            reconcile.triggerFromWebhook(id);
+            assertThat(state(id)).isEqualTo("disputed");
+            assertThat(orderState(id)).isEqualTo("ordered");
+            assertThat(attempts(id, "approved")).isZero();
+        }
+    }
+
+    @Test
     void naverFullCancellationAfterApprovalWinsRegardlessOfListOrder() throws Exception {
         int id = 98006;
         addPayment(id);
