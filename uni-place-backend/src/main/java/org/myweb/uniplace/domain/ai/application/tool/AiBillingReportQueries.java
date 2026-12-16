@@ -6,7 +6,7 @@ final class AiBillingReportQueries {
 
     static final String CHARGES = """
         SELECT b.building_nm, r.room_no, u.user_nm, mc.charge_id,
-               mc.billing_dt, mc.charge_type, mc.price, mc.charge_st
+               mc.billing_dt, mc.charge_type, mc.price, mc.charge_st, c.payment_day
         FROM monthly_charge mc
         JOIN contract c ON c.contract_id = mc.contract_id
         JOIN rooms r ON r.room_id = c.room_id
