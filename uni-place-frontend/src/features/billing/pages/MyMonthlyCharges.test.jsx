@@ -48,8 +48,21 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   window.history.replaceState(null, '', '/');
+});
+
+test.each([
+  ['2024-01-31T14:59:59Z', 1],
+  ['2024-01-31T15:00:00Z', 2],
+])('uses contract calendar dates and the Seoul billing month at %s', async (instant, due) => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(instant));
+  billingApi.listByContract.mockResolvedValue([charge(1, '01', 31000), charge(2, '02', 30000)]);
+  showPage();
+  expect(await screen.findByText(`12개월 / 예정 ${due} / 납입 0`)).toBeVisible();
+  expect(screen.getByText(`미납(${due})`)).toBeVisible();
 });
 
 test('sends the exact oldest unpaid rents and displayed total across contracts', async () => {

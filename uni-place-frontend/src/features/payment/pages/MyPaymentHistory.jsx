@@ -1,6 +1,7 @@
 // features/payment/pages/MyPaymentHistory.jsx
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { formatMoney } from '../../../shared/utils/formatMoney';
+import { currentSeoulMonth, SEOUL } from '../../../shared/utils/seoulMonth';
 import { documentDownloadMessage, downloadDocument, isDocumentDownload } from '../../chat/api/downloadDocument';
 import { paymentApi } from '../api/paymentApi';
 import styles from './MyPaymentHistory.module.css';
@@ -38,8 +39,6 @@ const TYPE_OPTIONS = [
   { value: 'order', label: '룸서비스' },
 ];
 
-const SEOUL = 'Asia/Seoul';
-const monthFormatter = new Intl.DateTimeFormat('ko-KR', { timeZone: SEOUL, year: 'numeric', month: 'numeric' });
 const dateParts = { timeZone: SEOUL, year: 'numeric', month: 'numeric', day: 'numeric' };
 const paymentDateFormat = new Intl.DateTimeFormat('ko-KR', { ...dateParts, hour: '2-digit', minute: '2-digit' });
 const paymentDetailDateFormat = new Intl.DateTimeFormat('ko-KR', {
@@ -60,14 +59,6 @@ function formatPaymentDate(value, formatter, fallback) {
   const seoulTime = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}+09:00`;
   const timestamp = Date.parse(seoulTime);
   return Number.isFinite(timestamp) ? formatter.format(timestamp) : fallback;
-}
-
-function currentSeoulMonth() {
-  const parts = monthFormatter.formatToParts();
-  return {
-    year: Number(parts.find((part) => part.type === 'year').value),
-    month: Number(parts.find((part) => part.type === 'month').value),
-  };
 }
 
 function getPaymentAmount(payment, kind) {
