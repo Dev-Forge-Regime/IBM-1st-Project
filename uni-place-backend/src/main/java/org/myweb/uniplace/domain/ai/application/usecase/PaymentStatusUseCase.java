@@ -2,6 +2,7 @@ package org.myweb.uniplace.domain.ai.application.usecase;
 
 import java.time.Instant;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -10,6 +11,7 @@ import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
+import org.myweb.uniplace.domain.payment.application.PaymentTargets;
 import org.myweb.uniplace.domain.payment.application.query.PaymentAmountReader;
 import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
@@ -53,7 +55,7 @@ public class PaymentStatusUseCase extends AbstractForwardUseCase {
         facts.put("paymentId", payment.getPaymentId());
         facts.put("paymentSt", payment.getPaymentSt());
         facts.put("billingMonth", transactionMonth != null ? transactionMonth.toString() : null);
-        facts.put("chargeStatus", chargeStatus(payment, userId));
+        addChargeFacts(facts, payment, userId);
         facts.put("paidAt", payment.getPaidAt() != null ? payment.getPaidAt().toString() : null);
         facts.put("totalPrice", payment.getTotalPrice());
         facts.put("paymentAmounts", amountReader.forPayment(payment));
@@ -91,10 +93,24 @@ public class PaymentStatusUseCase extends AbstractForwardUseCase {
         return time != null ? YearMonth.from(time) : null;
     }
 
-    private String chargeStatus(Payment payment, String userId) {
-        if ("monthly_charge".equals(payment.getTargetType()) && payment.getTargetId() != null) {
-            return charges.findOwnedChargeStatus(payment.getTargetId(), userId).orElse("UNKNOWN");
+    private void addChargeFacts(Map<String, Object> facts, Payment payment, String userId) {
+        facts.put("chargeStatus", "UNKNOWN");
+        var ids = PaymentTargets.monthlyChargeIds(payment);
+        if (ids.isEmpty()) return;
+        var rows = charges.findOwnedCharges(ids, userId);
+        // A partial batch must never be presented as the full set of charges.
+        if (rows.size() != ids.size()) return;
+        var states = rows.stream().map(row -> row.getCharge().getChargeSt()).distinct().toList();
+        if (states.size() == 1) facts.put("chargeStatus", states.getFirst());
+        var schedule = new ArrayList<Map<String, String>>();
+        for (var row : rows) {
+            var charge = row.getCharge();
+            var due = charge.rentDueDate(row.getPaymentDay());
+            if (due == null) return;
+            schedule.add(Map.of("billingMonth", charge.getBillingDt(), "chargeStatus", charge.getChargeSt(),
+                "dueDate", due.toString()));
         }
-        return "UNKNOWN";
+        if (schedule.size() == 1) facts.put("dueDate", schedule.getFirst().get("dueDate"));
+        facts.put("chargeSchedule", schedule);
     }
 }

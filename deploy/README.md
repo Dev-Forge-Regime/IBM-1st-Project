@@ -338,6 +338,44 @@ Run these checks from the repository root with JDK 21, Docker and frontend depen
 (cd uni-place-frontend && npm test -- src/features/billing/pages/MyMonthlyCharges.test.jsx)
 ```
 
+## Rent due dates and reminders
+
+Flyway V31 creates `rent_notice_receipt`. It leaves all existing charges and payments intact.
+The first visit to the rent screen still fills missing months. It now takes the same contract
+lock as manual charge creation. Review existing duplicate months against the original receipts
+before collecting rent. New checkouts, approvals and reminders skip those months. Recovery of
+already captured payments remains available.
+
+```sql
+SELECT contract_id, billing_dt, COUNT(*) AS rent_rows
+FROM monthly_charge
+WHERE charge_type = 'rent'
+GROUP BY contract_id, billing_dt
+HAVING COUNT(*) > 1;
+```
+
+The daily job checks existing unpaid rent at midnight in Seoul. It uses the contract payment
+day, capped at the last day of each month. A reminder three days before the deadline, a due-day
+notice and an overdue notice each get a separate delivery record. The job locks each charge,
+rechecks its state and commits the inbox entry, delivery record and any overdue transition
+together. Clearing the inbox keeps the delivery record. V31 tracks deliveries from the upgrade
+onward. Keep older schedulers stopped during the transition. Set `BILLING_NOTICE_CRON=-` to
+disable the new job on an instance.
+
+Tenant list and detail responses include `dueDate` for rent. The notification link identifies
+the contract and charge without selecting a payment. Existing links with only the charge ID
+still work. Overdue charges remain outside online checkout. Review the exact months and prices
+in the confirmation dialog.
+
+Spring sends the optional `chargeSchedule` to the payment status API only when it can verify
+every linked charge and deadline for the signed-in account. The older API continues to receive
+the transaction month, a shared status where applicable and the deadline of a single charge.
+
+```bash
+(cd uni-place-backend && bash gradlew test --tests '*RentBillingMySqlTest' --tests '*PaymentDeliveryMySqlTest' --tests '*PaymentStatusMySqlTest')
+(cd uni-place-frontend && npm test -- src/features/billing/pages/MyMonthlyCharges.test.jsx src/features/notification/utils/rentNotification.test.js)
+```
+
 ## Kakao refund recovery
 
 Flyway V25 adds two nullable refund columns. Move refund traffic to the release that reads these columns

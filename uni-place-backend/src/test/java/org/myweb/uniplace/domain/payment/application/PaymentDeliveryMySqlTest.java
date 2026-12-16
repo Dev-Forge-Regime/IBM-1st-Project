@@ -616,6 +616,21 @@ class PaymentDeliveryMySqlTest {
     }
 
     @Test
+    void aLegacyDuplicateCannotBeCollectedAgainEvenIfOnlyOneChargeIsSelected() {
+        addCharges(98415, "2045-03", "2045-03");
+        jdbc.update("update monthly_charge set charge_st='paid' where charge_id=98415");
+        var single = new PaymentPrepareRequest();
+        single.setServiceGoodsId(2);
+        single.setProvider("NAVER");
+        single.setChargeId(98416);
+        assertThatThrownBy(() -> payments.prepare("user1", single)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.BILLING_DUPLICATE_RENT));
+        assertThatThrownBy(() -> prepareBatch(98416)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.BILLING_DUPLICATE_RENT));
+        verifyNoInteractions(gateways);
+    }
+
+    @Test
     void zeroTotalAndNegativeLinesCannotStartACheckout() {
         addCharges(98413, "2045-01", "2045-02");
         jdbc.update("update monthly_charge set price=0 where charge_id=98413");

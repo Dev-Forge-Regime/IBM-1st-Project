@@ -79,6 +79,7 @@ public enum ErrorCode {
     // ===== Billing =====
     BILLING_CHARGE_NOT_FOUND(HttpStatus.NOT_FOUND, "BILLING_404_1", "청구(월세/관리비) 정보를 찾을 수 없습니다."),
     BILLING_CHARGE_ALREADY_PAID(HttpStatus.BAD_REQUEST, "BILLING_400_1", "이미 납부 처리된 청구입니다."),
+    BILLING_DUPLICATE_RENT(HttpStatus.CONFLICT, "BILLING_DUPLICATE_RENT", "같은 달에 월세가 중복 청구되었습니다. 관리자에게 확인해 주세요."),
 
     // ===== Support =====
     QNA_NOT_FOUND(HttpStatus.NOT_FOUND, "QNA_404", "QnA 게시글을 찾을 수 없습니다."),
