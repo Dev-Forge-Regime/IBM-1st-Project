@@ -5,6 +5,8 @@ import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
 import Modal from '../../../shared/components/Modal/Modal';
 import { propertyApi } from '../../property/api/propertyApi';
+import { formatRoomCosts } from '../../property/utils/roomCosts';
+import { currentSeoulDate as todayStr } from '../../../shared/utils/seoulMonth';
 import { contractApi } from '../api/contractApi';
 import { useAuth } from '../../user/hooks/useAuth';
 import styles from './ContractApply.module.css';
@@ -16,22 +18,27 @@ import {
 } from '../../../shared/utils/validators';
 
 /* ─── 유틸 ─── */
-const formatKRW = (v) =>
-  v != null ? Number(v).toLocaleString('ko-KR') + '원' : '-';
-
-const seoulDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' });
-const todayStr = () => seoulDate.format(new Date());
-
 // 날짜 입력값(YYYY-MM-DD)은 UTC 자정으로 해석되므로 달력 계산도 UTC로 통일한다.
 const toDateStr = (d) => d.toISOString().slice(0, 10);
 const addMonths = (base, m) => {
   if (!base) return '';
   const d = new Date(base);
   if (isNaN(d.getTime())) return '';
-  d.setUTCMonth(d.getUTCMonth() + Number(m));
-  d.setUTCDate(d.getUTCDate() - 1);
+  const day = d.getUTCDate();
+  d.setUTCMonth(d.getUTCMonth() + Number(m), 1);
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0));
+  // Clamp the anniversary first, then subtract one day for the inclusive end.
+  d.setUTCDate(Math.min(day, last.getUTCDate()) - 1);
   return toDateStr(d);
 };
+
+function firstPaymentDate(start, day) {
+  const date = new Date(start);
+  const month = date.getUTCMonth() + (date.getUTCDate() > day ? 1 : 0);
+  const last = new Date(Date.UTC(date.getUTCFullYear(), month + 1, 0));
+  last.setUTCDate(Math.min(day, last.getUTCDate()));
+  return toDateStr(last);
+}
 const addDays = (base, days) => {
   if (!base) return '';
   const d = new Date(base);
@@ -46,10 +53,13 @@ const sunLabel = { s: '남향', n: '북향', e: '동향', w: '서향' };
 /* ═══════════════════════════════════════════════════════════ */
 export default function ContractApply() {
   const [searchParams] = useSearchParams();
+  const roomId = Number(searchParams.get('roomId'));
+  return <ContractForm key={roomId} roomId={roomId} />;
+}
+
+function ContractForm({ roomId }) {
   const navigate = useNavigate();
   const { user, loading: authLoading } = useAuth();
-
-  const roomId = Number(searchParams.get('roomId'));
 
   /* 방 데이터 */
   const [room, setRoom] = useState(null);
@@ -59,8 +69,8 @@ export default function ContractApply() {
   /* 같은 방·같은 건물의 기존 계약 기간 (blocked ranges) */
   const [blockedRanges, setBlockedRanges] = useState([]); // [{start, end}]
 
-  /* 계약 유형 */
-  const [rentType, setRentType] = useState('monthly_rent');
+  const rentType = room?.rentType;
+  const isStay = rentType === 'stay';
 
   /* 폼 */
   const [form, setForm] = useState({
@@ -95,11 +105,10 @@ export default function ContractApply() {
 
   /* 계약 종료일 자동계산 */
   useEffect(() => {
-    if (!form.contractStart) return;
-    const months = rentType === 'monthly_rent' ? room?.rentMin || 12 : 1;
+    if (!room || !form.contractStart) return;
+    const months = isStay ? 1 : room.rentMin || 12;
     setForm((f) => ({ ...f, contractEnd: addMonths(f.contractStart, months) }));
-    // eslint-disable-next-line
-  }, [room, rentType, form.contractStart]);
+  }, [room, isStay, form.contractStart]);
 
   /* 방 정보 로드 */
   useEffect(() => {
@@ -111,6 +120,10 @@ export default function ContractApply() {
     propertyApi
       .getRoomDetail(roomId)
       .then((data) => {
+        if (data?.roomId !== roomId || !['monthly_rent', 'stay'].includes(data.rentType)) {
+          setLoadError('방의 계약 유형을 확인할 수 없습니다. 방 정보를 확인한 후 다시 시도해 주세요.');
+          return;
+        }
         setRoom(data);
       })
       .catch((err) =>
@@ -221,6 +234,11 @@ export default function ContractApply() {
       setSubmitError(payDayErr);
       return;
     }
+    const rent = room.rentalCosts ? room.rentalCosts.rent : room.rentPrice;
+    if (!isStay && Number(rent) > 0 && firstPaymentDate(form.contractStart, pd) > form.contractEnd) {
+      setSubmitError('계약 기간 안에 월세 납부일이 없습니다. 납부일이나 계약 기간을 확인해 주세요.');
+      return;
+    }
 
     // 임차인 성명
     const nmErr = validateName(form.lessorNm);
@@ -266,6 +284,7 @@ export default function ContractApply() {
     try {
       await contractApi.createContract({
         roomId,
+        rentType,
         contractStart: form.contractStart,
         contractEnd: form.contractEnd,
         paymentDay: pd,
@@ -345,7 +364,7 @@ export default function ContractApply() {
     );
   }
 
-  const depositVal = rentType === 'stay' ? 0 : (room.deposit ?? 0);
+  const costs = formatRoomCosts(room);
 
   return (
     <div className={styles.page}>
@@ -374,7 +393,7 @@ export default function ContractApply() {
       </div>
 
       <div className={styles.container}>
-        <h1 className={styles.pageTitle}>📋 전자 월세 계약서</h1>
+        <h1 className={styles.pageTitle}>📋 전자 임대차 계약서</h1>
         <p className={styles.pageSubtitle}>
           아래 부동산에 대하여 임대인과 임차인은 합의하여 다음과 같이
           임대차계약을 체결한다.
@@ -384,33 +403,10 @@ export default function ContractApply() {
           <div className={styles.contractWrap}>
             {/* ══ 1. 계약 유형 ══ */}
             <section className={styles.section}>
-              <h2 className={styles.sectionTitle}>계약 유형 선택</h2>
-              <div className={styles.typeCards}>
-                {[
-                  {
-                    val: 'monthly_rent',
-                    icon: '🏠',
-                    label: '월세',
-                    desc: '매월 차임 지급 방식',
-                  },
-                  {
-                    val: 'stay',
-                    icon: '📅',
-                    label: '단기',
-                    desc: '단기 체류 방식',
-                  },
-                ].map(({ val, icon, label, desc }) => (
-                  <button
-                    key={val}
-                    type="button"
-                    className={`${styles.typeCard} ${rentType === val ? styles.typeCardActive : ''}`}
-                    onClick={() => setRentType(val)}
-                  >
-                    <span className={styles.typeIcon}>{icon}</span>
-                    <strong>{label}</strong>
-                    <span className={styles.typeDesc}>{desc}</span>
-                  </button>
-                ))}
+              <h2 className={styles.sectionTitle}>계약 유형</h2>
+              <div className={styles.typeCard}>
+                <span className={styles.typeIcon}>{isStay ? '📅' : '🏠'}</span>
+                <strong>{isStay ? '단기 체류 계약' : '월세 계약'}</strong>
               </div>
             </section>
 
@@ -495,13 +491,13 @@ export default function ContractApply() {
                   <div className={styles.docCell}>
                     <span className={styles.docLabel}>보증금</span>
                     <span className={`${styles.docValue} ${styles.moneyVal}`}>
-                      {formatKRW(depositVal)}
+                      {costs.deposit}
                     </span>
                   </div>
                   <div className={styles.docCell}>
-                    <span className={styles.docLabel}>월 차임 (월세)</span>
+                    <span className={styles.docLabel}>{isStay ? '이용료' : '월 차임 (월세)'}</span>
                     <span className={`${styles.docValue} ${styles.moneyVal}`}>
-                      {formatKRW(room.rentPrice)}
+                      {costs.rent}
                     </span>
                   </div>
                 </div>
@@ -509,13 +505,13 @@ export default function ContractApply() {
                   <div className={styles.docCell}>
                     <span className={styles.docLabel}>관리비</span>
                     <span className={`${styles.docValue} ${styles.moneyVal}`}>
-                      {formatKRW(room.manageFee)}
+                      {costs.managementFee}
                     </span>
                   </div>
                   <div className={styles.docCell}>
                     <span className={styles.docLabel}>계약 유형</span>
                     <span className={styles.docValue}>
-                      {rentType === 'monthly_rent' ? '월세' : '단기 (stay)'}
+                      {isStay ? '단기' : '월세'}
                     </span>
                   </div>
                 </div>
@@ -585,16 +581,17 @@ export default function ContractApply() {
                 )}
                 <div className={styles.docRow}>
                   <div className={styles.docCell}>
-                    <span className={styles.docLabel}>
-                      월 납부일 <span className={styles.required}>*</span>
-                    </span>
+                    <label htmlFor="paymentDay" className={styles.docLabel}>
+                      {isStay ? '납부일' : '월 납부일'} <span className={styles.required}>*</span>
+                    </label>
                     <input
                       type="number"
+                      id="paymentDay"
                       name="paymentDay"
                       value={form.paymentDay}
                       onChange={handleChange}
                       className={styles.docInput}
-                      placeholder="매월 납부일 (1~31)"
+                      placeholder={isStay ? '납부일 (1~31)' : '매월 납부일 (1~31)'}
                       min={1}
                       max={31}
                       required

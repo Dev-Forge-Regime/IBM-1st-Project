@@ -10,6 +10,7 @@ import org.myweb.uniplace.domain.contract.api.dto.request.ContractCreateRequest;
 import org.myweb.uniplace.domain.contract.api.dto.request.ContractUpdateRequest;
 import org.myweb.uniplace.domain.contract.api.dto.response.AdminContractSummaryResponse;
 import org.myweb.uniplace.domain.contract.api.dto.response.ContractResponse;
+import org.myweb.uniplace.domain.contract.domain.RentDueDates;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.entity.Resident;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
@@ -79,6 +80,18 @@ public class ContractServiceImpl implements ContractService {
             .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
 
         if (room.isDeleted()) throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
+        if (room.getRentType() == null) throw new BusinessException(ErrorCode.CONTRACT_RENT_TYPE_CHANGED);
+        var rentType = switch (room.getRentType()) {
+            case monthly_rent -> Contract.RentType.monthly_rent;
+            case stay -> Contract.RentType.stay;
+        };
+        if (request.getRentType() != null && request.getRentType() != rentType) {
+            throw new BusinessException(ErrorCode.CONTRACT_RENT_TYPE_CHANGED);
+        }
+        if (rentType == Contract.RentType.monthly_rent && room.getRentPrice() != null && room.getRentPrice().signum() > 0
+                && !RentDueDates.hasPaymentDate(request.getContractStart(), request.getContractEnd(), request.getPaymentDay())) {
+            throw new BusinessException(ErrorCode.CONTRACT_NO_PAYMENT_DATE);
+        }
 
         boolean roomOverlapped = contractRepository.existsOverlappedContract(
             room.getRoomId(),
@@ -98,7 +111,7 @@ public class ContractServiceImpl implements ContractService {
             .rentPrice(room.getRentPrice())
             .manageFee(room.getManageFee())
             .paymentDay(request.getPaymentDay())
-            .rentType(Contract.RentType.monthly_rent)
+            .rentType(rentType)
             .contractSt(ContractStatus.requested)
             .lessorAddr(request.getLessorAddr())
             .lessorRrn(request.getLessorRrn())

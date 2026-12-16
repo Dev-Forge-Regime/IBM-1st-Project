@@ -140,43 +140,24 @@
   letter-spacing: 0.03em;
 }
 
-/* ── 계약 유형 선택 ── */
-.typeCards {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
+/* ── 계약 유형 ── */
 .typeCard {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
   padding: 20px 16px;
-  background: #fdfaf6;
-  border: 2px solid #e8e0d4;
+  border: 2px solid #d9ad5b;
   border-radius: 14px;
-  cursor: pointer;
-  transition: all 0.2s;
   font-size: 14px;
-}
-.typeCard:hover {
-  border-color: #d9ad5b;
-  background: #fffaf0;
-}
-.typeCardActive {
-  border-color: #d9ad5b;
   background: linear-gradient(135deg, #fffaf0, #fff6e0);
   box-shadow: 0 4px 14px rgba(217, 173, 91, 0.25);
 }
-.typeCardActive strong {
+.typeCard strong {
   color: #ba8037;
 }
 .typeIcon {
   font-size: 28px;
-}
-.typeDesc {
-  font-size: 11px;
-  color: #9a8c70;
 }
 
 /* ── 문서 테이블 ── */
@@ -634,9 +615,6 @@
   }
   .section {
     padding: 20px 18px;
-  }
-  .typeCards {
-    grid-template-columns: 1fr;
   }
   .docRowGrid2 {
     grid-template-columns: 1fr;
