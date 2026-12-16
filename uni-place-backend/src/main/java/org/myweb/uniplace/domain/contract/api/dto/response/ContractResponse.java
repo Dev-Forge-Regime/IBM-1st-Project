@@ -30,6 +30,7 @@ public class ContractResponse {
     private BigDecimal rentPrice;
     private BigDecimal manageFee;
     private Integer paymentDay;
+    private Contract.RentType rentType;
     private ContractStatus contractStatus;
     private String lessorNm;
     private LocalDateTime requestedAt;
@@ -59,6 +60,7 @@ public class ContractResponse {
                 .rentPrice(c.getRentPrice())
                 .manageFee(c.getManageFee())
                 .paymentDay(c.getPaymentDay())
+                .rentType(c.getRentType())
                 .contractStatus(c.getContractSt())
                 .lessorNm(c.getLessorNm())
                 .requestedAt(c.getCreatedAt())
