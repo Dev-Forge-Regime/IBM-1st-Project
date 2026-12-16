@@ -37,6 +37,7 @@
 .heading .checkboxLabel { font-size: 15px; }
 .progress, .planLabel { font-size: 12px; color: #6b5e45; }
 .unpaid { color: #965000; }
+.upcoming { color: #245c88; }
 .paid { color: #246747; }
 .overdue { color: #ae2f2f; }
 .overdueNotice {
