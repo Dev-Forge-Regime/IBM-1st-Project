@@ -7,16 +7,20 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
+import org.myweb.uniplace.domain.contract.application.ContractImageService;
 import org.myweb.uniplace.domain.file.api.dto.request.FileUploadRequest;
 import org.myweb.uniplace.domain.file.api.dto.response.FileResponse;
 import org.myweb.uniplace.domain.file.api.dto.response.FileUploadResponse;
 import org.myweb.uniplace.domain.file.application.FileService;
 import org.myweb.uniplace.domain.file.domain.entity.UploadFile;
 import org.myweb.uniplace.global.security.JwtProvider;
+import org.myweb.uniplace.global.slack.SlackNotificationService;
 import org.myweb.uniplace.global.storage.StorageService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -63,6 +67,8 @@ class ContractFileAccessMySqlTest {
     @Container static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4");
     @TempDir static Path uploads;
     @MockitoBean AiGateway gateway;
+    @MockitoBean ContractImageService contractImages;
+    @MockitoBean SlackNotificationService slack;
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired FileService files;
@@ -85,6 +91,63 @@ class ContractFileAccessMySqlTest {
                    (?, 'Other', 'contract-other@example.invalid', 'fixture', '2000-01-01', '01090001202', 'tenant'),
                    (?, 'Admin', 'contract-admin@example.invalid', 'fixture', '2000-01-01', '01090001203', 'admin')
             """, OWNER, OTHER, ADMIN);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"stay,stay", "stay,", "monthly_rent,monthly_rent", "monthly_rent,"})
+    void applicationRecordsTheRoomTermsEvenForLegacyClients(String roomType, String submitted) throws Exception {
+        int room = applicationRoom(roomType);
+        var request = application(room);
+        if (submitted != null) request.param("rentType", submitted);
+        mvc.perform(request).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rentType").value(roomType))
+                .andExpect(jsonPath("$.data.deposit").value(800000))
+                .andExpect(jsonPath("$.data.rentPrice").value(70000));
+        entityManager.flush();
+        entityManager.clear();
+        jdbc.update("update rooms set rent_type=? where room_id=?", roomType.equals("stay") ? "monthly_rent" : "stay", room);
+        mvc.perform(get("/contracts/me").header("Authorization", bearer(OWNER, "tenant")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].rentType").value(roomType));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"stay,monthly_rent", "monthly_rent,stay"})
+    void changedTermsRequireAReviewBeforeAContractOrSignatureIsSaved(String roomType, String submitted) throws Exception {
+        int room = applicationRoom(roomType);
+        mvc.perform(application(room).param("rentType", submitted))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CONTRACT_409"));
+        assertThat(jdbc.queryForObject("select count(*) from contract where user_id=?", Integer.class, OWNER)).isZero();
+        verifyNoInteractions(slack, contractImages);
+    }
+
+    @Test
+    void aMonthlyApplicationMustIncludeAPaymentDayAndAcceptsTheLastDayOfFebruary() throws Exception {
+        int room = applicationRoom("monthly_rent");
+        mvc.perform(application(room, "2042-02-15", "2042-02-27", "31"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("CONTRACT_400_3"));
+        verifyNoInteractions(slack, contractImages);
+        mvc.perform(application(room, "2042-02-15", "2042-02-28", "31"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.paymentDay").value(31));
+    }
+
+    private int applicationRoom(String type) {
+        int room = jdbc.queryForObject("select room_id from rooms where delete_yn='N' order by room_id limit 1", Integer.class);
+        jdbc.update("update rooms set rent_type=?, deposit=800000, rent_price=70000 where room_id=?", type, room);
+        return room;
+    }
+
+    private AbstractMockHttpServletRequestBuilder<?> application(int room) {
+        return application(room, "2042-01-01", "2042-02-01", "1");
+    }
+
+    private AbstractMockHttpServletRequestBuilder<?> application(int room, String start, String end, String day) {
+        return multipart("/contracts")
+                .file(new MockMultipartFile("signFile", "sign.png", "image/png", SIGNATURE))
+                .header("Authorization", bearer(OWNER, "tenant"))
+                .param("roomId", String.valueOf(room)).param("paymentDay", day)
+                .param("contractStart", start).param("contractEnd", end)
+                .param("lessorAddr", "Test").param("lessorNm", "Test").param("lessorRrn", SYNTHETIC_NUMBER)
+                .param("lessorTel", "000").param("rentPrice", "0").param("deposit", "0");
     }
 
     @Test

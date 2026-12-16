@@ -7,9 +7,12 @@ import java.time.ZoneId;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
 import org.myweb.uniplace.domain.notification.application.NotificationFactory;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -74,6 +77,145 @@ class RentBillingMySqlTest {
         assertThat(chargeCount()).isZero();
         concurrent(4, () -> assertThat(billing.getByContract("user1", 972011)).hasSize(12));
         assertThat(chargeCount()).isEqualTo(12);
+    }
+
+    @Test
+    void theFirstReminderCreatesOnlyTheRelevantInvoiceEvenWithTwoWorkers() throws Exception {
+        when(bookingClock.instant()).thenReturn(Instant.parse("2040-02-25T14:59:59Z"));
+        scheduler.checkOverdueAndNotify();
+        assertThat(chargeCount()).isZero();
+
+        when(bookingClock.instant()).thenReturn(Instant.parse("2040-02-25T15:00:00Z"));
+        concurrent(2, scheduler::checkOverdueAndNotify);
+        var rows = charges.findByContractIdOrderByBillingDtDesc(972011);
+        assertThat(rows).hasSize(1);
+        var invoice = rows.getFirst();
+        assertThat(invoice.getBillingDt()).isEqualTo("2040-02");
+        assertThat(invoice.getPrice()).isEqualByComparingTo("70000");
+        assertThat(notices(invoice.getChargeId())).isOne();
+
+        when(bookingClock.instant()).thenReturn(Instant.parse("2040-02-28T15:00:00Z"));
+        scheduler.checkOverdueAndNotify();
+        assertThat(chargeCount()).isOne();
+        assertThat(jdbc.queryForList("select code from notification where target_id=? order by notification_id",
+                String.class, invoice.getChargeId())).containsExactly("BILL_REMINDER", "BILL_DUE_TODAY");
+        assertThat(billing.getByContract("user1", 972011)).hasSize(12);
+        assertThat(chargeCount()).isEqualTo(12);
+    }
+
+    @Test
+    void approvedLeaseGetsItsFirstReminderAcrossTheYearBoundaryBeforeActivation() {
+        jdbc.update("""
+            update contract set contract_start='2041-01-01', contract_end='2041-12-31',
+                contract_st='approved', payment_day=1 where contract_id=972011
+            """);
+        when(bookingClock.instant()).thenReturn(Instant.parse("2040-12-28T15:00:00Z"));
+        scheduler.checkOverdueAndNotify();
+        assertThat(charges.findByContractIdOrderByBillingDtDesc(972011)).singleElement().satisfies(row -> {
+            assertThat(row.getBillingDt()).isEqualTo("2041-01");
+            assertThat(notices(row.getChargeId())).isOne();
+        });
+    }
+
+    @Test
+    void issuingTheFirstPageDoesNotSkipTheRemainingContracts() {
+        jdbc.update("""
+            insert into contract (contract_id, user_id, room_id, contract_start, contract_end, rent_price,
+                    payment_day, contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
+            with recursive ids(n) as (select 1 union all select n+1 from ids where n<201)
+            select 973000+n, user_id, room_id, contract_start, contract_end, rent_price, payment_day,
+                    contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn
+            from contract cross join ids where contract_id=972011
+            """);
+        try {
+            scheduler.checkOverdueAndNotify();
+            assertThat(jdbc.queryForObject("""
+                select count(distinct c.contract_id) from monthly_charge c
+                join rent_notice_receipt r on r.charge_id=c.charge_id and r.code='BILL_DUE_TODAY'
+                where c.contract_id between 973001 and 973201
+                """, Integer.class)).isEqualTo(201);
+        } finally {
+            jdbc.update("delete from monthly_charge where contract_id between 973001 and 973201");
+            jdbc.update("delete from contract where contract_id between 973001 and 973201");
+        }
+    }
+
+    @Test
+    void aDueDayRunCanCatchUpWithoutAVisitOrAnAdvanceReminder() {
+        charge(972022, "2040-02", "parking");
+        scheduler.checkOverdueAndNotify();
+        assertThat(chargeCount()).isEqualTo(2);
+        assertThat(jdbc.queryForList("""
+            select n.code from notification n join monthly_charge c on c.charge_id=n.target_id
+            where c.contract_id=972011 and c.charge_type='rent'
+            """, String.class)).containsExactly("BILL_DUE_TODAY");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"contract_st='cancelled'", "contract_st='requested'", "contract_st='ended'",
+            "contract_start='2040-03-01'", "contract_end='2040-02-28'", "rent_type='stay'",
+            "rent_price=0", "payment_day=32", "payment_day=0"})
+    void neverIssuesAnIneligibleInvoice(String change) {
+        jdbc.update("update contract set " + change + " where contract_id=972011");
+        scheduler.checkOverdueAndNotify();
+        assertThat(chargeCount()).isZero();
+    }
+
+    @Test
+    void aVisitAndAReminderRespectTheSameTwelvePaymentDatesAcrossThirteenCalendarMonths() throws Exception {
+        jdbc.update("""
+            update contract set contract_start='2040-02-15', contract_end='2041-02-14' where contract_id=972011
+            """);
+        var first = new AtomicBoolean(true);
+        concurrent(2, () -> {
+            if (first.getAndSet(false)) scheduler.checkOverdueAndNotify();
+            else billing.getByContract("user1", 972011);
+        });
+        var rows = charges.findByContractIdOrderByBillingDtDesc(972011);
+        assertThat(rows).hasSize(12);
+        assertThat(rows.getFirst().getBillingDt()).isEqualTo("2041-01");
+        assertThat(rows.getLast().getBillingDt()).isEqualTo("2040-02");
+        assertThat(notices(rows.getLast().getChargeId())).isOne();
+    }
+
+    @Test
+    void aChangeAfterTheCandidateScanCannotIssueTheOldBillOrReplaceAnAdjustedOne() {
+        LocalDate due = LocalDate.of(2040, 2, 29);
+        jdbc.update("update contract set payment_day=1 where contract_id=972011");
+        transactions.executeWithoutResult(tx -> scheduler.prepareInvoice(972011, due));
+        assertThat(chargeCount()).isZero();
+        jdbc.update("update contract set payment_day=31 where contract_id=972011");
+        charge(972024, "2040-02", "rent");
+        jdbc.update("update monthly_charge set charge_st='paid' where charge_id=972024");
+        transactions.executeWithoutResult(tx -> scheduler.prepareInvoice(972011, due));
+        scheduler.checkOverdueAndNotify();
+        assertThat(charges.findByContractIdOrderByBillingDtDesc(972011)).singleElement().satisfies(row -> {
+            assertThat(row.getChargeSt()).isEqualTo("paid");
+            assertThat(row.getPrice()).isEqualByComparingTo("71000");
+            assertThat(notices(row.getChargeId())).isZero();
+        });
+    }
+
+    @Test
+    void aMonthStartingBeforeTheLeaseIsNotBilledWhenItsPaymentDayHasPassed() {
+        jdbc.update("""
+            update contract set contract_start='2040-02-15', contract_end='2041-02-14', payment_day=1
+            where contract_id=972011
+            """);
+        var rows = billing.getByContract("user1", 972011);
+        assertThat(rows).hasSize(12);
+        assertThat(rows.getFirst().getBillingDt()).isEqualTo("2041-02");
+        assertThat(rows.getLast().getBillingDt()).isEqualTo("2040-03");
+    }
+
+    @Test
+    void aStayStillShowsTheExplicitChargeWithoutAddingMonthlyRent() {
+        jdbc.update("update contract set rent_type='stay' where contract_id=972011");
+        charge(972023, "2040-02", "rent");
+        scheduler.checkOverdueAndNotify();
+        assertThat(notices(972023)).isZero();
+        assertThat(billing.getByContract("user1", 972011)).singleElement()
+                .satisfies(row -> assertThat(row.getPrice()).isEqualByComparingTo("71000"));
     }
 
     @Test
@@ -158,14 +300,14 @@ class RentBillingMySqlTest {
 
     @Test
     void excludesOtherChargesAndIneligibleContracts() {
-        charge(972013, "2020-02", "parking");
-        charge(972014, "2020-03", "rent");
+        charge(972013, "2040-02", "parking");
+        charge(972014, "2040-02", "rent");
         jdbc.update("update monthly_charge set charge_st='paid' where charge_id=972014");
         scheduler.checkOverdueAndNotify();
         assertThat(state(972013)).isEqualTo("unpaid");
         assertThat(state(972014)).isEqualTo("paid");
         assertThat(notices(972013) + notices(972014)).isZero();
-        charge(972015, "2020-04", "rent");
+        charge(972015, "2040-01", "rent");
         jdbc.update("update contract set contract_st='cancelled' where contract_id=972011");
         scheduler.checkOverdueAndNotify();
         assertThat(state(972015)).isEqualTo("unpaid");

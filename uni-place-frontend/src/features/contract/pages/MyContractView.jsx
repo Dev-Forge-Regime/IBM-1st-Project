@@ -5,6 +5,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { contractApi } from '../api/contractApi';
 import { propertyApi } from '../../property/api/propertyApi';
+import { formatRoomCosts } from '../../property/utils/roomCosts';
 import { authApi } from '../../user/api/authApi';
 import { getOrCreateDeviceId } from '../../../app/http/tokenStore';
 import { api } from '../../../app/http/axiosInstance';
@@ -60,9 +61,37 @@ function ImageGallery({ files }) {
   );
 }
 
+function paymentDayLabel(rentType, day) {
+  return rentType === 'monthly_rent' ? `매월 ${day}일` : `${day}일`;
+}
+
+function ContractCosts({ room, contract, rentType }) {
+  // 예전 계약 응답에서 빠진 항목만 방 정보로 보완한다. 명시된 null과 0은 유지한다.
+  const {
+    rentPrice = room?.rentPrice,
+    manageFee = room?.manageFee,
+    deposit = room?.deposit,
+  } = contract;
+  const costs = formatRoomCosts({ rentPrice, manageFee, deposit });
+
+  return (
+    <div className={styles.priceBlock}>
+      <div className={styles.priceType}>
+        {rentType === 'stay' ? '단기' : rentType === 'monthly_rent' ? '월세' : '계약 유형 미확인'}
+      </div>
+      <div className={styles.priceMain}>
+        {rentType === 'monthly_rent' ? '월' : '이용료'} <strong>{costs.rent}</strong>
+      </div>
+      <div className={styles.priceSub}>
+        보증금 {costs.deposit} · 관리비 {costs.managementFee}
+        {contract.paymentDay ? ` · ${paymentDayLabel(rentType, contract.paymentDay)} 납부` : ''}
+      </div>
+    </div>
+  );
+}
+
 /* ─── 방 정보 패널 ────────────────────────────────────────────── */
-function RoomInfoPanel({ room, contract }) {
-  const rentTypeLabel = { monthly_rent: '월세', stay: '단기' };
+function RoomInfoPanel({ room, contract, rentType }) {
   const sunLabel = { s: '남향', n: '북향', e: '동향', w: '서향' };
   const statusLabel = {
     available: '입주 가능',
@@ -80,7 +109,6 @@ function RoomInfoPanel({ room, contract }) {
     : [];
 
   const fmt = (v) => (v ? String(v).slice(0, 10) : '-');
-  const fmtMoney = (v) => (v != null ? Number(v).toLocaleString() + '원' : '-');
 
   return (
     <div className={styles.roomPanel}>
@@ -129,19 +157,7 @@ function RoomInfoPanel({ room, contract }) {
         </span>
       </div>
 
-      <div className={styles.priceBlock}>
-        <div className={styles.priceType}>
-          {rentTypeLabel[room.rentType] ?? room.rentType ?? '월세'}
-        </div>
-        <div className={styles.priceMain}>
-          월 <strong>{fmtMoney(contract.rentPrice ?? room.rentPrice)}</strong>
-        </div>
-        <div className={styles.priceSub}>
-          보증금 {fmtMoney(contract.deposit ?? room.deposit)} · 관리비{' '}
-          {fmtMoney(contract.manageFee ?? room.manageFee)}
-          {contract.paymentDay ? ` · 매월 ${contract.paymentDay}일 납부` : ''}
-        </div>
-      </div>
+      <ContractCosts room={room} contract={contract} rentType={rentType} />
 
       <div className={styles.specGrid}>
         {[
@@ -151,7 +167,7 @@ function RoomInfoPanel({ room, contract }) {
           ['채광', sunLabel[room.sunDirection] ?? room.sunDirection ?? '-'],
           [
             '납부일',
-            contract.paymentDay ? `매월 ${contract.paymentDay}일` : '-',
+            contract.paymentDay ? paymentDayLabel(rentType, contract.paymentDay) : '-',
           ],
           ...(contract.lessorNm ? [['임차인', contract.lessorNm]] : []),
         ].map(([label, value]) => (
@@ -418,6 +434,7 @@ function ContractCard({ contract, noOverlay = false }) {
 
   const hasContractImage = !!contract.contractPdfFileId;
   const isActive = contract.contractStatus === 'active';
+  const rentType = contract.rentType ?? room?.rentType;
   const isEnded = contract.contractStatus === 'ended';
   const canWriteReview = isActive || isEnded;
 
@@ -471,15 +488,16 @@ function ContractCard({ contract, noOverlay = false }) {
             <div className={styles.roomLoading}>
               <span className={styles.spinner} /> 방 정보를 불러오는 중…
             </div>
-          ) : roomError ? (
-            <p className={styles.roomError}>⚠️ {roomError}</p>
           ) : room ? (
             <div className={styles.roomGrid}>
               <ImageGallery files={room.files} />
-              <RoomInfoPanel room={room} contract={contract} />
+              <RoomInfoPanel room={room} contract={contract} rentType={rentType} />
             </div>
           ) : (
-            <p className={styles.roomError}>방 정보를 찾을 수 없습니다.</p>
+            <>
+              <p className={styles.roomError}>{roomError || '방 정보를 찾을 수 없습니다.'}</p>
+              <ContractCosts contract={contract} rentType={rentType} />
+            </>
           )}
 
           {/* ── 비밀번호 / 계약서 인라인 패널 (버튼 위에) ── */}
@@ -519,7 +537,7 @@ function ContractCard({ contract, noOverlay = false }) {
               </div>
             )}
 
-            {/* 월세 결제 버튼 (active 계약만 표시) */}
+            {/* 단기 계약도 이미 등록된 청구를 확인하고 결제할 수 있다. */}
             {isActive && (
               <button
                 type="button"
@@ -528,7 +546,7 @@ function ContractCard({ contract, noOverlay = false }) {
                   window.location.href = `/me?tab=myroom&sub=rent-payment&contractId=${contract.contractId}`;
                 }}
               >
-                💳 월세 결제
+                💳 {rentType === 'monthly_rent' ? '월세 결제' : '청구 내역 확인 및 결제'}
               </button>
             )}
 

@@ -52,6 +52,8 @@ public enum ErrorCode {
     // ===== Room =====
     ROOM_NOT_FOUND(HttpStatus.NOT_FOUND, "ROOM_404", "방을 찾을 수 없습니다."),
     CONTRACT_NOT_FOUND(HttpStatus.NOT_FOUND, "CONTRACT_404", "계약을 찾을 수 없습니다."),
+    CONTRACT_RENT_TYPE_CHANGED(HttpStatus.CONFLICT, "CONTRACT_409", "방의 임대 유형이 변경되었습니다. 방 정보를 다시 확인해 주세요."),
+    CONTRACT_NO_PAYMENT_DATE(HttpStatus.BAD_REQUEST, "CONTRACT_400_3", "계약 기간 안에 월세 납부일이 없습니다. 납부일이나 계약 기간을 확인해 주세요."),
     CONTRACT_INVALID_PERIOD(HttpStatus.BAD_REQUEST, "CONTRACT_400_1", "계약 종료일은 시작일로부터 최소 7일 이후여야 합니다."),
     CONTRACT_OVERLAP(HttpStatus.BAD_REQUEST, "CONTRACT_400_2", "이미 진행 중이거나 기간이 겹치는 계약이 있어 이중 계약을 진행할 수 없습니다."),
 
