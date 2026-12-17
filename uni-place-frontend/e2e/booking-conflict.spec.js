@@ -1332,6 +1332,66 @@ test('reviews the original rent type from an exact contract link @contracts', as
   await expect(dialog).toHaveCount(0);
 });
 
+test('registers adjusted rent and excludes a zero month from tenant checkout @contracts', async ({ page, browser }) => {
+  const token = await login(page, 'booking-admin');
+  await page.goto(origin + '/admin/contracts?view=monthly');
+  const lease = page.getByRole('row').filter({ hasText: '#976803' });
+  await expect(lease).toContainText('청구 없음');
+  const path = origin + '/api/admin/monthly-charges';
+  for (const [month, date, price] of [['2040-02', '2040-02-29', 0], ['2040-03', '2040-03-31', 71000]]) {
+    await lease.getByRole('button', { name: '월세 청구 등록' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('청구월').fill(month);
+    await dialog.getByLabel('청구 금액(원)').fill(String(price));
+    await dialog.getByRole('button', { name: '등록 내용 확인' }).click();
+    await expect(dialog).toContainText(date);
+    const [result] = await Promise.all([
+      page.waitForResponse(r => r.url() === path && r.request().method() === 'POST'),
+      dialog.getByRole('button', { name: '등록 확정' }).click(),
+    ]);
+    expect(result.status()).toBe(200);
+    expect((await result.json()).data).toMatchObject({
+      contractId: 976803, chargeType: 'rent', billingDt: month, dueDate: date, price,
+    });
+    await expect(lease).toContainText(date);
+  }
+  await expect(lease).toContainText('결제 불필요 1건');
+  await expect(lease).toContainText('납부 예정 1건');
+  const duplicate = await page.request.post(path, {
+    headers: { Authorization: 'Bearer ' + token },
+    data: { contractId: 976803, billingDt: '2040-02', price: 70000, chargeType: 'rent' },
+  });
+  expect(duplicate.status()).toBe(409);
+  expect((await duplicate.json()).errorCode).toBe('BILLING_CHARGE_EXISTS');
+  await page.goto(origin + '/admin/pay/billings');
+  const filter = page.getByRole('combobox', { name: '상태', exact: true });
+  await filter.selectOption('exempt');
+  const invoice = page.getByRole('row').filter({ hasText: '계약 #976803' });
+  await expect(invoice).toContainText('2040-02-29');
+  await expect(invoice).toContainText('결제 불필요');
+  await filter.selectOption('upcoming');
+  await expect(invoice).toContainText('71,000원');
+
+  const tenant = await browser.newPage();
+  try {
+    await login(tenant, 'booking-bill');
+    await tenant.goto(origin + '/me?tab=myroom&sub=rent-payment');
+    const rent = tenant.getByRole('article').filter({ hasText: '다음 납부 예정' });
+    await rent.getByText('월별 청구 내역 (2건)').click();
+    await expect(rent.getByText('결제 불필요')).toBeVisible();
+    await expect(rent).toContainText('최대 1회');
+    await rent.getByRole('checkbox').check();
+    await rent.getByRole('button', { name: /납부 횟수 늘리기/ }).click();
+    await tenant.getByRole('button', { name: '결제하기', exact: true }).click();
+    const review = tenant.getByRole('dialog').getByRole('list', { name: '결제할 월세' });
+    await expect(review).toContainText('2040-03');
+    await expect(review).toContainText('71,000원');
+    await expect(review).not.toContainText('2040-02');
+  } finally {
+    await tenant.close();
+  }
+});
+
 test('keeps the rent checkout clear of the mobile chatbot @contracts', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page, 'booking-review');
