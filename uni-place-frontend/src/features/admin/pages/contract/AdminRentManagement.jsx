@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { formatMoney } from '../../../../shared/utils/formatMoney';
-import { adminApi } from '../../api/adminApi';
-import { CHARGE_LABELS, classifyCharges } from '../../../billing/monthlyChargeStatus';
+import { CHARGE_LABELS } from '../../../billing/monthlyChargeStatus';
 import RentChargeDialog, { canIssueRent, OriginalContractLink } from './RentChargeDialog';
 import styles from './AdminRentManagement.module.css';
 
@@ -9,38 +8,6 @@ const CONTRACT_FILTERS = [
   { key: 'active', label: '계약중' },
   { key: 'ended', label: '종료 내역' },
 ];
-
-async function fetchAllContracts(signal) {
-  const all = [];
-  let page = 1;
-  let totalPages = 1;
-  while (!signal.aborted && page <= totalPages) {
-    const res = await adminApi.getContracts({
-      page, size: 100, sort: 'contractId', direct: 'DESC', signal,
-    });
-    if (!Array.isArray(res?.content)) throw new Error('계약 목록을 확인할 수 없습니다.');
-    all.push(...res.content);
-    totalPages = Number(res.totalPages ?? 1);
-    page += 1;
-  }
-  return all;
-}
-
-function contractRows(contracts, charges) {
-  const byContract = new Map();
-  for (const row of classifyCharges(charges)) {
-    if (!row.isRent || !row.contractId) continue;
-    const key = String(row.contractId);
-    if (!byContract.has(key)) byContract.set(key, []);
-    byContract.get(key).push(row);
-  }
-  return contracts.filter((contract) => contract.contractStatus !== 'cancelled').map((contract) => {
-    const rents = byContract.get(String(contract.contractId)) ?? [];
-    const counts = new Map();
-    for (const { statusKey } of rents) counts.set(statusKey, (counts.get(statusKey) || 0) + 1);
-    return { contract, rents, counts };
-  });
-}
 
 function RentHistory({ rents }) {
   if (!rents.length) return '–';
@@ -59,43 +26,12 @@ function RentHistory({ rents }) {
   );
 }
 
-export default function AdminRentManagement() {
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [rows, setRows] = useState([]);
+export default function AdminRentManagement({ billing }) {
+  const { rows, error, loading, load } = billing;
   const [filters, setFilters] = useState(new Set());
   const [chargeFilter, setChargeFilter] = useState('all');
   const [selected, setSelected] = useState(null);
   const [notice, setNotice] = useState(null);
-  const active = useRef(null);
-
-  const load = useCallback(async () => {
-    active.current?.abort();
-    const request = new AbortController();
-    active.current = request;
-    setLoading(true);
-    setError('');
-    try {
-      const [contracts, charges] = await Promise.all([
-        fetchAllContracts(request.signal), adminApi.getMonthlyCharges(),
-      ]);
-      if (request.signal.aborted) return;
-      if (!Array.isArray(charges)) throw new Error('월세 청구 내역을 확인할 수 없습니다.');
-      setRows(contractRows(contracts, charges));
-    } catch (e) {
-      if (request.signal.aborted) return;
-      setRows([]);
-      setError(e?.message || '월세 관리 데이터를 불러오지 못했습니다.');
-    } finally {
-      if (!request.signal.aborted) setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-    return () => active.current?.abort();
-  }, [load]);
-
   const toggleFilter = (key) => {
     setFilters((prev) => {
       const next = new Set(prev);
@@ -106,6 +42,7 @@ export default function AdminRentManagement() {
   };
 
   const filteredRows = useMemo(() => rows.filter(({ contract, rents, counts }) => {
+    if (contract.contractStatus === 'cancelled') return false;
     const state = contract.contractStatus === 'approved' ? 'active' : contract.contractStatus;
     if (filters.size && !filters.has(state)) return false;
     if (chargeFilter === 'empty') return !rents.length;
