@@ -224,6 +224,86 @@ class ContractFileAccessMySqlTest {
     }
 
     @Test
+    void administratorsCanReviewBothKindsOfMismatchBeforePaginationWithoutChangingTheLease() throws Exception {
+        var document = attachDocuments().getFiles().getFirst();
+        int firstRoom = jdbc.queryForObject("select room_id from contract where contract_id=?", Integer.class, CONTRACT_ID);
+        int otherRoom = jdbc.queryForObject("select min(room_id) from rooms where room_id<>?", Integer.class, firstRoom);
+        jdbc.update("update rooms set rent_type='stay' where room_id=?", firstRoom);
+        jdbc.update("update rooms set rent_type='monthly_rent' where room_id=?", otherRoom);
+        jdbc.update("""
+            insert into contract (contract_id, user_id, room_id, contract_start, contract_end, rent_price,
+                                  payment_day, lessor_nm, lessor_tel, lessor_addr, lessor_rrn, rent_type, contract_st)
+            values (98042, ?, ?, '2040-07-01', '2040-07-31', 500, 1, 'Test', '000', 'Test', ?, 'stay', 'approved'),
+                   (98043, ?, ?, '2040-08-01', '2040-08-31', 600, 1, 'Test', '000', 'Test', ?, 'monthly_rent', 'approved')
+            """, OWNER, otherRoom, SYNTHETIC_NUMBER, OWNER, otherRoom, SYNTHETIC_NUMBER);
+        jdbc.update("""
+            insert into monthly_charge (contract_id, charge_type, billing_dt, price, charge_st)
+            values (?, 'rent', '2040-02', 410, 'paid')
+            """, CONTRACT_ID);
+        entityManager.clear();
+        String admin = bearer(ADMIN, "admin");
+        String owner = bearer(OWNER, "tenant");
+        String filter = "/admin/contracts?keyword=" + OWNER + "&rentTypeMismatchOnly=true&size=1&direct=ASC";
+        mvc.perform(get(filter)).andExpect(status().isUnauthorized());
+        for (String token : List.of(owner, bearer(OTHER, "tenant"), bearer("guest", "guest"))) {
+            mvc.perform(get(filter).header("Authorization", token)).andExpect(status().isForbidden());
+        }
+        mvc.perform(get(filter).header("Authorization", admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(2))
+                .andExpect(jsonPath("$.data.totalPages").value(2))
+                .andExpect(jsonPath("$.data.content[0].contractId").value(CONTRACT_ID))
+                .andExpect(jsonPath("$.data.content[0].rentType").value("monthly_rent"))
+                .andExpect(jsonPath("$.data.content[0].currentRoomRentType").value("stay"))
+                .andExpect(jsonPath("$.data.content[0].contractPdfFileId").value(document.getFileId()))
+                .andExpect(jsonPath("$.data.content[0].lessorRrn").doesNotExist());
+        mvc.perform(get(filter + "&page=2").header("Authorization", admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].contractId").value(98042))
+                .andExpect(jsonPath("$.data.content[0].rentType").value("stay"))
+                .andExpect(jsonPath("$.data.content[0].currentRoomRentType").value("monthly_rent"));
+        mvc.perform(get(filter + "&contractStatus=approved").header("Authorization", admin))
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].contractId").value(98042));
+        mvc.perform(get(filter + "&contractId=98043").header("Authorization", admin))
+                .andExpect(jsonPath("$.data.totalElements").value(0));
+        mvc.perform(get("/admin/contracts").param("contractId", "98043").header("Authorization", admin))
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].contractId").value(98043));
+        mvc.perform(get("/admin/contracts").param("keyword", OWNER).header("Authorization", admin))
+                .andExpect(jsonPath("$.data.totalElements").value(3));
+        mvc.perform(get("/admin/contracts/" + CONTRACT_ID).header("Authorization", admin))
+                .andExpect(jsonPath("$.data.rentType").value("monthly_rent"))
+                .andExpect(jsonPath("$.data.currentRoomRentType").value("stay"));
+        mvc.perform(get("/contracts/me").header("Authorization", owner))
+                .andExpect(jsonPath("$.data[*].currentRoomRentType").doesNotExist());
+        mvc.perform(get(document.getAdminDownloadUrl()).header("Authorization", admin))
+                .andExpect(status().isOk()).andExpect(content().bytes(DOCUMENT));
+        assertThat(jdbc.queryForObject("select rent_type from contract where contract_id=?", String.class, CONTRACT_ID))
+                .isEqualTo("monthly_rent");
+        assertThat(jdbc.queryForList("select price from monthly_charge where contract_id=? and charge_st='paid'",
+                Integer.class, CONTRACT_ID)).containsExactly(410);
+    }
+
+    @Test
+    void aStatusEditCannotCopyTheCurrentRoomTypeIntoTheContract() throws Exception {
+        attachDocuments();
+        jdbc.update("""
+            update rooms r join contract c on r.room_id=c.room_id
+            set r.rent_type='stay' where c.contract_id=?
+            """, CONTRACT_ID);
+        entityManager.clear();
+        mvc.perform(multipart(HttpMethod.PUT, "/admin/contracts/" + CONTRACT_ID)
+                        .param("contractStatus", "approved")
+                        .param("rentType", "stay")
+                        .header("Authorization", bearer(ADMIN, "admin")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.contractStatus").value("approved"))
+                .andExpect(jsonPath("$.data.rentType").value("monthly_rent"))
+                .andExpect(jsonPath("$.data.currentRoomRentType").value("stay"));
+        entityManager.flush();
+        assertThat(jdbc.queryForObject("select rent_type from contract where contract_id=?", String.class, CONTRACT_ID))
+                .isEqualTo("monthly_rent");
+    }
+
+    @Test
     void contractAndPropertyAdministrationRequireBothAnAdminTokenAndACurrentAdminAccount() throws Exception {
         var document = attachDocuments().getFiles().getFirst();
         String admin = bearer(ADMIN, "admin");
