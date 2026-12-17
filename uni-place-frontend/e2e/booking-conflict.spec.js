@@ -1314,6 +1314,46 @@ test('filters the verified visitor’s full tour history and refreshes the selec
   await expect(page.getByText('예약 #96001', { exact: true })).toHaveCount(0);
 });
 
+test('reviews the original rent type from an exact contract link @contracts', async ({ page }) => {
+  await login(page, 'booking-admin');
+  await page.goto(origin + '/admin/contracts?contractId=976801');
+  const dialog = page.getByRole('dialog', { name: '계약 상세/수정' });
+  await expect(dialog).toContainText('원계약을 확인');
+  await dialog.getByRole('button', { name: '창 닫기' }).click();
+  const previous = page.getByRole('row').filter({ hasText: '#976801' });
+  const current = page.getByRole('row').filter({ hasText: '#976802' });
+  await expect(previous).toContainText('원계약 확인');
+  await expect(current).toHaveCount(0);
+  await page.getByRole('button', { name: '계약 #976801 필터 해제' }).click();
+  await expect(current).toBeVisible();
+  await page.getByLabel('계약과 방 유형이 다른 항목만').check();
+  await expect(current).toHaveCount(0);
+  await expect(previous).toContainText('현재 방 월세');
+  await expect(dialog).toHaveCount(0);
+});
+
+test('keeps the rent checkout clear of the mobile chatbot @contracts', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, 'booking-review');
+  await page.goto(origin + '/me?tab=myroom&sub=rent-payment');
+  const lease = page.getByRole('article').filter({ hasText: '다음 납부 예정' });
+  await lease.getByRole('checkbox').check();
+  await lease.getByRole('button', { name: /납부 횟수 늘리기/ }).click();
+  const pay = page.getByRole('button', { name: '결제하기', exact: true });
+  const chat = page.getByRole('button', { name: 'AI 챗봇 열기' });
+  await expect(pay).toBeEnabled();
+  await expect(chat).toBeVisible();
+  for (const width of [320, 390, 768]) {
+    await page.setViewportSize({ width, height: 740 });
+    await pay.evaluate((button) => button.scrollIntoView({ block: 'end', behavior: 'instant' }));
+    const [target, floating] = await Promise.all([pay.boundingBox(), chat.boundingBox()]);
+    expect(target.x + target.width).toBeLessThanOrEqual(floating.x);
+    expect(target.height).toBeGreaterThanOrEqual(44);
+  }
+  await pay.click();
+  await expect(page.getByRole('dialog')).toContainText('70,000원');
+});
+
 test('opens older tours from admin links and filters the complete list by status', async ({ page }) => {
   await login(page, 'booking-admin');
   const listUrl = `${origin}/admin/reservations/tours`;
@@ -1376,7 +1416,7 @@ test('keeps elapsed and unavailable visits from being confirmed by an administra
   }
 });
 
-test('keeps the landlord identification number out of public property data and the tenant form', async ({ page, request }) => {
+test('keeps the landlord identification number out of public property data and the tenant form @contracts', async ({ page, request }) => {
   const token = await login(page, 'booking-a');
   const tenantHeaders = { Authorization: 'Bearer ' + token };
   const contracts = await page.request.get(origin + '/api/contracts/me', {
