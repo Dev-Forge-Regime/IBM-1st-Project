@@ -14,16 +14,19 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 @Transactional(isolation = Isolation.READ_COMMITTED)
 public class MonthlyChargeServiceImpl implements MonthlyChargeService {
+    private static final BigDecimal MAX_CHARGE = new BigDecimal("999999999999");
 
     private final MonthlyChargeRepository monthlyChargeRepository;
     private final ContractRepository contractRepository;
@@ -31,24 +34,34 @@ public class MonthlyChargeServiceImpl implements MonthlyChargeService {
     @Override
     public MonthlyChargeResponse create(MonthlyChargeCreateRequest request) {
         if (request == null
-                || request.getContractId() == null
-                || request.getPrice() == null
+                || request.getContractId() == null || request.getContractId() <= 0
+                || request.getPaymentId() != null
+                || (request.getChargeSt() != null && !MonthlyCharge.ST_UNPAID.equals(request.getChargeSt()))
+                || request.getPrice() == null || request.getPrice().signum() < 0
+                || request.getPrice().compareTo(MAX_CHARGE) > 0 || request.getPrice().stripTrailingZeros().scale() > 0
                 || request.getChargeType() == null || request.getChargeType().isBlank()
-                || request.getBillingDt() == null || request.getBillingDt().isBlank()) {
+                || request.getBillingDt() == null || !request.getBillingDt().matches("[1-9][0-9]{3}-(0[1-9]|1[0-2])")) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
+        String type = request.getChargeType().strip().toLowerCase(Locale.ROOT);
+        if (type.length() > 30) throw new BusinessException(ErrorCode.BAD_REQUEST);
+        if ("monthly_rent".equals(type) || "charge".equals(type)) type = "rent";
         Contract contract = contractRepository.lockForBilling(request.getContractId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.BAD_REQUEST));
+        if ("rent".equals(type) && (!RentSchedule.canBill(contract, YearMonth.parse(request.getBillingDt()))
+                || (contract.getRentPrice().signum() == 0 && request.getPrice().signum() > 0))) {
+            throw new BusinessException(ErrorCode.BILLING_INVALID_RENT);
+        }
         if (monthlyChargeRepository.existsByContractIdAndBillingDtAndChargeType(
-                request.getContractId(), request.getBillingDt(), request.getChargeType())) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST);
+                request.getContractId(), request.getBillingDt(), type)) {
+            throw new BusinessException(ErrorCode.BILLING_CHARGE_EXISTS);
         }
 
         MonthlyCharge charge = MonthlyCharge.builder()
                 .contractId(request.getContractId())
-                .chargeType(request.getChargeType())
+                .chargeType(type)
                 .billingDt(request.getBillingDt())
-                .price(request.getPrice())
+                .price(request.getPrice().setScale(0))
                 .build();
 
         return new MonthlyChargeResponse(monthlyChargeRepository.save(charge), contract.getPaymentDay());

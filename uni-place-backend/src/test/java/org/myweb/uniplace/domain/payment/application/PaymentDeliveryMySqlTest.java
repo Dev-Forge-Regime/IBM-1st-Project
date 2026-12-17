@@ -631,6 +631,25 @@ class PaymentDeliveryMySqlTest {
     }
 
     @Test
+    void zeroRentNeverBecomesAPaymentTargetWhenCombinedWithANonzeroCharge() throws Exception {
+        addCharges(98417, "2045-05", "2045-06");
+        jdbc.update("update monthly_charge set price=0 where charge_id=98417");
+        String token = "Bearer " + jwt.createAccessToken("user1", "user");
+        mvc.perform(post("/payments/prepare/monthly-batch").header("Authorization", token)
+                .contentType("application/json").content("""
+                    {"serviceGoodsId":2,"provider":"NAVER","chargeIds":[98417,98418],"expectedTotalPrice":60}
+                    """)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PAYMENT_SELECTION_CHANGED"));
+        verifyNoInteractions(gateways);
+        var gateway = batchGateway();
+        var legacy = prepareBatch(98417, 98418);
+        assertThat(jdbc.queryForObject("select idempotency_key from payment where payment_id=?",
+                String.class, legacy.getPaymentId())).isEqualTo("MCB:NAVER:98418");
+        assertThat(prepareBatch(98418).getPaymentId()).isEqualTo(legacy.getPaymentId());
+        verify(gateway).ready(any());
+    }
+
+    @Test
     void zeroTotalAndNegativeLinesCannotStartACheckout() {
         addCharges(98413, "2045-01", "2045-02");
         jdbc.update("update monthly_charge set price=0 where charge_id=98413");

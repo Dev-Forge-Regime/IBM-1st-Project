@@ -8,14 +8,17 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.myweb.uniplace.domain.billing.api.dto.request.MonthlyChargeCreateRequest;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
 import org.myweb.uniplace.domain.notification.application.NotificationFactory;
 import org.myweb.uniplace.global.exception.BusinessException;
+import org.myweb.uniplace.global.exception.ErrorCode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -69,6 +72,30 @@ class RentBillingMySqlTest {
             select 972011,'user1',room_id,'2040-01-01','2040-12-31',70000,31,'active',
                    'test','000','test','test' from rooms order by room_id limit 1
             """);
+    }
+
+    @Test
+    void twoManualSubmissionsPreserveOneZeroChargeWithoutReminders() throws Exception {
+        var request = new tools.jackson.databind.ObjectMapper().readValue("""
+                {"contractId":972011,"billingDt":"2040-02","chargeType":"rent","price":0.00}
+                """, MonthlyChargeCreateRequest.class);
+        var conflicts = new AtomicInteger();
+        concurrent(2, () -> {
+            try {
+                billing.create(request);
+            } catch (BusinessException duplicate) {
+                assertThat(duplicate.getErrorCode()).isEqualTo(ErrorCode.BILLING_CHARGE_EXISTS);
+                conflicts.incrementAndGet();
+            }
+        });
+        assertThat(conflicts.get()).isOne();
+        scheduler.checkOverdueAndNotify();
+        assertThat(chargeCount()).isOne();
+        assertThat(billing.getByContract("user1", 972011)).hasSize(12);
+        var february = charges.findByContractIdOrderByBillingDtDesc(972011).stream()
+                .filter(c -> "2040-02".equals(c.getBillingDt())).findFirst().orElseThrow();
+        assertThat(february.getPrice()).isZero();
+        assertThat(notices(february.getChargeId())).isZero();
     }
 
     @Test
