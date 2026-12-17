@@ -341,8 +341,23 @@ Run these checks from the repository root with JDK 21, Docker and frontend depen
 ## Rent due dates and reminders
 
 Flyway V31 creates `rent_notice_receipt`. It leaves all existing charges and payments intact.
-The first visit to the rent screen still fills missing months. It now takes the same contract
-lock as manual charge creation. Review existing duplicate months against the original receipts
+Before enabling reminders, compare older contracts with the original signed documents.
+Earlier application versions could save a short stay as monthly rent. The following
+read-only query lists differences between the contract and the current room, with active
+and approved contracts first. A room may have changed since signing. A matching type
+also cannot confirm what a tenant selected on an older form.
+
+```bash
+mysql --defaults-extra-file="$MYSQL_CLIENT_CONFIG" "$MYSQL_DATABASE" < DB/contract_rent_type_audit.sql
+```
+
+Administrators can filter by **계약과 방 유형이 다른 항목만** on the contracts page
+or open `/admin/contracts?contractId=<id>` to check a single record. Reviewing a difference
+does not change either type, stop billing or overwrite a charge. The contract type determines
+billing. New applications use the stored room type. When the submitted type differs, reload
+the room details before signing again.
+
+Review existing duplicate months against the original receipts
 before collecting rent. New checkouts, approvals and reminders skip those months. Recovery of
 already captured payments remains available.
 
@@ -354,8 +369,12 @@ GROUP BY contract_id, billing_dt
 HAVING COUNT(*) > 1;
 ```
 
-The daily job checks existing unpaid rent at midnight in Seoul. It uses the contract payment
-day, capped at the last day of each month. A reminder three days before the deadline, a due-day
+At midnight in Seoul, the daily job prepares missing rent invoices due that day or three days
+later, even if the tenant has never opened the rent screen. It then checks unpaid invoices.
+The first visit still fills the rest of the schedule. Both paths use the same contract lock
+as manual entry and only generate positive monthly rent for approved or active contracts.
+The payment day is capped at month end and must fall inside the inclusive contract dates.
+The scheduler leaves earlier gaps alone. A reminder three days before the deadline, a due-day
 notice and an overdue notice each get a separate delivery record. The job locks each charge,
 rechecks its state and commits the inbox entry, delivery record and any overdue transition
 together. Clearing the inbox keeps the delivery record. V31 tracks deliveries from the upgrade
@@ -370,10 +389,13 @@ in the confirmation dialog.
 Spring sends the optional `chargeSchedule` to the payment status API only when it can verify
 every linked charge and deadline for the signed-in account. The older API continues to receive
 the transaction month, a shared status where applicable and the deadline of a single charge.
+The administrator workbook uses the optional `due_date` to identify upcoming rent in both
+charge sheets. Older responses without this field keep their previous status labels.
 
 ```bash
 (cd uni-place-backend && bash gradlew test --tests '*RentBillingMySqlTest' --tests '*PaymentDeliveryMySqlTest' --tests '*PaymentStatusMySqlTest')
 (cd uni-place-frontend && npm test -- src/features/billing/pages/MyMonthlyCharges.test.jsx src/features/notification/utils/rentNotification.test.js)
+(cd uni-place-frontend && CHROMIUM_PATH=/usr/bin/chromium bash e2e/run-booking-conflict.sh --contracts)
 ```
 
 ## Kakao refund recovery
