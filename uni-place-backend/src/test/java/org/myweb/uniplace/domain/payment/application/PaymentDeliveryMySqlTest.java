@@ -668,6 +668,37 @@ class PaymentDeliveryMySqlTest {
     }
 
     @Test
+    void checksTheLockedTotalAndWholeWonTaxBeforeWritingOrCallingTheGateway() throws Exception {
+        addCharges(98419, "2045-07", "2045-08");
+        jdbc.update("update monthly_charge set price=2147483588 where charge_id=98419");
+        String token = "Bearer " + jwt.createAccessToken("user1", "user");
+        String body = """
+            {"serviceGoodsId":2,"provider":"NAVER","chargeIds":[98419,98420],
+             "expectedTotalPrice":%s,"taxExScopeAmount":%s}
+            """;
+        String path = "/payments/prepare/monthly-batch";
+        mvc.perform(post(path).header("Authorization", token).contentType("application/json")
+                .content(body.formatted("2147483648", "0")))
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("PAYMENT_AMOUNT_TOO_LARGE"));
+        mvc.perform(post(path).header("Authorization", token).contentType("application/json")
+                .content(body.formatted("2147483647", "0")))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PAYMENT_SELECTION_CHANGED"));
+        jdbc.update("update monthly_charge set price=2147483587 where charge_id=98419");
+        mvc.perform(post(path).header("Authorization", token).contentType("application/json")
+                .content(body.formatted("2147483647", "1.5")))
+            .andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("select count(*) from payment where target_type='monthly_charge' and target_id=98419",
+            Integer.class)).isZero();
+        verifyNoInteractions(gateways);
+
+        var gateway = batchGateway();
+        mvc.perform(post(path).header("Authorization", token).contentType("application/json")
+                .content(body.formatted("2147483647", "1.00"))).andExpect(status().isOk());
+        verify(gateway).ready(org.mockito.ArgumentMatchers.argThat(request ->
+            request.getTotalPrice().intValueExact() == Integer.MAX_VALUE && request.getTaxFreePrice().intValueExact() == 1));
+    }
+
+    @Test
     void anOversizedBatchIsRejectedBeforeAProviderOrDatabaseWrite() {
         Integer[] ids = new Integer[16];
         for (int offset = 0; offset < ids.length; offset++) {
