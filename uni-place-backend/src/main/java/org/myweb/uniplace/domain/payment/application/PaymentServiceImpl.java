@@ -403,7 +403,7 @@ public class PaymentServiceImpl implements PaymentService {
             .returnUrl(approvalUrl)
             .pgReadyJson(gwRes.getPgReadyJson())
             .build();
-        paymentIntentRepository.save(intent);
+        recordReadyCheckout(intent);
 
         return PaymentPrepareResponse.builder()
             .paymentId(payment.getPaymentId())
@@ -414,6 +414,27 @@ public class PaymentServiceImpl implements PaymentService {
             .redirectMobileUrl(gwRes.getRedirectMobileUrl())
             .redirectAppUrl(gwRes.getRedirectAppUrl())
             .build();
+    }
+
+    private void recordReadyCheckout(PaymentIntent receipt) {
+        String reference = receipt.getProviderRefId();
+        Integer owner = hasText(reference) ? paymentIntentRepository
+            .findPaymentIdByProviderReference(receipt.getProvider(), reference).orElse(null) : null;
+        if (owner == null) {
+            paymentIntentRepository.save(receipt);
+            return;
+        }
+        // References are unique per gateway. Only the current, unreturned
+        // checkout of this locked payment may be renewed under the same reference.
+        if (!owner.equals(receipt.getPaymentId())) throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
+        PaymentIntent current = latestIntent(owner);
+        if (current.getIntentSt() != PaymentIntentStatus.READY_OK
+                || !Objects.equals(receipt.getProvider(), current.getProvider())
+                || !Objects.equals(reference, current.getProviderRefId())
+                || paymentIntentRepository.refreshReadyCheckout(current.getPaymentIntentId(), receipt.getAppSchemeUrl(),
+                    receipt.getReturnUrl(), receipt.getPgReadyJson()) != 1) {
+            throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
+        }
     }
 
     private static class CheckoutPreparationFailure extends BusinessException {
