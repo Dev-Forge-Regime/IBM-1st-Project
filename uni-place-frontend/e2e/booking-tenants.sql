@@ -11,6 +11,7 @@ FROM (SELECT 'booking-a' id, '01000000001' tel UNION ALL SELECT 'booking-b', '01
       UNION ALL SELECT 'booking-chat-other', '01000000005'
       UNION ALL SELECT 'booking-deep', '01000000006'
       UNION ALL SELECT 'booking-filter', '01000000008'
+      UNION ALL SELECT 'booking-review', '01000000010'
       UNION ALL SELECT 'booking-filter-other', '01000000009') tenants;
 
 INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role, first_sign)
@@ -40,6 +41,14 @@ FROM tour_room_numbers;
 
 INSERT INTO rooms (room_id, building_id, room_no, floor, room_size, rent_price, room_st)
 VALUES (9250, 8050, 1, 1, 20.00, 100000, 'available');
+
+-- The same room was offered as a short stay before the current monthly lease.
+INSERT INTO contract (contract_id, user_id, room_id, contract_start, contract_end, rent_price, payment_day,
+                      rent_type, contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
+VALUES (976801, 'booking-review', 9202, '2020-02-01', '2020-02-29', 40000, 1,
+        'stay', 'ended', 'Review', '000', 'Review', 'test'),
+       (976802, 'booking-review', 9202, CURDATE(), CURDATE() + INTERVAL 15 DAY, 70000,
+        DAY(CURDATE() + INTERVAL 3 DAY), 'monthly_rent', 'active', 'Review', '000', 'Review', 'test');
 
 INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price, payment_day,
                       contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
