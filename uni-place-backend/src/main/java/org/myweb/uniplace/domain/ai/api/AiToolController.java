@@ -44,7 +44,8 @@ public class AiToolController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        if ("query_my_data".equals(request.getTool()) && !matchesActor(actor, request.getUserId())) {
+        if (("query_my_data".equals(request.getTool()) || "recommend_room_service".equals(request.getTool()))
+                && !matchesActor(actor, request.getUserId())) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(AiToolResponse.authRequired());
         }
 

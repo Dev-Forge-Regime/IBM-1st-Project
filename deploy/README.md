@@ -398,6 +398,32 @@ charge sheets. Older responses without this field keep their previous status lab
 (cd uni-place-frontend && CHROMIUM_PATH=/usr/bin/chromium bash e2e/run-booking-conflict.sh --contracts)
 ```
 
+## Room service checkout and recommendations
+
+Apply V32 before starting the checkout release. Existing orders keep null checkout
+keys. Updated clients reuse an account-scoped key after an interrupted POST and
+send the total they displayed. A 409 response requires checking the previous
+order or refreshing the cart. Clients without a key can still place orders.
+
+For the two-way chat test, start the matching FastAPI checkout in a separate
+terminal with its Python environment active. Use a local test configuration
+with no provider credentials. The test server calls back through the Vite
+proxy on port 14174 to reach the disposable Spring and MySQL instances.
+
+```bash
+# In uniplace-ai
+AI_INTERNAL_TOKEN=booking-fixture-internal-token SPRING_BASE_URL=http://127.0.0.1:14174 \
+  OPENAI_API_KEY= ACTION_WEBHOOK_URL= MILVUS_URI= LEGACY_EXECUTE_ENABLED=false \
+  python -m uvicorn app.main:app --host 127.0.0.1 --port 3107
+
+# In uni-place-frontend
+CHROMIUM_PATH=/usr/bin/chromium bash e2e/run-booking-conflict.sh --room-service
+```
+
+The test compares two tenants' purchase counts after a partial refund, reserves
+the last units and verifies that cancellation makes the product available again.
+Use `--contracts` for the checkout retry and administrator link checks without FastAPI.
+
 ## Kakao refund recovery
 
 Flyway V25 adds two nullable refund columns. Move refund traffic to the release that reads these columns
