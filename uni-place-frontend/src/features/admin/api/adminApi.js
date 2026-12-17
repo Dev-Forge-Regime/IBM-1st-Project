@@ -582,14 +582,8 @@ export const adminApi = {
       body,
       auth: true,
     }),
-  getRoomServiceOrderById: async (orderId) => {
-    const data = await request(
-      `/admin/room-services${buildQuery({ page: 0, size: 200, sort: 'createdAt' })}`,
-      { auth: true }
-    );
-    const items = data?.content ?? [];
-    return items.find((it) => Number(it.orderId) === Number(orderId)) ?? null;
-  },
+  getRoomServiceOrderById: (orderId) =>
+    request(`/admin/room-services/${orderId}`, { auth: true }),
 
   // affiliates
   getAffiliates: ({
