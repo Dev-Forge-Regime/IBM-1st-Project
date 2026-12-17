@@ -213,6 +213,9 @@ function ActionButtons({ buttons, onAction, allMessages, buttonMessage }) {
               } else if (pathOnly === '/spaces') {
                 if (onAction) onAction(null, { type: 'space_list' });
               } else {
+                if (pathOnly === '/me' && urlParams.get('tab') === 'roomservice') {
+                  onAction?.(null, { type: 'room_service' });
+                }
                 navigate(normalizedUrl);
               }
             }}
@@ -468,6 +471,10 @@ export default function ChatBot({ user }) {
   // ── 액션 버튼 핸들러 ─────────────────────────────────────────
   function onActionClick(msg, action) {
     if (!action) return;
+    if (action.type === 'room_service') {
+      onClose();
+      return;
+    }
 
     // 기존 발주서 액션
     if (handleAction) handleAction(msg, action);

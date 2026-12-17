@@ -63,11 +63,13 @@ class AiSqlRewriterTest {
         }
 
         @Test
-        void popularGoodsQueryReadsOrdersWithoutUsers() {
-            String rewritten = publicSql("SELECT p.prod_nm, SUM(oi.order_quantity) as total_qty FROM order_items oi"
-                + " JOIN product p ON oi.prod_id=p.prod_id JOIN orders o ON oi.order_id=o.order_id"
-                + " WHERE o.order_st='paid' GROUP BY p.prod_id, p.prod_nm ORDER BY total_qty DESC LIMIT 10");
-            assertThat(rewritten).contains("JOIN (SELECT order_id, order_st, order_created_at FROM orders) o ON");
+        void orderHistoryAndLineItemsRequireAnAuthenticatedOwner() {
+            for (String table : java.util.List.of("orders", "order_items")) {
+                assertThatThrownBy(() -> publicSql("SELECT * FROM " + table))
+                    .isInstanceOf(AiAuthRequiredException.class);
+            }
+            assertThat(userSql("SELECT * FROM order_items"))
+                .contains("order_id IN (SELECT order_id FROM orders WHERE user_id = 'user-1')");
         }
 
         @Test

@@ -13,6 +13,9 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
@@ -208,6 +211,91 @@ class AiDataContractMySqlTest {
         assertThat(endpoint.execute(token, actor, request).getStatusCode().value()).isEqualTo(401);
     }
 
+    @Test
+    void roomServiceMatchesTheVerifiedTenantsLeaseStockAndNetPurchasedQuantities() {
+        var jdbc = new JdbcTemplate(new DriverManagerDataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword()));
+        jdbc.update("""
+            INSERT INTO building(building_id,building_nm,building_addr) VALUES
+            (932001,'Home fixture','test'),(932002,'Other fixture','test')
+            """);
+        jdbc.update("""
+            INSERT INTO rooms(room_id, room_no, floor, room_size, building_id, rent_price) VALUES
+            (932001,101,1,20,932001,100),(932002,102,1,20,932001,100),(932003,101,1,20,932002,100)
+            """);
+        for (int room : List.of(932001, 932002)) {
+            jdbc.update("""
+                INSERT INTO contract(user_id,room_id,contract_start,contract_end,rent_price,payment_day,
+                    contract_st,lessor_nm,lessor_tel,lessor_addr,lessor_rrn)
+                VALUES (?,?,'2032-02-29','2032-02-29',100,1,'active','test','000','test','test')
+                """, OTHER_USER, room);
+        }
+        for (int i = 1; i <= 7; i++) {
+            jdbc.update("""
+                INSERT INTO product(prod_id,prod_nm,prod_price,prod_stock,code,prod_desc)
+                SELECT ?,?,1000,40,code,'test' FROM common_code LIMIT 1
+                """, 932000 + i, "fixture " + i);
+            jdbc.update("INSERT INTO product_building_stock(prod_id,building_id,stock) VALUES (?,?,?)",
+                932000 + i, i == 7 ? 932002 : 932001, i == 3 ? 0 : 9);
+        }
+        jdbc.update("UPDATE product SET prod_st='sold_out' WHERE prod_id=932004");
+        jdbc.update("UPDATE product SET prod_price=0 WHERE prod_id=932005");
+        jdbc.update("UPDATE product SET prod_price=2147483648 WHERE prod_id=932006");
+        jdbc.update("""
+            INSERT INTO payment(payment_id,user_id,service_goods_id,target_type,target_id,total_price,provider,merchant_uid,payment_st)
+            VALUES (932001,?,1,'order',932001,5000,'fixture','fixture-932001','paid')
+            """, OTHER_USER);
+        jdbc.update("""
+            INSERT INTO orders(order_id,user_id,order_st,total_price,payment_id) VALUES
+            (932001,?,'paid',5000,932001),(932002,?,'cancelled',3000,null),(932003,?,'paid',9000,null)
+            """, OTHER_USER, OTHER_USER, user);
+        jdbc.update("""
+            INSERT INTO order_items(order_item_id,order_id,prod_id,building_id,order_quantity,order_price) VALUES
+            (932001,932001,932002,932001,5,5000),(932002,932002,932001,932001,3,3000),
+            (932003,932003,932001,932001,9,9000)
+            """);
+        jdbc.update("""
+            INSERT INTO payment_refund(refund_id,payment_id,refund_price,refund_st) VALUES
+            (932001,932001,2000,'done'),(932002,932001,1000,'failed')
+            """);
+        jdbc.update("INSERT INTO payment_refund_item VALUES (932001,932001,2),(932002,932001,1)");
+
+        var users = mock(UserRepository.class);
+        var tenant = User.builder().userId(OTHER_USER).userRole(UserRole.tenant).userSt(UserStatus.active).build();
+        when(users.findById(OTHER_USER)).thenReturn(Optional.of(tenant));
+        var zone = ZoneId.of("Asia/Seoul");
+        var start = Instant.parse("2032-02-28T15:00:00Z");
+        var encoder = Base64.getUrlEncoder();
+        var actor = encoder.encodeToString(OTHER_USER.getBytes(StandardCharsets.UTF_8));
+        var other = encoder.encodeToString(user.getBytes(StandardCharsets.UTF_8));
+        var request = new ObjectMapper().convertValue(
+            Map.of("tool", "recommend_room_service", "userId", OTHER_USER), AiToolRequest.class);
+        String token = "synthetic-room-service-token";
+        var endpoint = new AiToolController(new AiToolExecutor(jdbc, null, null, null, users, Clock.fixed(start, zone)));
+        ReflectionTestUtils.setField(endpoint, "internalToken", token);
+        assertThat(endpoint.execute(null, actor, request).getStatusCode().value()).isEqualTo(401);
+        assertThat(endpoint.execute(token, null, request).getStatusCode().value()).isEqualTo(401);
+        assertThat(endpoint.execute(token, other, request).getStatusCode().value()).isEqualTo(401);
+        var result = endpoint.execute(token, actor, request).getBody();
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(result.getData()).hasSize(2);
+        assertThat(result.getData()).extracting(row -> row.get("prod_id")).containsExactly(932002, 932001);
+        assertThat(result.getData()).extracting(row -> row.get("my_quantity")).containsExactly(3L, 0L);
+        assertThat(result.getData().getFirst()).containsOnlyKeys("prod_id", "prod_nm", "building_id", "building_nm",
+            "prod_price", "my_quantity").containsEntry("building_id", 932001).containsEntry("prod_price", 1000L);
+        var history = new ObjectMapper().convertValue(Map.of("tool", "query_my_data", "userId", OTHER_USER,
+            "args", Map.of("sql", "SELECT order_item_id FROM order_items WHERE 1=1 ORDER BY order_item_id")), AiToolRequest.class);
+        assertThat(endpoint.execute(token, actor, history).getBody().getData())
+            .extracting(row -> row.get("order_item_id")).containsExactly(932001, 932002);
+        for (long seconds : List.of(-1L, 86400L)) {
+            var executor = new AiToolExecutor(jdbc, null, null, null, users, Clock.fixed(start.plusSeconds(seconds), zone));
+            assertThat(executor.execute(request).getData()).isEmpty();
+        }
+        jdbc.update("UPDATE building SET delete_yn='Y' WHERE building_id=932001");
+        assertThat(endpoint.execute(token, actor, request).getBody().getData()).isEmpty();
+        tenant.changeStatus(UserStatus.inactive);
+        assertThat(endpoint.execute(token, actor, request).getStatusCode().value()).isEqualTo(401);
+    }
+
     private AiToolRequest billingRequest(String userId, Map<String, Object> args) {
         return new ObjectMapper().convertValue(Map.of("tool", "read_billing_report", "userId", userId, "args", args),
             AiToolRequest.class);
@@ -264,7 +352,7 @@ class AiDataContractMySqlTest {
 
     @Test
     void publicAndAdministratorReadsLeaveOutSecretColumns() throws SQLException {
-        for (var audience : Audience.values()) {
+        for (var audience : List.of(Audience.USER, Audience.ADMIN)) {
             assertThat(columns(audience, "SELECT * FROM orders"))
                 .doesNotContain("checkout_key", "checkout_fingerprint");
         }
