@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.property.domain.entity.Building;
@@ -31,6 +32,8 @@ public class ContractResponse {
     private BigDecimal manageFee;
     private Integer paymentDay;
     private Contract.RentType rentType;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String currentRoomRentType;
     private ContractStatus contractStatus;
     private String lessorNm;
     private LocalDateTime requestedAt;
@@ -38,6 +41,15 @@ public class ContractResponse {
     private LocalDateTime moveinAt;
     private Integer contractPdfFileId;
     private String contractPdfUrl;
+
+    public static ContractResponse forAdmin(Contract c) {
+        ContractResponse response = fromEntity(c);
+        Room room = c.getRoom();
+        if (room != null && room.getRentType() != null) {
+            response.currentRoomRentType = room.getRentType().name();
+        }
+        return response;
+    }
 
     public static ContractResponse fromEntity(Contract c) {
         Room r = c.getRoom();

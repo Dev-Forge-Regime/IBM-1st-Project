@@ -365,6 +365,8 @@ export const adminApi = {
 
   // contracts
   getContracts: ({
+    contractId,
+    rentTypeMismatchOnly,
     keyword,
     contractStatus,
     buildingId,
@@ -375,8 +377,11 @@ export const adminApi = {
     size = 10,
     sort = 'contractId',
     direct = 'DESC',
+    signal,
   } = {}) => {
     const q = buildQuery({
+      contractId,
+      rentTypeMismatchOnly: rentTypeMismatchOnly || undefined,
       keyword,
       contractStatus,
       buildingId,
@@ -388,7 +393,7 @@ export const adminApi = {
       sort,
       direct,
     });
-    return request(`/admin/contracts${q}`, { auth: true });
+    return request(`/admin/contracts${q}`, { auth: true, signal });
   },
   getActiveContractUniqueTenantCount: async () => {
     const size = 200;
@@ -420,8 +425,8 @@ export const adminApi = {
 
     return tenantIds.size;
   },
-  getContractById: (contractId) => {
-    return request(`/admin/contracts/${contractId}`, { auth: true });
+  getContractById: (contractId, signal) => {
+    return request(`/admin/contracts/${contractId}`, { auth: true, signal });
   },
   updateContract: (contractId, { contractStatus, moveinAt, pdfFile } = {}) => {
     const fd = new FormData();

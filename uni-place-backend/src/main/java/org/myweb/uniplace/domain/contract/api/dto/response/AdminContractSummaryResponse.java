@@ -18,6 +18,7 @@ public class AdminContractSummaryResponse {
 
     private Integer contractId;
     private String rentType;
+    private String currentRoomRentType;
     private BigDecimal rentPrice;
     private Integer buildingId;
     private String buildingNm;
@@ -43,6 +44,7 @@ public class AdminContractSummaryResponse {
         return AdminContractSummaryResponse.builder()
                 .contractId(c.getContractId())
                 .rentType(c.getRentType() != null ? c.getRentType().name() : null)
+                .currentRoomRentType(r != null && r.getRentType() != null ? r.getRentType().name() : null)
                 .rentPrice(c.getRentPrice())
                 .buildingId(b != null ? b.getBuildingId() : null)
                 .buildingNm(b != null ? b.getBuildingNm() : null)

@@ -190,7 +190,7 @@ public class ContractServiceImpl implements ContractService {
     public ContractResponse getContractForAdmin(Integer contractId) {
         Contract c = contractRepository.findById(contractId)
             .orElseThrow(() -> new BusinessException(ErrorCode.CONTRACT_NOT_FOUND));
-        return ContractResponse.fromEntity(c);
+        return ContractResponse.forAdmin(c);
     }
 
     @Override
@@ -272,7 +272,7 @@ public class ContractServiceImpl implements ContractService {
             }
         }
 
-        return ContractResponse.fromEntity(c);
+        return ContractResponse.forAdmin(c);
     }
 
     @Override
@@ -282,6 +282,8 @@ public class ContractServiceImpl implements ContractService {
 
         Page<Contract> page = contractRepository.searchAdminPage(
             request.getKeyword(),
+            request.getContractId(),
+            request.isRentTypeMismatchOnly(),
             request.getContractStatus(),
             request.getBuildingId(),
             request.getRoomNo(),
