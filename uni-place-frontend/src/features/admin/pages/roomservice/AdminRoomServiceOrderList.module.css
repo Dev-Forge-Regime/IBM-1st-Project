@@ -152,6 +152,7 @@
   letter-spacing: 0.04em;
 }
 
+.badgePaymentPending { color: #54447d; background: rgba(111, 84, 163, 0.14); }
 .badgeRequested  { color: #7c5d18; background: rgba(184, 148, 90, 0.18); }
 .badgePaid       { color: #1e4f8a; background: rgba(90, 143, 202, 0.18); }
 .badgeDelivered  { color: #2c6a3d; background: rgba(87, 170, 108, 0.18); }
