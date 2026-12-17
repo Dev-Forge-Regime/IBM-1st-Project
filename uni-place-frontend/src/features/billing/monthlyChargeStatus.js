@@ -53,7 +53,7 @@ function statusOf(charge, today) {
 export function classifyCharges(charges, today = currentSeoulDate()) {
   const counts = new Map();
   const rows = charges.map((charge) => {
-    const isRent = String(charge.chargeType ?? '').toLowerCase() === 'rent';
+    const isRent = ['rent', 'monthly_rent', 'charge'].includes(String(charge.chargeType ?? '').trim().toLowerCase());
     const month = MONTH.test(charge.billingDt) ? charge.billingDt : null;
     const deadline = isCalendarDate(charge.dueDate) && charge.dueDate.slice(0, 7) === month
       ? charge.dueDate : null;

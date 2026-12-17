@@ -398,6 +398,19 @@ test('rejects invalid IDs and duplicate IDs even across a skipped zero charge', 
   expect(api.post).not.toHaveBeenCalled();
 });
 
+test('recognizes historical rent names and blocks a second collection under a different name', async () => {
+  billingApi.listByContract.mockResolvedValue([
+    charge(10, '01', 71000, 'paid', ' MONTHLY_RENT '),
+    charge(11, '01', 71000, 'unpaid', 'Charge'),
+  ]);
+  showPage();
+  await select();
+  expect(screen.getAllByText('중복 청구')).toHaveLength(2);
+  expect(screen.getByRole('alert')).toHaveTextContent('2024-01 월세가 중복 청구');
+  expect(screen.getByText('결제하기')).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 test('flags duplicate rent months within one contract even when a previous charge was paid', async () => {
   contractApi.myContracts.mockResolvedValue([contract(1), contract(2)]);
   billingApi.listByContract.mockResolvedValueOnce([charge(1, '01', 9000, 'paid'), charge(2, '01', 9000)])
