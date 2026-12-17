@@ -11,8 +11,37 @@ def cells(book: ZipFile, index: int) -> dict[str, str]:
     return {cell.attrib["r"]: "".join(cell.itertext()) for cell in sheet.findall("./{*}sheetData/{*}row/{*}c")}
 
 
-def verify() -> None:
-    service = Service("http://spring:8080")
+def verify_rent_report(service: Service, admin: str, tenant: str, guest: str) -> None:
+    path = "/api/admin/monthly-charges"
+    invoice = {"contractId": 974004, "chargeType": "rent", "billingDt": "2040-02", "price": 0}
+    service.request(path, token=tenant, data=invoice, status=403)
+    result = service.data(path, token=admin, data=invoice)
+    if result["dueDate"] != "2040-02-29" or result["price"] != 0:
+        raise AssertionError("The adjusted rent or the leap-day deadline changed")
+    service.request(path, token=admin, data={**invoice, "price": 70000}, status=409)
+
+    chat = "/api/ai/chat/admin-chatbot"
+    request = {"prompt": "2040-02 전체 결제 리포트 생성", "userId": "pair-tenant"}
+    service.request(chat, token=tenant, data=request, status=403)
+    report = service.data(chat, token=admin, data=request)["metadata"]
+    link = require_path(report["download_url"], r"/api/files/[1-9][0-9]*/download")
+    service.request(link, status=401)
+    for denied in (tenant, guest):
+        service.request(link, token=denied, status=403)
+    with ZipFile(BytesIO(service.request(link, token=admin))) as book:
+        for sheet, columns in ((1, "BDFGIJ"), (2, "BDEFGH")):
+            data = cells(book, sheet)
+            rows = sorted(tuple(data.get(col + ref[1:]) for col in columns)
+                          for ref, room in data.items() if ref.startswith("B") and room in ("9741", "9742"))
+            if rows != [
+                ("9741", "2040-02", "월세", "0", "결제 불필요", "납부 기한 2040-02-29"),
+                ("9742", "2040-02", "월세", "71000", "결제 확인 필요", "납부 기한 2040-02-29"),
+            ]:
+                raise AssertionError(f"Unexpected rent, payment status or deadline in sheet {sheet}")
+    print("Administrator-only rent report and both worksheet amounts, statuses and deadlines passed")
+
+
+def verify(service: Service) -> None:
     owner = service.login("pair-tenant")
     other = service.login("pair-next")
     admin = service.login("pair-admin")
@@ -55,7 +84,8 @@ def verify() -> None:
         if details["A2"] != "952000" or details["A2001"] != "950001" or cells(book, 1)["D3"] != "20000":
             raise AssertionError("The maximum-size statement lost payments or summed the wrong scope")
     print("Monthly payment workbook contents and owner-only downloads passed")
+    verify_rent_report(service, admin, owner, guest)
 
 
 if __name__ == "__main__":
-    verify()
+    verify(Service("http://spring:8080"))

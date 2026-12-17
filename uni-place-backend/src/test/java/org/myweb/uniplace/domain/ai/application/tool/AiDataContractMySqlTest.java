@@ -118,6 +118,7 @@ class AiDataContractMySqlTest {
                        (931005, 'user1', 1, 'order', 931005, 23, 23, 'paid', '2031-02-28 23:59:59',
                         '2031-02-28', 'kakao', 'billing-report-fixture-5')
                 """);
+            statement.executeUpdate("UPDATE monthly_charge SET payment_id=931002 WHERE charge_id=931001");
             statement.executeUpdate("""
                 INSERT INTO orders (order_id, user_id, order_st, total_price, order_created_at)
                 VALUES (931001, 'user1', 'paid', 2147483648, '2026-12-31'),
@@ -149,7 +150,9 @@ class AiDataContractMySqlTest {
         @SuppressWarnings("unchecked")
         var payments = (List<Map<String, Object>>) result.getMeta().get("payments");
         assertThat(charges).extracting(row -> row.get("price")).containsExactly("2147483648", "0");
-        assertThat(charges.getFirst()).containsEntry("due_date", "2031-02-28").doesNotContainKey("payment_day");
+        assertThat(charges.getFirst()).containsEntry("due_date", "2031-02-28")
+            .containsEntry("payment_id", 931002).doesNotContainKey("payment_day");
+        assertThat(charges.getLast().get("payment_id")).isNull();
         assertThat(charges.getLast()).doesNotContainKeys("due_date", "payment_day");
         assertThat(payments).extracting(row -> row.get("payment_id")).containsExactlyInAnyOrder(931001, 931005);
         assertThat(payments).filteredOn(row -> row.get("payment_id").equals(931001)).singleElement()
