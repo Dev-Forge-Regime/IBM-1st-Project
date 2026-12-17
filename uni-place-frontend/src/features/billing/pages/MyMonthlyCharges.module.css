@@ -132,6 +132,7 @@
 }
 .payRow { display: flex; justify-content: flex-end; }
 .payBtn {
+  min-height: 44px;
   border: 0;
   background: #1a1a1a;
   color: #fff;
@@ -147,6 +148,11 @@
 .payBtn:hover:not(:disabled) { background: var(--primary,#b8945a); transform: translateY(-1px); }
 .wrap button:disabled { opacity: .55; cursor: not-allowed; }
 .payBtn:active { transform: scale(0.97); }
+@media (max-width: 900px) {
+  /* Keep the checkout target clear of the fixed chat button at the bottom of the page. */
+  .payRow { justify-content: flex-start; }
+  .payBtn { width: min(20rem, 100vw - 160px); max-width: 100%; }
+}
 
 .stateBox {
   padding: 40px 20px;
