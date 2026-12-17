@@ -1,0 +1,468 @@
+import React from 'react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { api } from '../../../app/http/axiosInstance';
+import { authApi } from '../../user/api/authApi';
+import { commerceApi } from '../api/commerceApi';
+import Cart from './Cart';
+import Checkout from './Checkout';
+import OrderDetail from './OrderDetail';
+
+vi.mock('../../../app/layouts/components/Header', () => ({
+  default: () => null,
+}));
+vi.mock('../../reservation/pages/TourReservationCreate', () => ({
+  default: () => null,
+}));
+vi.mock('../../reservation/pages/TourReservationList', () => ({
+  default: () => null,
+}));
+vi.mock('../../../app/http/axiosInstance', () => ({ api: { post: vi.fn() } }));
+vi.mock('../../user/api/authApi', () => ({ authApi: { me: vi.fn() } }));
+vi.mock('../hooks/useTenantContract', () => ({
+  useTenantContract: () => ({
+    contracts: [
+      {
+        contractId: 7,
+        roomNo: 101,
+        roomId: 3,
+        buildingId: 2,
+        buildingNm: '테스트',
+      },
+    ],
+  }),
+}));
+vi.mock('../api/commerceApi', () => ({
+  commerceApi: {
+    getProducts: vi.fn(),
+    getCart: vi.fn(),
+    clearCart: vi.fn(),
+    createOrder: vi.fn(),
+    getOrder: vi.fn(),
+    cancelOrder: vi.fn(),
+  },
+}));
+
+const go = vi.fn();
+const cart = (price = 7300, qty = 1) => ({
+  userId: 'resident',
+  cartId: 1,
+  totalAmount: price * qty,
+  totalQuantity: qty,
+  items: [
+    {
+      prodId: 45,
+      cartItemId: 13,
+      prodNm: '비누',
+      buildingId: 2,
+      orderPrice: price,
+      orderQuantity: qty,
+      lineTotal: price * qty,
+    },
+  ],
+});
+const ordered = { orderId: 77, orderSt: 'ordered', totalPrice: 7300 };
+function mount(Page = Checkout) {
+  return render(
+    <MemoryRouter>
+      <Page inlineMode buildingId={2} orderId={77} onNav={go} />
+    </MemoryRouter>
+  );
+}
+
+async function pay() {
+  await screen.findByDisplayValue('김주문');
+  await screen.findByText('비누');
+  fireEvent.click(screen.getByText('결제 옵션 선택창'));
+  fireEvent.click(screen.getByText('토스페이'));
+  fireEvent.click(screen.getByText('이 수단으로 계속'));
+  fireEvent.click(screen.getByRole('button', { name: '결제하기' }));
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  commerceApi.getProducts.mockResolvedValue([]);
+  commerceApi.getCart.mockResolvedValue(cart());
+  commerceApi.createOrder.mockResolvedValue(ordered);
+  authApi.me.mockResolvedValue({ userNm: '김주문', userTel: '01012341234' });
+  api.post.mockResolvedValue({
+    data: { success: true, data: { paymentId: 41, redirectPcUrl: '#gateway' } },
+  });
+});
+afterEach(() => {
+  sessionStorage.clear();
+  window.history.replaceState(null, '', '/');
+});
+
+test('the cart and both payment entry points block totals above the gateway range', async () => {
+  commerceApi.getCart.mockResolvedValue(cart(1073741824, 2));
+  const view = mount(Cart);
+  await screen.findByText('비누');
+  expect(screen.getByRole('alert')).toHaveTextContent('2,147,483,647원');
+  expect(screen.getByText('주문 정보 입력 →')).toBeDisabled();
+  view.unmount();
+  mount();
+  await screen.findByText('비누');
+  expect(screen.getByRole('alert')).toHaveTextContent('2,147,483,647원');
+  expect(
+    screen.getByRole('button', { name: /결제 옵션 선택창/ })
+  ).toBeDisabled();
+  expect(
+    screen.getByRole('button', { name: /결제 수단 선택 후 진행/ })
+  ).toBeDisabled();
+  expect(commerceApi.createOrder).not.toHaveBeenCalled();
+});
+
+test.each([null, 0, 0.5, -100, 7400])(
+  'invalid or inconsistent cart total %s cannot open payment',
+  async (totalAmount) => {
+    commerceApi.getCart.mockResolvedValue({ ...cart(), totalAmount });
+    mount();
+    await screen.findByText('비누');
+    expect(screen.getByRole('alert')).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: /결제 옵션 선택창/ })
+    ).toBeDisabled();
+  }
+);
+
+test('the exact limit submits one price-confirmed order and opens payment once', async () => {
+  commerceApi.getCart.mockResolvedValue(cart(2147483647));
+  commerceApi.createOrder.mockResolvedValue({
+    ...ordered,
+    totalPrice: 2147483647,
+  });
+  mount();
+  await pay();
+  await waitFor(() => expect(window.location.hash).toBe('#gateway'));
+  expect(commerceApi.createOrder).toHaveBeenCalledExactlyOnceWith({
+    buildingId: 2,
+    roomId: 3,
+    items: [{ prodId: 45, orderQuantity: 1 }],
+    roomServiceDesc: '[101호] 김주문 / 01012341234',
+    expectedTotalPrice: 2147483647,
+    idempotencyKey: expect.stringMatching(/^[a-f0-9]{32}$/),
+  });
+  expect(api.post).toHaveBeenCalledExactlyOnceWith('/payments/prepare', {
+    orderId: 77,
+    serviceGoodsId: 1,
+    provider: 'TOSS',
+  });
+  expect(commerceApi.clearCart).toHaveBeenCalledTimes(1);
+  expect(sessionStorage.getItem('pending_kakao_payment_id')).toBe('41');
+});
+
+test('retrying a lost order response after remount reuses the key without storing contact details', async () => {
+  commerceApi.createOrder.mockRejectedValueOnce(new Error('offline'));
+  const view = mount();
+  await pay();
+  await screen.findByRole('alert');
+  expect(api.post).not.toHaveBeenCalled();
+  expect(commerceApi.clearCart).not.toHaveBeenCalled();
+  const first = commerceApi.createOrder.mock.calls[0][0];
+  expect(first.idempotencyKey).toMatch(/^[a-f0-9]{32}$/);
+  expect(JSON.stringify(sessionStorage)).not.toMatch(/01012341234|김주문/);
+  view.unmount();
+  mount();
+  await pay();
+  await waitFor(() => expect(window.location.hash).toBe('#gateway'));
+  expect(commerceApi.createOrder).toHaveBeenLastCalledWith(first);
+});
+
+test('a lost order response does not share a key with another account', async () => {
+  commerceApi.createOrder.mockRejectedValueOnce(new Error('offline'));
+  const view = mount();
+  await pay();
+  await screen.findByRole('alert');
+  view.unmount();
+  commerceApi.getCart.mockResolvedValue({ ...cart(), userId: 'other' });
+  mount();
+  await pay();
+  await waitFor(() => expect(window.location.hash).toBe('#gateway'));
+  const [a, b] = commerceApi.createOrder.mock.calls;
+  expect(a[0].idempotencyKey).not.toBe(b[0].idempotencyKey);
+});
+
+test('a changed price reloads the cart before a new confirmation', async () => {
+  commerceApi.getCart
+    .mockResolvedValueOnce(cart())
+    .mockResolvedValueOnce(cart(8500));
+  commerceApi.createOrder.mockRejectedValueOnce(
+    Object.assign(new Error('conflict'), {
+      status: 409,
+      errorCode: 'ORDER_SELECTION_CHANGED',
+    })
+  );
+  mount();
+  await pay();
+  await waitFor(() => expect(commerceApi.getCart).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('alert')).toHaveTextContent('금액');
+  expect(api.post).not.toHaveBeenCalled();
+  expect(commerceApi.clearCart).not.toHaveBeenCalled();
+  commerceApi.createOrder.mockResolvedValue({ ...ordered, totalPrice: 8500 });
+  await pay();
+  await waitFor(() => expect(window.location.hash).toBe('#gateway'));
+  expect(commerceApi.createOrder.mock.calls[1][0].expectedTotalPrice).toBe(
+    8500
+  );
+});
+
+test('a failed preparation followed by a cancelled replay cannot double-charge or empty the cart', async () => {
+  commerceApi.createOrder
+    .mockResolvedValueOnce(ordered)
+    .mockResolvedValueOnce({ ...ordered, orderSt: 'cancelled' });
+  api.post.mockRejectedValue(new Error('offline'));
+  mount();
+  await pay();
+  await screen.findByRole('alert');
+  await pay();
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent('취소')
+  );
+  expect(commerceApi.createOrder.mock.calls[0][0].idempotencyKey).toBe(
+    commerceApi.createOrder.mock.calls[1][0].idempotencyKey
+  );
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(commerceApi.clearCart).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('주문 상세 확인'));
+  expect(go).toHaveBeenCalledWith('/commerce/orders/77', undefined);
+});
+
+test('a refresh after a denied cancellation replaces outdated actions and shows the reason', async () => {
+  commerceApi.getOrder
+    .mockResolvedValueOnce(ordered)
+    .mockResolvedValueOnce({ ...ordered, orderSt: 'paid' });
+  commerceApi.cancelOrder.mockRejectedValue(
+    new Error('결제 확인이 필요합니다.')
+  );
+  mount(OrderDetail);
+  fireEvent.click(await screen.findByRole('button', { name: '주문 취소' }));
+  fireEvent.click(screen.getAllByRole('button', { name: '주문 취소' }).at(-1));
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    '결제 확인이 필요합니다.'
+  );
+  expect(await screen.findByText('결제 완료')).toBeVisible();
+  expect(screen.queryByText('주문 취소')).toBeNull();
+  expect(commerceApi.cancelOrder).toHaveBeenCalledTimes(1);
+});
+
+test('double clicking the final confirmation only sends one order', async () => {
+  let resolve;
+  commerceApi.createOrder.mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    })
+  );
+  mount();
+  await screen.findByDisplayValue('김주문');
+  await screen.findByText('비누');
+  fireEvent.click(screen.getByText('결제 옵션 선택창'));
+  fireEvent.click(screen.getByText('토스페이'));
+  fireEvent.click(screen.getByText('이 수단으로 계속'));
+  const button = screen.getByRole('button', { name: '결제하기' });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await waitFor(() => expect(commerceApi.createOrder).toHaveBeenCalledTimes(1));
+  await act(async () => resolve(ordered));
+  await waitFor(() => expect(window.location.hash).toBe('#gateway'));
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test('unsupported cards cannot bypass payment and create unpaid orders from the brand picker', async () => {
+  mount();
+  await screen.findByDisplayValue('김주문');
+  await screen.findByText('비누');
+  fireEvent.click(screen.getByText('결제 옵션 선택창'));
+  expect(screen.getByText(/신용·체크카드.*준비 중/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: /카드|국민|무통장입금|계좌이체|휴대폰/ })).toBeNull();
+  const next = screen.getByRole('button', { name: '이 수단으로 계속' });
+  expect(next).toBeDisabled();
+  fireEvent.click(next);
+  expect(commerceApi.createOrder).not.toHaveBeenCalled();
+  expect(commerceApi.clearCart).not.toHaveBeenCalled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['카카오페이', 'KAKAO'],
+  ['네이버페이', 'NAVER'],
+])(
+  'the %s option prepares an order with its own gateway',
+  async (method, provider) => {
+    mount();
+    await screen.findByDisplayValue('김주문');
+    await screen.findByText('비누');
+    fireEvent.click(screen.getByText('결제 옵션 선택창'));
+    fireEvent.click(screen.getByText(method));
+    fireEvent.click(screen.getByText('이 수단으로 계속'));
+    fireEvent.click(screen.getByRole('button', { name: '결제하기' }));
+    await waitFor(() => expect(window.location.hash).toBe('#gateway'));
+    expect(api.post).toHaveBeenCalledExactlyOnceWith('/payments/prepare', {
+      orderId: 77,
+      serviceGoodsId: 1,
+      provider,
+    });
+  }
+);
+
+test('a replay conflict requires an explicit new order and confirmation', async () => {
+  commerceApi.createOrder.mockRejectedValueOnce(
+    Object.assign(new Error('conflict'), {
+      status: 409,
+      errorCode: 'ORDER_REQUEST_CONFLICT',
+    })
+  );
+  mount();
+  await pay();
+  expect(await screen.findByRole('alert')).toHaveTextContent('이전 요청');
+  expect(
+    screen.getByRole('button', { name: /결제 옵션 선택창/ })
+  ).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(commerceApi.clearCart).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('새 주문 시작'));
+  await waitFor(() =>
+    expect(
+      screen.getByRole('button', { name: /결제 옵션 선택창/ })
+    ).toBeEnabled()
+  );
+  expect(commerceApi.createOrder).toHaveBeenCalledTimes(1);
+  await pay();
+  await waitFor(() => expect(window.location.hash).toBe('#gateway'));
+  const [one, two] = commerceApi.createOrder.mock.calls;
+  expect(one[0].idempotencyKey).not.toBe(two[0].idempotencyKey);
+});
+
+test('a server-side price increase above the gateway limit reloads and blocks the new amount', async () => {
+  commerceApi.getCart
+    .mockResolvedValueOnce(cart())
+    .mockResolvedValueOnce(cart(2147483648));
+  commerceApi.createOrder.mockRejectedValueOnce(
+    Object.assign(new Error('limit'), {
+      status: 400,
+      errorCode: 'PAYMENT_AMOUNT_TOO_LARGE',
+    })
+  );
+  mount();
+  await pay();
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent('2,147,483,647원')
+  );
+  expect(
+    screen.getByRole('button', { name: /결제 옵션 선택창/ })
+  ).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(commerceApi.clearCart).not.toHaveBeenCalled();
+});
+
+test.each(['paid', 'failed', 'ended'])(
+  'a replay of a %s order never opens a payment page',
+  async (orderSt) => {
+    commerceApi.createOrder.mockResolvedValue({ ...ordered, orderSt });
+    mount();
+    await pay();
+    await screen.findByText('주문 상세 확인');
+    expect(
+      screen.getByRole('button', { name: /결제 옵션 선택창/ })
+    ).toBeDisabled();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(commerceApi.clearCart).not.toHaveBeenCalled();
+  }
+);
+
+test('a cart cleanup error offers the existing order and retains the key for the next retry', async () => {
+  commerceApi.clearCart.mockRejectedValueOnce(new Error('offline'));
+  mount();
+  await pay();
+  expect(await screen.findByRole('alert')).toHaveTextContent('#77');
+  expect(window.location.hash).toBe('');
+  fireEvent.click(screen.getByText('주문 상세 확인'));
+  expect(go).toHaveBeenCalledWith('/commerce/orders/77', undefined);
+  await pay();
+  await waitFor(() => expect(window.location.hash).toBe('#gateway'));
+  const [one, two] = commerceApi.createOrder.mock.calls;
+  expect(one[0].idempotencyKey).toBe(two[0].idempotencyKey);
+});
+
+test.each(['pending', 'disputed', 'paid'])(
+  'the customer cannot cancel a %s payment',
+  async (paymentSt) => {
+    commerceApi.getOrder.mockResolvedValue({
+      ...ordered,
+      roomServiceOrders: [
+        { orderId: 52, orderSt: 'requested', roomNo: 101, paymentSt },
+      ],
+    });
+    mount(OrderDetail);
+    await screen.findByText('#77');
+    expect(screen.queryByText('주문 취소')).toBeNull();
+    expect(
+      screen.getByText(paymentSt === 'paid' ? '결제 완료' : '결제 확인 중')
+    ).toBeVisible();
+  }
+);
+
+test('the remaining ready order can be cancelled once after a sibling cancellation', async () => {
+  const roomServiceOrders = [
+    { orderId: 50, orderSt: 'requested', roomNo: 101, paymentSt: 'ready' },
+    { orderId: 51, orderSt: 'cancelled', roomNo: 101, paymentSt: 'ready' },
+  ];
+  commerceApi.getOrder.mockResolvedValue({ ...ordered, roomServiceOrders });
+  let finish;
+  commerceApi.cancelOrder.mockReturnValue(
+    new Promise((done) => {
+      finish = done;
+    })
+  );
+  mount(OrderDetail);
+  fireEvent.click(await screen.findByRole('button', { name: '주문 취소' }));
+  const confirm = screen.getAllByRole('button', { name: '주문 취소' }).at(-1);
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  await waitFor(() =>
+    expect(commerceApi.cancelOrder).toHaveBeenCalledExactlyOnceWith(77)
+  );
+  await act(async () => finish({ ...ordered, orderSt: 'cancelled' }));
+  expect(screen.queryByText('주문 취소')).toBeNull();
+  expect(screen.getByText('취소됨')).toBeVisible();
+});
+
+test.each(['pending', 'disputed', 'paid'])(
+  'an order replay with a %s approval cannot be charged again',
+  async (paymentSt) => {
+    commerceApi.createOrder.mockResolvedValue({
+      ...ordered,
+      roomServiceOrders: [{ orderId: 501, orderSt: 'requested', paymentSt }],
+    });
+    mount();
+    await pay();
+    await screen.findByText('주문 상세 확인');
+    expect(api.post).not.toHaveBeenCalled();
+    expect(commerceApi.clearCart).not.toHaveBeenCalled();
+    if (paymentSt !== 'paid') {
+      expect(screen.getByRole('alert')).toHaveTextContent('확인 중');
+      expect(screen.queryByText('새 주문 시작')).toBeNull();
+    }
+  }
+);
+
+test('the combined delivery description is limited to the server field length', async () => {
+  mount();
+  await screen.findByText('비누');
+  await screen.findByDisplayValue('김주문');
+  fireEvent.change(screen.getByPlaceholderText('문 앞에 놓아주세요. (선택)'), {
+    target: { value: '가'.repeat(200) },
+  });
+  fireEvent.click(
+    screen.getByRole('button', { name: /결제 수단 선택 후 진행/ })
+  );
+  expect(screen.getByRole('alert')).toHaveTextContent('200자');
+  expect(commerceApi.createOrder).not.toHaveBeenCalled();
+});

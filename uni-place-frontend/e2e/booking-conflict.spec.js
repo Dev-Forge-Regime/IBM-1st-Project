@@ -1314,6 +1314,86 @@ test('filters the verified visitor’s full tour history and refreshes the selec
   await expect(page.getByText('예약 #96001', { exact: true })).toHaveCount(0);
 });
 
+test('recovers a lost checkout response and cancels the single unpaid order @contracts', async ({ page, browser }) => {
+  const token = await login(page, 'booking-cart');
+  const headers = { Authorization: 'Bearer ' + token };
+  const cart = await page.request.post(origin + '/api/cart/items', {
+    headers, data: { prodId: 976890, quantity: 2, buildingId: 1 },
+  });
+  expect(cart.ok()).toBeTruthy();
+
+  const attempts = [];
+  const preparations = [];
+  // Commit the first POST in Spring, but lose its response before it reaches the tab.
+  await page.route('**/api/orders', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    const { data } = await response.json();
+    attempts.push({ ...route.request().postDataJSON(), orderId: data.orderId });
+    if (attempts.length === 1) return route.abort('failed');
+    return route.fulfill({ response });
+  });
+  // Do not contact a payment provider from the browser test.
+  await page.route('**/api/payments/prepare', route => {
+    preparations.push(route.request().postDataJSON());
+    return route.fulfill({ status: 502, json: { success: false, message: '결제 준비 확인' } });
+  });
+  const checkout = async () => {
+    await expect(page.locator('input[name=name]')).toHaveValue('booking-cart');
+    await expect(page.getByText('Room checkout fixture')).toBeVisible();
+    await expect(page.locator('select').filter({ hasText: '계약된 호실 선택' })).not.toHaveValue('');
+    await page.getByText('결제 옵션 선택창').click();
+    await page.getByText('토스페이', { exact: true }).click();
+    await page.getByText('이 수단으로 계속').click();
+    await page.getByRole('button', { name: '결제하기', exact: true }).click();
+    await expect(page.getByRole('alert')).toBeVisible();
+  };
+  await page.goto(origin + '/commerce/checkout');
+  await checkout();
+  expect(attempts).toHaveLength(1);
+  expect(preparations).toHaveLength(0);
+  await page.reload();
+  await checkout();
+  await expect(page.getByRole('alert')).toContainText('결제 준비 확인');
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0].idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
+  expect(attempts[0].expectedTotalPrice).toBe(7000);
+  expect(attempts[1]).toEqual(attempts[0]);
+  const { orderId } = attempts[0];
+  expect(preparations).toEqual([expect.objectContaining({ orderId, provider: 'TOSS' })]);
+
+  const orders = await page.request.get(origin + '/api/orders/me', { headers });
+  const { data } = await orders.json();
+  expect(data).toHaveLength(1);
+  expect(data[0].orderId).toBe(orderId);
+  expect(data[0].roomServiceOrders).toHaveLength(1);
+  const serviceId = data[0].roomServiceOrders[0].orderId;
+  const adminPath = '/api/admin/room-services/' + serviceId;
+  expect((await page.request.get(origin + adminPath, { headers })).status()).toBe(403);
+  const admin = await browser.newPage();
+  try {
+    await login(admin, 'booking-admin');
+    const detail = admin.waitForResponse(r => r.url().endsWith(adminPath));
+    await admin.goto(origin + '/admin/roomservice/room_orders?orderId=' + serviceId);
+    expect((await detail).status()).toBe(200);
+    const row = admin.getByRole('row').filter({ hasText: '#' + serviceId });
+    await expect(row.getByRole('button', { name: '주문 취소' })).toBeEnabled();
+    await expect(row.getByRole('button', { name: '배송 완료 처리' })).toHaveCount(0);
+  } finally {
+    await admin.close();
+  }
+  await page.goto(origin + '/commerce/orders/' + orderId);
+  const cancel = page.getByRole('button', { name: '주문 취소', exact: true });
+  await cancel.click();
+  await expect(page.getByText('주문을 취소할까요?')).toBeVisible();
+  const cancelled = page.waitForResponse(r => r.url().endsWith('/orders/' + orderId + '/cancel'));
+  await cancel.last().click();
+  expect((await cancelled).status()).toBe(200);
+  await expect(cancel).toHaveCount(0);
+  await expect(page.getByText('취소됨', { exact: true }).first()).toBeVisible();
+});
+
 test('reviews the original rent type from an exact contract link @contracts', async ({ page }) => {
   await login(page, 'booking-admin');
   await page.goto(origin + '/admin/contracts?contractId=976801');

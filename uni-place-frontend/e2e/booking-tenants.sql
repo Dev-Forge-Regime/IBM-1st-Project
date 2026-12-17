@@ -13,6 +13,7 @@ FROM (SELECT 'booking-a' id, '01000000001' tel UNION ALL SELECT 'booking-b', '01
       UNION ALL SELECT 'booking-filter', '01000000008'
       UNION ALL SELECT 'booking-review', '01000000010'
       UNION ALL SELECT 'booking-bill', '01000000011'
+      UNION ALL SELECT 'booking-cart', '01000000012'
       UNION ALL SELECT 'booking-filter-other', '01000000009') tenants;
 
 INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role, first_sign)
@@ -58,9 +59,14 @@ INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price
 SELECT u.user_id, r.room_id, CURDATE() - INTERVAL 1 DAY, CURDATE() + INTERVAL 1 MONTH,
        100, 1, 'active', 'Test', '000', 'Test', 'test'
 FROM (SELECT 'booking-a' user_id, 1 room_num UNION ALL SELECT 'booking-b', 2
-      UNION ALL SELECT 'booking-chat', 4 UNION ALL SELECT 'booking-chat-other', 5) u
+      UNION ALL SELECT 'booking-chat', 4 UNION ALL SELECT 'booking-chat-other', 5
+      UNION ALL SELECT 'booking-cart', 6) u
 JOIN (SELECT room_id, ROW_NUMBER() OVER (ORDER BY room_id) room_num
       FROM rooms WHERE building_id = 1) r USING (room_num);
+
+INSERT INTO product(prod_id,prod_nm,prod_price,prod_stock,code,prod_desc)
+SELECT 976890, 'Room checkout fixture', 3500, 10, code, 'test' FROM product ORDER BY prod_id LIMIT 1;
+INSERT INTO product_building_stock(prod_id,building_id,stock) VALUES (976890,1,10);
 
 -- Future boundaries keep all four UI dates selectable. Other tests use their own two tenants.
 INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price, payment_day,

@@ -62,6 +62,14 @@ for ((i=0; i<30; i++)); do
 done
 grep -q 'Local:' "$results/vite.log"
 node_modules/.bin/playwright test e2e/booking-conflict.spec.js --workers=1 --output="$results/playwright" "${test_filter[@]}"
+if [[ ${BOOKING_E2E_AI_OFFLINE:-0} != 1 ]]; then
+    checkout=$(db -e "SELECT o.order_st, s.order_st, o.total_price, stock.stock FROM orders o
+        LEFT JOIN room_service_order s ON s.parent_order_id=o.order_id
+        JOIN product_building_stock stock ON stock.prod_id=976890 AND stock.building_id=1
+        WHERE o.user_id='booking-cart'")
+    [[ $checkout == $'cancelled\tcancelled\t7000\t10' ]] || { echo "Unexpected checkout state: $checkout"; exit 1; }
+    echo "Verified one cancelled order and restored building stock after checkout retry."
+fi
 if [[ ${1:-} == --contracts ]]; then
     review=$(db < ../DB/contract_rent_type_audit.sql)
     [[ $review == *$'976801\tended\tstay\tmonthly_rent'* && $review != *'976802'* ]] || {
