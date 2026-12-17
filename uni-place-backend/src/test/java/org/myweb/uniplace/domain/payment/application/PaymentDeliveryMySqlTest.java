@@ -616,7 +616,7 @@ class PaymentDeliveryMySqlTest {
             .when(gateway).ready(any());
         var first = prepareBatch(98411, 98412);
         assertThat(prepareBatch(98412, 98411).getProviderRefId()).isEqualTo("old-checkout");
-        jdbc.update("update payment_intent set created_at=current_timestamp - interval 1 minute where payment_id=?", first.getPaymentId());
+        expireCheckout(first.getPaymentId());
         var fresh = prepareBatch(98411, 98412);
         assertThat(fresh.getPaymentId()).isEqualTo(first.getPaymentId());
         assertThat(fresh.getProviderRefId()).isEqualTo("new-checkout");
@@ -787,6 +787,66 @@ class PaymentDeliveryMySqlTest {
         request.setProvider("NAVER");
         request.setServiceGoodsId(1);
         return payments.prepare("user1", request);
+    }
+
+    private void expireCheckout(int payment) {
+        jdbc.update("""
+            update payment_intent set created_at=current_timestamp - interval 1 minute,
+                updated_at=current_timestamp - interval 1 minute where payment_id=?
+            """, payment);
+    }
+
+    @Test
+    void reissuingTheSameReferenceRenewsOnlyTheLatestReadyCheckout() {
+        jdbc.execute("alter table payment auto_increment = 1000000");
+        int order = 98035;
+        jdbc.update("insert into orders(order_id,user_id,total_price) values (?, 'user1', 7000)", order);
+        var gateway = batchGateway();
+        var first = prepareOrder(order);
+        int payment = first.getPaymentId();
+        expireCheckout(payment);
+        String freshUrl = "https://fixture.invalid/renewed";
+        doReturn(PaymentGatewayReadyResponse.builder().providerRefId(first.getProviderRefId())
+            .redirectPcUrl(freshUrl).pgReadyJson("{\"redirectPcUrl\":\"" + freshUrl + "\"}").build())
+            .when(gateway).ready(any());
+        for (int i = 0; i < 2; i++) {
+            assertThat(prepareOrder(order).getRedirectPcUrl()).isEqualTo(freshUrl);
+            assertThat(prepareOrder(order).getRedirectPcUrl()).isEqualTo(freshUrl);
+            verify(gateway, times(2 + i)).ready(any());
+            assertThat(jdbc.queryForObject("select count(*) from payment_intent where payment_id=?", Integer.class, payment)).isOne();
+            assertThat(jdbc.queryForObject("select timestampdiff(second, created_at, updated_at) from payment_intent where payment_id=?",
+                Long.class, payment)).isGreaterThanOrEqualTo(60);
+            expireCheckout(payment);
+        }
+        jdbc.update("update payment_intent set intent_st='RETURNED' where payment_id=?", payment);
+        assertThatThrownBy(() -> prepareOrder(order)).isInstanceOfSatisfying(BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_REVIEW_REQUIRED));
+        assertThat(jdbc.queryForObject("select intent_st from payment_intent where payment_id=?", String.class, payment))
+            .isEqualTo("RETURNED");
+    }
+
+    @Test
+    void anOldOrUnrelatedReferenceCannotReplaceTheActiveCheckout() {
+        jdbc.execute("alter table payment auto_increment = 1000000");
+        jdbc.update("insert into orders(order_id,user_id,total_price) values (98036,'user1',7000),(98037,'user1',7000)");
+        var gateway = batchGateway();
+        var first = prepareOrder(98036);
+        var other = prepareOrder(98037);
+        expireCheckout(first.getPaymentId());
+        doReturn(PaymentGatewayReadyResponse.builder().providerRefId("replacement")
+            .redirectPcUrl("https://fixture.invalid/replacement").build()).when(gateway).ready(any());
+        assertThat(prepareOrder(98036).getProviderRefId()).isEqualTo("replacement");
+        expireCheckout(first.getPaymentId());
+        for (var previous : List.of(first, other)) {
+            doReturn(PaymentGatewayReadyResponse.builder().providerRefId(previous.getProviderRefId())
+                .redirectPcUrl("https://fixture.invalid/stale").build()).when(gateway).ready(any());
+            assertThatThrownBy(() -> prepareOrder(98036)).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_REVIEW_REQUIRED));
+        }
+        assertThat(jdbc.queryForList("select app_scheme_url from payment_intent where payment_id=? order by payment_intent_id",
+            String.class, first.getPaymentId())).containsExactly(first.getRedirectPcUrl(), "https://fixture.invalid/replacement");
+        assertThat(jdbc.queryForList("select app_scheme_url from payment_intent where payment_id=?",
+            String.class, other.getPaymentId())).containsExactly(other.getRedirectPcUrl());
     }
 
     @Test
