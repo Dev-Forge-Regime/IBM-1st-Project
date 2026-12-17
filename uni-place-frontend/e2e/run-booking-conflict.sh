@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Requires Docker, JDK 21, npm ci, Chromium and the UniPlace AI service.
+# Requires Docker, JDK 21, npm ci and Chromium. Pass --contracts to run contract checks without FastAPI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 frontend=$PWD
@@ -8,9 +8,11 @@ results=$(mktemp -d "${TMPDIR:-/tmp}/uniplace-booking.XXXXXX")
 echo "Test logs: $results"
 export AI_FASTAPI_BASE_URL=${AI_FASTAPI_BASE_URL:-http://127.0.0.1:3107}
 export AI_INTERNAL_TOKEN=booking-fixture-internal-token
-ai_filter=(--grep-invert @ai-offline)
-if [[ ${BOOKING_E2E_AI_OFFLINE:-0} == 1 ]]; then
-    ai_filter=(--grep @ai-offline)
+test_filter=(--grep-invert @ai-offline)
+if [[ ${1:-} == --contracts ]]; then
+    test_filter=(--grep @contracts)
+elif [[ ${BOOKING_E2E_AI_OFFLINE:-0} == 1 ]]; then
+    test_filter=(--grep @ai-offline)
 else
     curl --max-time 5 -fsS "$AI_FASTAPI_BASE_URL/openapi.json" -o /dev/null
 fi
@@ -59,7 +61,20 @@ for ((i=0; i<30; i++)); do
     sleep 1
 done
 grep -q 'Local:' "$results/vite.log"
-node_modules/.bin/playwright test e2e/booking-conflict.spec.js --workers=1 --output="$results/playwright" "${ai_filter[@]}"
+node_modules/.bin/playwright test e2e/booking-conflict.spec.js --workers=1 --output="$results/playwright" "${test_filter[@]}"
+if [[ ${1:-} == --contracts ]]; then
+    review=$(db < ../DB/contract_rent_type_audit.sql)
+    [[ $review == *$'976801\tended\tstay\tmonthly_rent'* && $review != *'976802'* ]] || {
+        echo "The contract review query returned unexpected records"; exit 1;
+    }
+    leases=$(db -e "SELECT GROUP_CONCAT(rent_type ORDER BY contract_id) FROM contract WHERE user_id='booking-review'")
+    [[ $leases == 'stay,monthly_rent' ]] || { echo "Review changed a contract type"; exit 1; }
+    bills=$(db -e "SELECT COUNT(*), SUM(price), MIN(contract_id) FROM monthly_charge
+        WHERE contract_id IN (976801,976802) AND charge_type='rent'")
+    [[ $bills == $'1\t70000\t976802' ]] || { echo "Unexpected rent charges: $bills"; exit 1; }
+    echo "Verified both original lease types and a single 70,000 won rent invoice."
+    exit 0
+fi
 if [[ ${BOOKING_E2E_AI_OFFLINE:-0} == 1 ]]; then
     state=$(db -e "SELECT sr_st FROM space_reservations WHERE user_id = 'booking-dates'")
     [[ $state == cancelled ]] || { echo "Unexpected offline booking state: $state"; exit 1; }
