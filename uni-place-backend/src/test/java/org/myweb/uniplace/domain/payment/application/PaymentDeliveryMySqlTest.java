@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.myweb.uniplace.domain.notification.application.NotificationService;
+import org.myweb.uniplace.global.slack.SlackNotificationService;
 import org.myweb.uniplace.domain.payment.api.dto.request.PaymentApproveRequest;
 import org.myweb.uniplace.domain.payment.api.dto.request.PaymentPrepareMonthlyBatchRequest;
 import org.myweb.uniplace.domain.payment.api.dto.request.PaymentPrepareRequest;
@@ -82,6 +83,7 @@ class PaymentDeliveryMySqlTest {
     @MockitoBean NaverPayClient naver;
     @MockitoBean KakaoPayClient kakao;
     @MockitoBean NotificationService notifications;
+    @MockitoBean SlackNotificationService slack;
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry properties) {
@@ -94,6 +96,10 @@ class PaymentDeliveryMySqlTest {
     void concurrentApprovalAndRefundEachReachTheGatewayOnceAndLateReturnsPreserveTheResult() throws Exception {
         int id = 98001;
         addPayment(id);
+        jdbc.update("""
+            insert into room_service_order(parent_order_id,user_id,room_id,total_price,order_st)
+            select ?, 'user1',room_id,100,'requested' from rooms order by room_id limit 1
+            """, id);
         jdbc.update("insert into payment_intent (payment_id, provider, intent_st, provider_ref_id) values (?, 'TOSS', 'READY_OK', ?)",
             id, "token-" + id);
         var gateway = mock(PaymentGateway.class);
@@ -106,6 +112,7 @@ class PaymentDeliveryMySqlTest {
 
         assertThat(state(id)).isEqualTo("paid");
         assertThat(orderState(id)).isEqualTo("paid");
+        assertThat(serviceState(id)).isEqualTo("paid");
         assertThat(attempts(id, "approved")).isOne();
         verify(gateway).approve(any());
 
@@ -137,6 +144,7 @@ class PaymentDeliveryMySqlTest {
         verify(gateway).approve(any());
         assertThat(state(id)).isEqualTo("cancelled");
         assertThat(orderState(id)).isEqualTo("cancelled");
+        assertThat(serviceState(id)).isEqualTo("cancelled");
         assertThat(attempts(id, "failed")).isZero();
         assertThat(jdbc.queryForObject("select sum(refund_price) from payment_refund where payment_id=? and refund_st='done'",
             Integer.class, id)).isEqualTo(100);
@@ -750,6 +758,66 @@ class PaymentDeliveryMySqlTest {
     }
 
     @Test
+    void simultaneousRoomCheckoutRequestsReuseTheSamePaymentAndRedirect() throws Exception {
+        jdbc.execute("alter table payment auto_increment = 1000000");
+        int order = 98031;
+        jdbc.update("insert into orders(order_id,user_id,total_price) values (?, 'user1', 7000)", order);
+        var gateway = batchGateway();
+        var first = new AtomicReference<PaymentPrepareResponse>();
+        var second = new AtomicReference<PaymentPrepareResponse>();
+        concurrently(() -> first.set(prepareOrder(order)), () -> second.set(prepareOrder(order)));
+        var replay = prepareOrder(order);
+        assertThat(second.get().getPaymentId()).isEqualTo(first.get().getPaymentId());
+        assertThat(replay.getPaymentId()).isEqualTo(first.get().getPaymentId());
+        assertThat(second.get().getRedirectPcUrl()).isEqualTo(first.get().getRedirectPcUrl());
+        assertThat(replay.getRedirectPcUrl()).isEqualTo("https://fixture.invalid/pay/" + first.get().getPaymentId());
+        assertThat(jdbc.queryForObject("select count(*) from payment where target_type='order' and target_id=?",
+            Integer.class, order)).isOne();
+        verify(gateway).ready(any());
+
+        jdbc.update("update payment set payment_st='pending' where payment_id=?", replay.getPaymentId());
+        assertThatThrownBy(() -> prepareOrder(order)).isInstanceOfSatisfying(BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_REVIEW_REQUIRED));
+        verify(gateway).ready(any());
+    }
+
+    private PaymentPrepareResponse prepareOrder(int order) {
+        var request = new PaymentPrepareRequest();
+        request.setOrderId(order);
+        request.setProvider("NAVER");
+        request.setServiceGoodsId(1);
+        return payments.prepare("user1", request);
+    }
+
+    @Test
+    void aCheckoutWithNoRedirectCancelsTheUnpayableOrderAndService() {
+        jdbc.execute("alter table payment auto_increment = 1000000");
+        int order = 98032;
+        jdbc.update("insert into orders(order_id,user_id,total_price) values (?, 'user1', 7000)", order);
+        jdbc.update("""
+            insert into room_service_order(parent_order_id,user_id,room_id,total_price,order_st)
+            select ?, 'user1',room_id,7000,'requested' from rooms order by room_id limit 1
+            """, order);
+        var gateway = batchGateway();
+        doReturn(PaymentGatewayReadyResponse.builder().providerRefId("missing-redirect").build()).when(gateway).ready(any());
+        assertThatThrownBy(() -> prepareOrder(order)).isInstanceOfSatisfying(BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_GATEWAY_ERROR));
+        assertThat(orderState(order)).isEqualTo("cancelled");
+        assertThat(serviceState(order)).isEqualTo("cancelled");
+        verify(gateway).ready(any());
+    }
+
+    @Test
+    void legacyOrdersOutsideTheGatewayAmountRangeCannotOpenACheckout() {
+        jdbc.update("insert into orders(order_id,user_id,total_price) values (98033,'user1',0),(98034,'user1',2147483648)");
+        assertThatThrownBy(() -> prepareOrder(98033)).isInstanceOfSatisfying(BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_INVALID_TARGET));
+        assertThatThrownBy(() -> prepareOrder(98034)).isInstanceOfSatisfying(BusinessException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_AMOUNT_TOO_LARGE));
+        verifyNoInteractions(gateways);
+    }
+
+    @Test
     void aFailedCheckoutPreparationRestoresTheReservedStockOnce() {
         jdbc.execute("alter table payment auto_increment = 1000000");
         int order = 98012;
@@ -796,6 +864,10 @@ class PaymentDeliveryMySqlTest {
 
     private String state(int id) {
         return jdbc.queryForObject("select payment_st from payment where payment_id=?", String.class, id);
+    }
+
+    private String serviceState(int id) {
+        return jdbc.queryForObject("select order_st from room_service_order where parent_order_id=?", String.class, id);
     }
 
     private String orderState(int id) {

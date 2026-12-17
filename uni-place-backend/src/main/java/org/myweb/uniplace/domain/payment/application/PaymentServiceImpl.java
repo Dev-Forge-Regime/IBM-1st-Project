@@ -107,6 +107,10 @@ public class PaymentServiceImpl implements PaymentService {
         validatePrepareRequest(request);
         String requestedProvider = normalizeProvider(request.getProvider());
         request.setProvider(requestedProvider);
+        // Approval locks the payment before the order. Keep the same order here.
+        Integer orderId = request.getOrderId();
+        Payment existingByTarget = orderId == null ? null : paymentRepository
+            .findOpenForPreparation(userId, TARGET_TYPE_ORDER, orderId).orElse(null);
         PreparedTarget target = resolveTarget(userId, request);
         validateServiceGoodsMapping(request.getServiceGoodsId(), target.targetType());
         BigDecimal taxExScopeAmount = resolveTaxExScopeAmount(request.getTaxExScopeAmount(), target.totalPrice());
@@ -117,13 +121,34 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
-        Payment existingByTarget = paymentRepository
-            .findOpenForPreparation(userId, target.targetType(), target.targetId())
-            .orElse(null);
+        if (orderId == null) {
+            existingByTarget = paymentRepository
+                .findOpenForPreparation(userId, target.targetType(), target.targetId()).orElse(null);
+        } else {
+            if (paymentRepository.hasUnresolvedApprovalForOrder(orderId)) {
+                throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
+            }
+            if (existingByTarget == null) {
+                // A first preparation can commit while we wait for the order lock.
+                // Only replay its receipt here, without taking a second payment lock.
+                var concurrent = paymentRepository.findOrderPayment(userId, orderId)
+                    .filter(payment -> ST_READY.equalsIgnoreCase(payment.getPaymentSt())).orElse(null);
+                if (concurrent != null) {
+                    validateSingleSelection(concurrent, target, requestedProvider);
+                    var receipt = recentCheckout(concurrent);
+                    if (receipt == null) throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
+                    return receipt;
+                }
+            }
+        }
         if (existingByTarget != null) {
             checkCanReissue(existingByTarget);
             if (sameProvider(existingByTarget.getProvider(), requestedProvider)) {
                 validateSingleSelection(existingByTarget, target, requestedProvider);
+                if (orderId != null) {
+                    var recent = recentCheckout(existingByTarget);
+                    if (recent != null) return recent;
+                }
                 return reissueReadyForExisting(existingByTarget, target.itemName());
             }
         }
@@ -235,7 +260,7 @@ public class PaymentServiceImpl implements PaymentService {
                     ? ErrorCode.PAYMENT_INVALID_TARGET : ErrorCode.BILLING_CHARGE_ALREADY_PAID);
         }
 
-        checkMonthlyAmount(totalPrice);
+        checkGatewayAmount(totalPrice);
         checkChargesUnderReview(userId, payableChargeIds);
         validateServiceGoodsMapping(request.getServiceGoodsId(), TARGET_TYPE_MONTHLY_CHARGE);
         BigDecimal taxExScopeAmount = resolveTaxExScopeAmount(request.getTaxExScopeAmount(), totalPrice);
@@ -254,7 +279,7 @@ public class PaymentServiceImpl implements PaymentService {
                 if (ST_PAID.equalsIgnoreCase(previous.getPaymentSt()) || previous.getTotalPrice().compareTo(totalPrice) != 0) {
                     throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
                 }
-                PaymentPrepareResponse recent = recentBatchCheckout(previous);
+                PaymentPrepareResponse recent = recentCheckout(previous);
                 return recent != null ? recent : reissueReadyForExisting(previous, "monthly-rent-batch");
             }
         }
@@ -267,7 +292,7 @@ public class PaymentServiceImpl implements PaymentService {
         if (concurrent != null) {
             if (isMonthlyBatchPayment(concurrent) && sameProvider(concurrent.getProvider(), requestedProvider)
                     && concurrent.getTotalPrice().compareTo(totalPrice) == 0) {
-                PaymentPrepareResponse recent = recentBatchCheckout(concurrent);
+                PaymentPrepareResponse recent = recentCheckout(concurrent);
                 if (recent != null) return recent;
             }
             throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
@@ -311,7 +336,7 @@ public class PaymentServiceImpl implements PaymentService {
         }
     }
 
-    private PaymentPrepareResponse recentBatchCheckout(Payment payment) {
+    private PaymentPrepareResponse recentCheckout(Payment payment) {
         if (!ST_READY.equalsIgnoreCase(payment.getPaymentSt()) || payment.hasUnresolvedApproval()) return null;
         var intent = paymentIntentRepository.findRecentCheckout(payment.getPaymentId()).orElse(null);
         if (intent == null || intent.getIntentSt() != PaymentIntentStatus.READY_OK) return null;
@@ -352,7 +377,8 @@ public class PaymentServiceImpl implements PaymentService {
                     .failUrl(failUrl)
                     .build()
             );
-            if (gwRes == null) {
+            if (gwRes == null || (!hasText(gwRes.getRedirectPcUrl()) && !hasText(gwRes.getRedirectMobileUrl())
+                    && !hasText(gwRes.getRedirectAppUrl()))) {
                 throw new BusinessException(ErrorCode.PAYMENT_GATEWAY_ERROR);
             }
         } catch (RuntimeException failure) {
@@ -639,6 +665,10 @@ public class PaymentServiceImpl implements PaymentService {
         }
 
         checkCanReissue(payment);
+        if (TARGET_TYPE_ORDER.equals(payment.getTargetType())) {
+            // A terminal checkout has already released its inventory.
+            paymentTargets.lockForSettlement(payment);
+        }
         payment.markReady();
         paymentRepository.save(payment);
         notifyPaymentRetryKor(payment);
@@ -686,7 +716,7 @@ public class PaymentServiceImpl implements PaymentService {
 
     private PreparedTarget resolveTarget(String userId, PaymentPrepareRequest request) {
         if (request.getOrderId() != null) {
-            Order order = orderRepository.findById(request.getOrderId())
+            Order order = orderRepository.findForPaymentUpdate(request.getOrderId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
 
             if (!order.getUser().getUserId().equals(userId)) {
@@ -696,6 +726,10 @@ public class PaymentServiceImpl implements PaymentService {
             if (order.getOrderSt() != OrderStatus.ordered) {
                 throw new BusinessException(ErrorCode.PAYMENT_ALREADY_PAID);
             }
+            if (order.getTotalPrice() == null || order.getTotalPrice().signum() <= 0) {
+                throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
+            }
+            checkGatewayAmount(order.getTotalPrice());
 
             return new PreparedTarget(
                 TARGET_TYPE_ORDER,
@@ -720,7 +754,7 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
         }
 
-        checkMonthlyAmount(charge.getPrice());
+        checkGatewayAmount(charge.getPrice());
         checkChargesUnderReview(userId, List.of(charge.getChargeId()));
         return new PreparedTarget(
             TARGET_TYPE_MONTHLY_CHARGE,
@@ -730,7 +764,7 @@ public class PaymentServiceImpl implements PaymentService {
         );
     }
 
-    private static void checkMonthlyAmount(BigDecimal total) {
+    private static void checkGatewayAmount(BigDecimal total) {
         if (total.compareTo(MAX_GATEWAY_AMOUNT) > 0) {
             throw new BusinessException(ErrorCode.PAYMENT_AMOUNT_TOO_LARGE);
         }

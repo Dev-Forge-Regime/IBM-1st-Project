@@ -59,6 +59,9 @@ public enum ErrorCode {
 
     // ===== Order =====
     ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "ORDER_404", "주문을 찾을 수 없습니다."),
+    ORDER_REQUEST_CONFLICT(HttpStatus.CONFLICT, "ORDER_REQUEST_CONFLICT", "이미 다른 주문에 사용된 요청입니다. 주문 내역을 확인해 주세요."),
+    ORDER_SELECTION_CHANGED(HttpStatus.CONFLICT, "ORDER_SELECTION_CHANGED", "상품 가격이 변경되었습니다. 장바구니에서 금액을 다시 확인해 주세요."),
+    ROOM_SERVICE_TRANSITION_INVALID(HttpStatus.BAD_REQUEST, "ROOM_SERVICE_TRANSITION_INVALID", "결제 상태와 배송 상태를 확인해 주세요."),
     ORDER_CANNOT_CANCEL(HttpStatus.BAD_REQUEST, "ORDER_400_1", "취소할 수 없는 주문 상태입니다."),
     ORDER_ACCESS_DENIED(HttpStatus.FORBIDDEN, "ORDER_403", "해당 주문에 접근 권한이 없습니다."),
     ORDER_INVALID_STATUS(HttpStatus.BAD_REQUEST, "ORDER_400_2", "해당 주문 상태에서는 룸서비스를 요청할 수 없습니다."),
