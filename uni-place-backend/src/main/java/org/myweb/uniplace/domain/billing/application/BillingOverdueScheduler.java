@@ -46,7 +46,7 @@ public class BillingOverdueScheduler {
         List<Integer> ids;
         do {
             // Fetch IDs only. Payment approval may complete before we lock the individual charge.
-            ids = charges.findNoticeCandidates(after, through, PageRequest.of(0, PAGE_SIZE));
+            ids = charges.findNoticeCandidates(after, through, MonthlyCharge.RENT_TYPES, PageRequest.of(0, PAGE_SIZE));
             for (Integer id : ids) {
                 try {
                     transactions.executeWithoutResult(tx -> checkCharge(id, today));
@@ -66,7 +66,7 @@ public class BillingOverdueScheduler {
         List<Integer> ids;
         do {
             ids = contracts.findMissingRentInvoices(after, RentSchedule.BILLABLE, Contract.RentType.monthly_rent,
-                    due, day, lastDay, month.toString(), PageRequest.of(0, PAGE_SIZE));
+                    due, day, lastDay, month.toString(), MonthlyCharge.RENT_TYPES, PageRequest.of(0, PAGE_SIZE));
             for (Integer id : ids) {
                 try {
                     transactions.executeWithoutResult(tx -> prepareInvoice(id, due));
@@ -83,7 +83,7 @@ public class BillingOverdueScheduler {
         if (contract == null) return;
         var charge = RentSchedule.invoiceFor(contract, YearMonth.from(due));
         if (charge == null || !due.equals(charge.rentDueDate(contract.getPaymentDay()))) return;
-        if (!charges.existsByContractIdAndBillingDtAndChargeType(id, charge.getBillingDt(), charge.getChargeType())) {
+        if (!charges.existsForMonth(id, charge.getBillingDt(), charge.getChargeType())) {
             charges.save(charge);
         }
     }
@@ -99,7 +99,7 @@ public class BillingOverdueScheduler {
         LocalDate due = charge.rentDueDate(contract.getPaymentDay());
         if (!RentSchedule.covers(contract, due) || charge.getPrice().signum() <= 0
                 || (today.isBefore(due) && !today.plusDays(3).equals(due))) return;
-        if (charges.hasDuplicateRentMonth(List.of(id))) return;
+        if (charges.hasDuplicateRentMonth(List.of(id), MonthlyCharge.RENT_TYPES)) return;
         String month = charge.getBillingDt().replace("-", "년 ") + "월";
         String code;
         String message;

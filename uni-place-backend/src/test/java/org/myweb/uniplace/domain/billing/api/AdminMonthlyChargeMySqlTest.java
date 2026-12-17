@@ -114,6 +114,18 @@ class AdminMonthlyChargeMySqlTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {" MONTHLY_RENT ", "Charge", " ReNT "})
+    void cannotReissueRentAlreadyPaidUnderAnOlderName(String type) throws Exception {
+        jdbc.update("""
+            insert into monthly_charge(contract_id,charge_type,billing_dt,price,charge_st)
+            values (975001,?,'2040-02',68000,'paid')
+            """, type);
+        register(admin, "rent", "2040-02", "72000").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("BILLING_CHARGE_EXISTS"));
+        assertThat(count()).isOne();
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"\"chargeSt\":\"paid\"", "\"chargeSt\":\"overdue\"", "\"paymentId\":555"})
     void cannotRegisterPaymentStateWithAnInvoice(String extra) throws Exception {
         mvc.perform(post(CHARGES).header("Authorization", admin).contentType("application/json").content("""
