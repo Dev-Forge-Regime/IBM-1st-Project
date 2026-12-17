@@ -104,9 +104,7 @@ class PaymentServiceImplTest {
         ReflectionTestUtils.setField(paymentService, "appBaseUrl", "http://dev-host:8080");
     }
 // 
-    @Test
-    @DisplayName("prepare(order): payment/intent 생성 후 ready 응답")
-    void prepareOrderSuccess() {
+    private PaymentPrepareRequest orderCheckout() {
         String userId = "user-1";
         BigDecimal total = new BigDecimal("50000");
 
@@ -148,9 +146,27 @@ class PaymentServiceImplTest {
             ReflectionTestUtils.setField(p, "paymentId", 100);
             return p;
         });
-        given(paymentIntentRepository.save(any(PaymentIntent.class))).willAnswer(invocation -> invocation.getArgument(0));
+        return request;
+    }
 
-        PaymentPrepareResponse response = paymentService.prepare(userId, request);
+    @Test
+    void theSameGatewayReferenceCannotBeAssignedToADifferentPayment() {
+        var request = orderCheckout();
+        given(paymentIntentRepository.findPaymentIdByProviderReference("TOSS", "pref-1"))
+            .willReturn(Optional.of(101));
+        assertThatThrownBy(() -> paymentService.prepare("user-1", request))
+            .isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_REVIEW_REQUIRED));
+        verify(paymentIntentRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("prepare(order): payment/intent 생성 후 ready 응답")
+    void prepareOrderSuccess() {
+        var request = orderCheckout();
+        var total = BigDecimal.valueOf(50000);
+
+        PaymentPrepareResponse response = paymentService.prepare("user-1", request);
 
         assertThat(response.getPaymentId()).isEqualTo(100);
         assertThat(response.getPaymentSt()).isEqualTo("ready");
