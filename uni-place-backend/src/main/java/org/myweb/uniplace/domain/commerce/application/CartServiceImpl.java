@@ -86,7 +86,7 @@ public class CartServiceImpl implements CartService {
                         .findByCartIdAndProdIdAndBuildingId(cart.getCartId(), product.getProdId(), buildingId)
                         .map(CartItem::getOrderQuantity)
                         .orElse(0);
-                    if (currentCartQty + qty > stock.getStock()) {
+                    if ((long) currentCartQty + qty > stock.getStock()) {
                         throw new BusinessException(ErrorCode.PRODUCT_OUT_OF_STOCK);
                     }
                 });
@@ -263,8 +263,8 @@ public class CartServiceImpl implements CartService {
                 throw new BusinessException(ErrorCode.PRODUCT_NOT_FOUND);
             }
 
-            BigDecimal lineTotal =
-                ci.getOrderPrice().multiply(BigDecimal.valueOf(ci.getOrderQuantity()));
+            // Checkout prices are taken from the product, not the snapshot made when it was added.
+            BigDecimal lineTotal = p.getProdPrice().multiply(BigDecimal.valueOf(ci.getOrderQuantity()));
 
             totalAmount = totalAmount.add(lineTotal);
             totalQty += ci.getOrderQuantity();
@@ -275,7 +275,7 @@ public class CartServiceImpl implements CartService {
                     .prodId(p.getProdId())
                     .prodNm(p.getProdNm())
                     .buildingId(ci.getBuildingId())
-                    .orderPrice(ci.getOrderPrice())
+                    .orderPrice(p.getProdPrice())
                     .orderQuantity(ci.getOrderQuantity())
                     .lineTotal(lineTotal)
                     .thumbnailPath(thumbMap.get(p.getProdId()))

@@ -27,6 +27,8 @@ public final class AiDataContract {
 
     /** Replaced by the signed-in user's id, as an escaped SQL string literal. */
     static final String USER_ID = "{userId}";
+    private static final String ORDER_COLUMNS =
+        "SELECT order_id, user_id, order_st, total_price, payment_id, order_created_at FROM orders";
 
     /** Credentials, biometrics, login tokens and internal request receipts. */
     static final Set<String> SECRET_TABLES = Set.of(
@@ -69,7 +71,7 @@ public final class AiDataContract {
         "complain", "SELECT * FROM complain WHERE user_id = " + USER_ID,
         "payment", "SELECT * FROM payment WHERE user_id = " + USER_ID,
         "qna", "SELECT * FROM qna WHERE user_id = " + USER_ID,
-        "orders", "SELECT * FROM orders WHERE user_id = " + USER_ID,
+        "orders", ORDER_COLUMNS + " WHERE user_id = " + USER_ID,
         "space_reservations", "SELECT * FROM space_reservations WHERE user_id = " + USER_ID,
         "monthly_charge", "SELECT * FROM monthly_charge WHERE contract_id IN"
             + " (SELECT contract_id FROM contract WHERE user_id = " + USER_ID + ")"
@@ -77,6 +79,7 @@ public final class AiDataContract {
 
     /** Tables administrators read without their secret columns (password hash, resident registration numbers). */
     static final Map<String, String> ADMIN_PROJECTIONS = Map.of(
+        "orders", ORDER_COLUMNS,
         "users", "SELECT user_id, user_nm, user_nickname, user_email, user_birth, user_tel, user_role, created_at,"
             + " updated_at, last_login_at, first_sign, user_st, delete_yn FROM users",
         "contract", "SELECT contract_id, user_id, room_id, contract_start, contract_end, deposit, rent_price,"

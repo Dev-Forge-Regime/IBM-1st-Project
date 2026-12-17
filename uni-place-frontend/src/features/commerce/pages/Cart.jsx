@@ -10,6 +10,8 @@ import React, {
 } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
+import { checkCart } from '../utils/checkout';
+import { formatMoney } from '../../../shared/utils/formatMoney';
 import { useCart } from '../hooks/useCart';
 import { commerceApi } from '../api/commerceApi';
 import ConfirmModal from './components/ConfirmModal';
@@ -222,16 +224,11 @@ export default function Cart({
     go('/commerce/checkout', { selectedBuildingId, selectedBuildingNm });
   };
 
-  const { localTotalQty, localTotalAmt } = useMemo(() => {
-    let qty = 0,
-      amt = 0;
-    items.forEach((i) => {
-      const q = i.orderQuantity;
-      qty += q;
-      amt += Number(i.orderPrice) * q;
-    });
-    return { localTotalQty: qty, localTotalAmt: amt };
-  }, [items]);
+  const localTotalQty = items.reduce(
+    (sum, item) => sum + Number(item.orderQuantity),
+    0
+  );
+  const { total, problem } = checkCart(cart, selectedBuildingId);
 
   const inner = (
     <div>
@@ -296,12 +293,19 @@ export default function Cart({
           </div>
           <div className={styles.totalBox}>
             <span className={styles.totalLabel}>총 {localTotalQty}개</span>
-            <span className={styles.totalAmt}>{fmt(localTotalAmt)}원</span>
+            <span className={styles.totalAmt}>
+              {formatMoney(total, 'KRW', '금액 미확인')}
+            </span>
           </div>
+          {problem && (
+            <p className={styles.errMsg} role="alert">
+              {problem}
+            </p>
+          )}
           <button
             className={styles.nextBtn}
             onClick={handleGoCheckout}
-            disabled={actionLoading || !!applyingId}
+            disabled={!!problem || actionLoading || !!applyingId}
           >
             주문 정보 입력 →
           </button>

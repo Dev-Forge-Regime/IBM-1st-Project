@@ -163,7 +163,8 @@ class AiSqlRewriterTest {
         @Test
         void unaliasedTableKeepsItsNameForQualifiedColumns() {
             assertThat(userSql("SELECT orders.order_st FROM orders"))
-                .isEqualTo("SELECT orders.order_st FROM (SELECT * FROM orders WHERE user_id = 'user-1') `orders`");
+                .isEqualTo("SELECT orders.order_st FROM (SELECT order_id, user_id, order_st, total_price, payment_id,"
+                    + " order_created_at FROM orders WHERE user_id = 'user-1') `orders`");
         }
 
         @Test

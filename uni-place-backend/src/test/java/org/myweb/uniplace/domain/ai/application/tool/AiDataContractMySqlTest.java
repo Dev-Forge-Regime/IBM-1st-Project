@@ -264,6 +264,10 @@ class AiDataContractMySqlTest {
 
     @Test
     void publicAndAdministratorReadsLeaveOutSecretColumns() throws SQLException {
+        for (var audience : Audience.values()) {
+            assertThat(columns(audience, "SELECT * FROM orders"))
+                .doesNotContain("checkout_key", "checkout_fingerprint");
+        }
         assertThat(columns(Audience.PUBLIC, "SELECT * FROM building"))
             .doesNotContain("building_lessor_rrn", "building_lessor_tel", "building_lessor_addr", "building_lessor_nm");
         assertThat(columns(Audience.PUBLIC, "SELECT * FROM room_reservation"))
