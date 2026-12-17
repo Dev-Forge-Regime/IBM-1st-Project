@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.Set;
 import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
+import org.myweb.uniplace.domain.contract.domain.RentDueDates;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 
@@ -18,15 +19,19 @@ final class RentSchedule {
                 && contract.getContractEnd() != null && !due.isAfter(contract.getContractEnd());
     }
 
+    static boolean canBill(Contract contract, YearMonth month) {
+        return contract.getContractSt() != null && BILLABLE.contains(contract.getContractSt())
+                && contract.getRentPrice() != null && contract.getRentPrice().signum() >= 0
+                && covers(contract, RentDueDates.forMonth(month, contract.getPaymentDay()));
+    }
+
     static MonthlyCharge invoiceFor(Contract contract, YearMonth month) {
-        if (contract.getContractSt() == null || !BILLABLE.contains(contract.getContractSt())
-                || contract.getRentPrice() == null || contract.getRentPrice().signum() <= 0) return null;
-        var charge = MonthlyCharge.builder()
+        if (!canBill(contract, month) || contract.getRentPrice().signum() == 0) return null;
+        return MonthlyCharge.builder()
                 .contractId(contract.getContractId())
                 .chargeType("rent")
                 .billingDt(month.toString())
                 .price(contract.getRentPrice())
                 .build();
-        return covers(contract, charge.rentDueDate(contract.getPaymentDay())) ? charge : null;
     }
 }

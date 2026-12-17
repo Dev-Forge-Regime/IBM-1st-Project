@@ -81,6 +81,8 @@ public enum ErrorCode {
     // ===== Billing =====
     BILLING_CHARGE_NOT_FOUND(HttpStatus.NOT_FOUND, "BILLING_404_1", "청구(월세/관리비) 정보를 찾을 수 없습니다."),
     BILLING_CHARGE_ALREADY_PAID(HttpStatus.BAD_REQUEST, "BILLING_400_1", "이미 납부 처리된 청구입니다."),
+    BILLING_CHARGE_EXISTS(HttpStatus.CONFLICT, "BILLING_CHARGE_EXISTS", "해당 월에 같은 항목의 청구가 이미 등록되어 있습니다."),
+    BILLING_INVALID_RENT(HttpStatus.BAD_REQUEST, "BILLING_INVALID_RENT", "계약 상태와 월세 금액, 납부일을 확인해 주세요."),
     BILLING_DUPLICATE_RENT(HttpStatus.CONFLICT, "BILLING_DUPLICATE_RENT", "같은 달에 월세가 중복 청구되었습니다. 관리자에게 확인해 주세요."),
 
     // ===== Support =====

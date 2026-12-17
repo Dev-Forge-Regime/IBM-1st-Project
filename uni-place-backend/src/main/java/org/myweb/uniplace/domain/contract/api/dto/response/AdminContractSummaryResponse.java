@@ -20,6 +20,7 @@ public class AdminContractSummaryResponse {
     private String rentType;
     private String currentRoomRentType;
     private BigDecimal rentPrice;
+    private Integer paymentDay;
     private Integer buildingId;
     private String buildingNm;
     private Integer roomId;
@@ -46,6 +47,7 @@ public class AdminContractSummaryResponse {
                 .rentType(c.getRentType() != null ? c.getRentType().name() : null)
                 .currentRoomRentType(r != null && r.getRentType() != null ? r.getRentType().name() : null)
                 .rentPrice(c.getRentPrice())
+                .paymentDay(c.getPaymentDay())
                 .buildingId(b != null ? b.getBuildingId() : null)
                 .buildingNm(b != null ? b.getBuildingNm() : null)
                 .roomId(r != null ? r.getRoomId() : null)
