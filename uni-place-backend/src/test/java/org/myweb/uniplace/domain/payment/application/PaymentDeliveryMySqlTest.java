@@ -627,6 +627,12 @@ class PaymentDeliveryMySqlTest {
             failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.BILLING_DUPLICATE_RENT));
         assertThatThrownBy(() -> prepareBatch(98416)).isInstanceOfSatisfying(BusinessException.class,
             failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.BILLING_DUPLICATE_RENT));
+        jdbc.update("update monthly_charge set charge_type=' MONTHLY_RENT ' where charge_id=98415");
+        assertThatThrownBy(() -> payments.prepare("user1", single)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.BILLING_DUPLICATE_RENT));
+        jdbc.update("update monthly_charge set charge_type='charge' where charge_id=98416");
+        assertThatThrownBy(() -> prepareBatch(98416)).isInstanceOfSatisfying(BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.BILLING_DUPLICATE_RENT));
         verifyNoInteractions(gateways);
     }
 

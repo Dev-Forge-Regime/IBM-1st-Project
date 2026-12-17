@@ -34,14 +34,14 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
           and :due between c.contractStart and c.contractEnd and c.rentPrice > 0
           and c.paymentDay between :firstDay and :lastDay
           and not exists (select 1 from MonthlyCharge ch where ch.contractId = c.contractId
-                          and ch.chargeType = 'rent' and ch.billingDt = :month)
+                          and lower(trim(ch.chargeType)) in :chargeTypes and ch.billingDt = :month)
         order by c.contractId
         """)
     java.util.List<Integer> findMissingRentInvoices(
             @Param("after") int after, @Param("statuses") Collection<ContractStatus> statuses,
             @Param("type") Contract.RentType type, @Param("due") LocalDate due,
             @Param("firstDay") int firstDay, @Param("lastDay") int lastDay,
-            @Param("month") String month, Pageable page);
+            @Param("month") String month, @Param("chargeTypes") Collection<String> chargeTypes, Pageable page);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<Contract> findByContractIdAndUser_UserId(Integer contractId, String userId);

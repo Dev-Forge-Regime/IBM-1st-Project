@@ -9,6 +9,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
+import java.util.Locale;
+import java.util.Set;
 
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -27,6 +29,12 @@ public class MonthlyCharge {
     public static final String ST_UNPAID = "unpaid";
     public static final String ST_PAID = "paid";
     public static final String ST_OVERDUE = "overdue";
+    // Older clients submitted the display codes as charge types. Keep the original ledger values.
+    public static final Set<String> RENT_TYPES = Set.of("rent", "monthly_rent", "charge");
+
+    public static boolean isRentType(String type) {
+        return type != null && RENT_TYPES.contains(type.strip().toLowerCase(Locale.ROOT));
+    }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -76,7 +84,7 @@ public class MonthlyCharge {
     }
 
     public LocalDate rentDueDate(Integer paymentDay) {
-        if (!"rent".equalsIgnoreCase(chargeType) || billingDt == null) return null;
+        if (!isRentType(chargeType) || billingDt == null) return null;
         try {
             return RentDueDates.forMonth(YearMonth.parse(billingDt), paymentDay);
         } catch (DateTimeParseException invalidMonth) {

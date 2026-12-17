@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.myweb.uniplace.domain.billing.api.dto.request.MonthlyChargeCreateRequest;
+import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
 import org.myweb.uniplace.domain.notification.application.NotificationFactory;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -292,7 +293,8 @@ class RentBillingMySqlTest {
     @Test
     void anApprovalCommittedAfterTheCandidateScanWinsOverTheOverdueCheck() {
         charge(972018, "2040-01", "rent");
-        var ids = charges.findNoticeCandidates(972017, "2040-02", org.springframework.data.domain.PageRequest.of(0, 10));
+        var ids = charges.findNoticeCandidates(972017, "2040-02", MonthlyCharge.RENT_TYPES,
+                org.springframework.data.domain.PageRequest.of(0, 10));
         assertThat(ids).contains(972018);
         jdbc.update("update monthly_charge set charge_st='paid' where charge_id=972018");
         transactions.executeWithoutResult(tx -> scheduler.checkCharge(972018, LocalDate.of(2040, 2, 1)));
@@ -312,6 +314,23 @@ class RentBillingMySqlTest {
         scheduler.checkOverdueAndNotify();
         assertThat(state(972019)).isEqualTo("overdue");
         assertThat(notices(972019)).isOne();
+    }
+
+    @Test
+    void legacyRentCodesKeepTheirAmountsAndDatesAcrossWorkerAndTenantLookups() {
+        charge(972025, "2040-02", " MONTHLY_RENT ");
+        charge(972026, "2040-03", "charge");
+        jdbc.update("update monthly_charge set charge_st='paid' where charge_id=972026");
+        scheduler.checkOverdueAndNotify();
+        assertThat(chargeCount()).isEqualTo(2);
+        assertThat(notices(972025)).isOne();
+        assertThat(billing.getByContract("user1", 972011)).hasSize(12);
+        assertThat(billing.getDetail("user1", 972025).getDueDate()).isEqualTo(LocalDate.of(2040, 2, 29));
+        var paid = billing.getDetail("user1", 972026);
+        assertThat(paid.getDueDate()).isEqualTo(LocalDate.of(2040, 3, 31));
+        assertThat(paid.getPrice()).isEqualByComparingTo("71000");
+        assertThat(paid.getChargeSt()).isEqualTo("paid");
+        assertThat(paid.getChargeType()).isEqualTo("charge");
     }
 
     @Test

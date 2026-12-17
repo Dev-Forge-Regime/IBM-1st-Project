@@ -2,6 +2,7 @@ package org.myweb.uniplace.domain.ai.application.tool;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
 import org.myweb.uniplace.domain.contract.domain.RentDueDates;
 import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.domain.user.domain.enums.UserRole;
@@ -105,7 +106,7 @@ public class AiToolExecutor {
         }
         for (var charge : charges) {
             var day = (Integer) charge.remove("payment_day");
-            if ("rent".equalsIgnoreCase((String) charge.get("charge_type"))) {
+            if (MonthlyCharge.isRentType((String) charge.get("charge_type"))) {
                 charge.put("due_date", RentDueDates.forMonth(period, day));
             }
         }

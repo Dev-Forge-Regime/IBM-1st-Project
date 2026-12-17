@@ -45,15 +45,14 @@ public class MonthlyChargeServiceImpl implements MonthlyChargeService {
         }
         String type = request.getChargeType().strip().toLowerCase(Locale.ROOT);
         if (type.length() > 30) throw new BusinessException(ErrorCode.BAD_REQUEST);
-        if ("monthly_rent".equals(type) || "charge".equals(type)) type = "rent";
+        if (MonthlyCharge.isRentType(type)) type = "rent";
         Contract contract = contractRepository.lockForBilling(request.getContractId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.BAD_REQUEST));
         if ("rent".equals(type) && (!RentSchedule.canBill(contract, YearMonth.parse(request.getBillingDt()))
                 || (contract.getRentPrice().signum() == 0 && request.getPrice().signum() > 0))) {
             throw new BusinessException(ErrorCode.BILLING_INVALID_RENT);
         }
-        if (monthlyChargeRepository.existsByContractIdAndBillingDtAndChargeType(
-                request.getContractId(), request.getBillingDt(), type)) {
+        if (monthlyChargeRepository.existsForMonth(request.getContractId(), request.getBillingDt(), type)) {
             throw new BusinessException(ErrorCode.BILLING_CHARGE_EXISTS);
         }
 
@@ -100,7 +99,7 @@ public class MonthlyChargeServiceImpl implements MonthlyChargeService {
         var end = contract.getContractEnd();
         if (start == null || end == null || start.isAfter(end)) return;
 
-        var existing = charges.stream().filter(c -> "rent".equalsIgnoreCase(c.getChargeType()))
+        var existing = charges.stream().filter(c -> MonthlyCharge.isRentType(c.getChargeType()))
                 .map(MonthlyCharge::getBillingDt).collect(Collectors.toSet());
         YearMonth last = YearMonth.from(end);
         for (YearMonth month = YearMonth.from(start); !month.isAfter(last); month = month.plusMonths(1)) {

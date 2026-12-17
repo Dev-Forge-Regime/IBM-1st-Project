@@ -38,7 +38,7 @@ public class PaymentTargets {
     }
 
     void checkRentMonths(List<Integer> chargeIds) {
-        if (charges.hasDuplicateRentMonth(chargeIds)) {
+        if (charges.hasDuplicateRentMonth(chargeIds, MonthlyCharge.RENT_TYPES)) {
             throw new BusinessException(ErrorCode.BILLING_DUPLICATE_RENT);
         }
     }
