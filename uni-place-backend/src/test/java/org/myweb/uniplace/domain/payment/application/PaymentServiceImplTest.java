@@ -139,7 +139,7 @@ class PaymentServiceImplTest {
             .pgReadyJson("{\"ok\":true}")
             .build();
 
-        given(orderRepository.findById(10)).willReturn(Optional.of(order));
+        given(orderRepository.findForPaymentUpdate(10)).willReturn(Optional.of(order));
         given(serviceGoodsRepository.findById(1)).willReturn(Optional.of(goods));
         given(paymentGatewayFactory.get("TOSS")).willReturn(paymentGateway);
         given(paymentGateway.ready(any(PaymentGatewayReadyRequest.class))).willReturn(ready);

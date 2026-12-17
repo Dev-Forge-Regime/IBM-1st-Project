@@ -3,6 +3,7 @@ package org.myweb.uniplace.domain.commerce.domain.entity;
 import jakarta.persistence.*;
 import lombok.*;
 import org.myweb.uniplace.domain.commerce.domain.enums.OrderStatus;
+import org.myweb.uniplace.domain.commerce.domain.enums.RoomServiceOrderStatus;
 import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
@@ -41,6 +42,12 @@ public class Order {
     @Column(name = "payment_id")
     private Integer paymentId;
 
+    @Column(name = "checkout_key", length = 64, updatable = false)
+    private String checkoutKey;
+
+    @Column(name = "checkout_fingerprint", length = 64, updatable = false)
+    private String checkoutFingerprint;
+
     @Column(name = "order_created_at", updatable = false)
     private LocalDateTime orderCreatedAt;
 
@@ -76,6 +83,9 @@ public class Order {
     public void completePayment(Integer paymentId) {
         this.paymentId = paymentId;
         this.orderSt = OrderStatus.paid;
+        roomServiceOrders.stream()
+            .filter(service -> service.getOrderSt() == RoomServiceOrderStatus.requested)
+            .forEach(service -> service.updateStatus(RoomServiceOrderStatus.paid));
     }
 
     public void markRefunded(Integer paymentId) {
@@ -83,6 +93,11 @@ public class Order {
             this.paymentId = paymentId;
         }
         this.orderSt = OrderStatus.cancelled;
+        // A refund can stop fulfilment, but cannot undo an actual delivery.
+        roomServiceOrders.stream()
+            .filter(service -> service.getOrderSt() == RoomServiceOrderStatus.requested
+                || service.getOrderSt() == RoomServiceOrderStatus.paid)
+            .forEach(service -> service.updateStatus(RoomServiceOrderStatus.cancelled));
     }
 
     public void markFailed() {

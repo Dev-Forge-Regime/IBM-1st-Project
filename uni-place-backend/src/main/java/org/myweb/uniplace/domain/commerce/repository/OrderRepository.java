@@ -18,6 +18,16 @@ public interface OrderRepository extends JpaRepository<Order, Integer> {
     @Query("select o from Order o where o.orderId = :id")
     Optional<Order> findForPaymentUpdate(@Param("id") Integer id);
 
+    Optional<Order> findByUser_UserIdAndCheckoutKey(String userId, String checkoutKey);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+        select o from Order o where o.orderId = (
+            select r.parentOrder.orderId from RoomServiceOrder r where r.orderId = :id
+        )
+        """)
+    Optional<Order> lockParentForRoomService(@Param("id") Integer id);
+
     // ── 1단계: orderItems fetch (모든 상태 표시) ──────────────────────────
     @Query("SELECT DISTINCT o FROM Order o " +
            "LEFT JOIN FETCH o.orderItems oi " +
