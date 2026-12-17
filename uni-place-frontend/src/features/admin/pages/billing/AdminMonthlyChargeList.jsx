@@ -1,37 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { adminApi } from '../../api/adminApi';
 import ErrorActionNotice from '../../../../shared/components/ErrorActionNotice/ErrorActionNotice';
+import { formatMoney } from '../../../../shared/utils/formatMoney';
+import { SEOUL } from '../../../../shared/utils/seoulMonth';
+import { CHARGE_LABELS, classifyCharges } from '../../../billing/monthlyChargeStatus';
 import styles from '../payment/AdminPaymentTable.module.css';
-
-const CHARGE_STATUS_OPTIONS = [
-  { value: 'unpaid', label: '미납' },
-  { value: 'paid', label: '납부완료' },
-  { value: 'overdue', label: '연체' },
-];
 
 const TARGET_LABELS = {
   monthly_rent: '월세',
-  rent: '월세',
   charge: '월세',
+  rent: '월세',
+  manage_fee: '관리비',
+  deposit: '보증금',
+  parking: '주차비',
   order: '주문',
 };
 
-function formatMoney(value, currency = 'KRW') {
-  const safe = Number(value ?? 0);
-  if (!Number.isFinite(safe)) return '-';
-  return `${safe.toLocaleString('ko-KR')} ${currency || ''}`.trim();
-}
+const paymentTime = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: SEOUL, year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit',
+});
 
 function formatDateTime(value) {
-  if (!value) return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  const yyyy = date.getFullYear();
-  const mm = String(date.getMonth() + 1).padStart(2, '0');
-  const dd = String(date.getDate()).padStart(2, '0');
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mi = String(date.getMinutes()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+  if (!value) return '–';
+  // Spring LocalDateTime is already a Seoul calendar value.
+  const date = new Date(/(Z|[+-]\d{2}:\d{2})$/.test(value) ? value : value + '+09:00');
+  return Number.isNaN(date.getTime()) ? '–' : paymentTime.format(date);
 }
 
 function pageWindow(page, totalPages, radius = 2) {
@@ -43,41 +37,15 @@ function pageWindow(page, totalPages, radius = 2) {
 }
 
 function ChargeStatusBadge({ status }) {
-  const key = String(status ?? '').toLowerCase();
-  const map = {
-    paid: { label: '납부완료', className: styles.badgePaid },
-    unpaid: { label: '미납', className: styles.badgeReady },
-    overdue: { label: '연체', className: styles.badgeOverdue },
-    pending: { label: '대기', className: styles.badgePending },
+  const colors = {
+    paid: styles.badgePaid, prepaid: styles.badgePaid, unpaid: styles.badgeReady,
+    overdue: styles.badgeOverdue, duplicate: styles.badgeOverdue,
   };
-  const { label, className } = map[key] ?? {
-    label: key || '-',
-    className: styles.badgeReady,
-  };
-  return <span className={`${styles.badge} ${className}`}>{label}</span>;
-}
-
-async function fetchAllUsers() {
-  const users = [];
-  let page = 1;
-  let totalPages = 1;
-
-  while (page <= totalPages) {
-    const res = await adminApi.users({
-      page,
-      size: 200,
-      sort: 'userId',
-      direct: 'ASC',
-    });
-    const content = Array.isArray(res?.content) ? res.content : [];
-    users.push(...content);
-
-    const nextTotal = Number(res?.totalPages ?? 1);
-    totalPages = Number.isFinite(nextTotal) && nextTotal > 0 ? nextTotal : 1;
-    page += 1;
-  }
-
-  return users;
+  return (
+    <span className={`${styles.badge} ${colors[status] || styles.badgePending}`}>
+      {CHARGE_LABELS[status]}
+    </span>
+  );
 }
 
 async function fetchAllContracts() {
@@ -105,14 +73,13 @@ async function fetchAllContracts() {
 
 function normalizeTargetLabel(chargeType) {
   const key = String(chargeType ?? '').toLowerCase();
-  return TARGET_LABELS[key] ?? (chargeType ? String(chargeType) : '월세');
+  return TARGET_LABELS[key] ?? (chargeType ? String(chargeType) : '유형 미확인');
 }
 
 export default function AdminMonthlyChargeList() {
   const [charges, setCharges] = useState([]);
   const [paymentById, setPaymentById] = useState({});
-  const [tenantUserIdByContractId, setTenantUserIdByContractId] = useState({});
-  const [userNameById, setUserNameById] = useState({});
+  const [contractById, setContractById] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -126,14 +93,14 @@ export default function AdminMonthlyChargeList() {
     setError(null);
 
     try {
-      const [chargeData, paymentData, contracts, users] = await Promise.all([
+      const [chargeData, paymentData, contracts] = await Promise.all([
         adminApi.getMonthlyCharges(undefined),
         adminApi.getPayments().catch(() => []),
         fetchAllContracts().catch(() => []),
-        fetchAllUsers().catch(() => []),
       ]);
 
-      const chargeRows = Array.isArray(chargeData) ? chargeData : [];
+      if (!Array.isArray(chargeData)) throw new Error('정산 내역을 확인할 수 없습니다.');
+      const chargeRows = classifyCharges(chargeData);
       chargeRows.sort(
         (a, b) => Number(b?.chargeId ?? 0) - Number(a?.chargeId ?? 0)
       );
@@ -148,34 +115,11 @@ export default function AdminMonthlyChargeList() {
       );
       setPaymentById(paymentMap);
 
-      const contractMap = contracts.reduce((acc, contract) => {
-        const id = Number(contract?.contractId);
-        if (!Number.isFinite(id)) return acc;
-        acc[id] = String(contract?.tenantUserId ?? '').trim();
-        return acc;
-      }, {});
-      setTenantUserIdByContractId(contractMap);
-
-      const nameMap = users.reduce((acc, user) => {
-        const id = String(user?.userId ?? '').trim();
-        if (!id) return acc;
-        acc[id] = String(
-          user?.userNm ??
-            user?.userName ??
-            user?.name ??
-            user?.nickName ??
-            user?.nickname ??
-            user?.email ??
-            id
-        );
-        return acc;
-      }, {});
-      setUserNameById(nameMap);
+      setContractById(Object.fromEntries(contracts.map((row) => [row.contractId, row])));
     } catch (e) {
       setCharges([]);
       setPaymentById({});
-      setTenantUserIdByContractId({});
-      setUserNameById({});
+      setContractById({});
       setError(e);
     } finally {
       setLoading(false);
@@ -190,14 +134,12 @@ export default function AdminMonthlyChargeList() {
     const q = keyword.trim().toLowerCase();
 
     return charges.filter((charge) => {
-      if (statusFilter !== 'all' && charge?.chargeSt !== statusFilter)
+      if (statusFilter !== 'all' && charge.statusKey !== statusFilter)
         return false;
       if (!q) return true;
 
       const payment = paymentById[charge?.paymentId] || {};
-      const tenantUserId =
-        tenantUserIdByContractId[Number(charge?.contractId)] || '';
-      const userName = userNameById[tenantUserId] || '';
+      const contract = contractById[charge.contractId] || {};
 
       const haystack = [
         charge?.chargeId,
@@ -206,8 +148,11 @@ export default function AdminMonthlyChargeList() {
         charge?.paymentId,
         payment?.provider,
         payment?.merchantUid,
-        tenantUserId,
-        userName,
+        contract.tenantUserId,
+        contract.tenantNm,
+        charge.month,
+        charge.deadline,
+        normalizeTargetLabel(charge.chargeType),
       ]
         .map((v) => String(v ?? '').toLowerCase())
         .join(' ');
@@ -219,8 +164,7 @@ export default function AdminMonthlyChargeList() {
     keyword,
     paymentById,
     statusFilter,
-    tenantUserIdByContractId,
-    userNameById,
+    contractById,
   ]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / size));
@@ -289,9 +233,9 @@ export default function AdminMonthlyChargeList() {
             }}
           >
             <option value="all">전체</option>
-            {CHARGE_STATUS_OPTIONS.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
+            {Object.entries(CHARGE_LABELS).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
               </option>
             ))}
           </select>
@@ -302,7 +246,7 @@ export default function AdminMonthlyChargeList() {
           <input
             className={styles.input}
             value={keyword}
-            placeholder="정산ID, 결제ID, 유저이름"
+            placeholder="계약·정산·결제 ID, 이름, 청구월"
             onChange={(e) => {
               setKeyword(e.target.value);
               setPage(1);
@@ -331,7 +275,7 @@ export default function AdminMonthlyChargeList() {
         />
       ) : null}
 
-      {!loading && rows.length === 0 ? (
+      {error || loading ? null : rows.length === 0 ? (
         <div className={styles.empty}>조건에 맞는 정산 내역이 없습니다.</div>
       ) : (
         <div className={styles.tableWrap}>
@@ -339,6 +283,8 @@ export default function AdminMonthlyChargeList() {
             <thead>
               <tr>
                 <th>결제대상</th>
+                <th>청구월</th>
+                <th>납부기한</th>
                 <th>결제ID</th>
                 <th>유저이름</th>
                 <th>금액</th>
@@ -351,13 +297,16 @@ export default function AdminMonthlyChargeList() {
             <tbody>
               {rows.map((charge) => {
                 const payment = paymentById[charge.paymentId] || {};
-                const tenantUserId =
-                  tenantUserIdByContractId[Number(charge.contractId)] || '';
-                const userName = userNameById[tenantUserId] || '-';
+                const contract = contractById[charge.contractId] || {};
 
                 return (
                   <tr key={charge.chargeId}>
-                    <td>{normalizeTargetLabel(charge.chargeType)}</td>
+                    <td>
+                      {normalizeTargetLabel(charge.chargeType)}
+                      <div className={styles.subCell}>계약 #{charge.contractId ?? '-'}</div>
+                    </td>
+                    <td className={styles.dateCell}>{charge.month || '미확인'}</td>
+                    <td className={styles.dateCell}>{charge.deadline || (charge.isRent ? '미확인' : '–')}</td>
                     <td>
                       <div>#{charge.paymentId ?? '-'}</div>
                       <div className={styles.subCell}>
@@ -365,16 +314,16 @@ export default function AdminMonthlyChargeList() {
                       </div>
                     </td>
                     <td>
-                      <div>{userName}</div>
+                      <div>{contract.tenantNm || '-'}</div>
                       <div className={styles.subCell}>
-                        회원ID: {tenantUserId || '-'}
+                        회원ID: {contract.tenantUserId || '-'}
                       </div>
                     </td>
                     <td>
-                      {formatMoney(charge.price, payment.currency || 'KRW')}
+                      {formatMoney(charge.amount, payment.currency || 'KRW', '금액 미확인')}
                     </td>
                     <td>
-                      <ChargeStatusBadge status={charge.chargeSt} />
+                      <ChargeStatusBadge status={charge.statusKey} />
                     </td>
                     <td>
                       <div>{payment.provider || '-'}</div>
@@ -391,7 +340,7 @@ export default function AdminMonthlyChargeList() {
                       </div>
                     </td>
                     <td>
-                      {formatDateTime(payment.paidAt || charge.billingDt)}
+                      {formatDateTime(payment.paidAt)}
                     </td>
                   </tr>
                 );

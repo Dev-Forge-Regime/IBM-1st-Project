@@ -73,6 +73,9 @@ if [[ ${1:-} == --contracts ]]; then
         WHERE contract_id IN (976801,976802) AND charge_type='rent'")
     [[ $bills == $'1\t70000\t976802' ]] || { echo "Unexpected rent charges: $bills"; exit 1; }
     echo "Verified both original lease types and a single 70,000 won rent invoice."
+    adjusted=$(db -e "SELECT GROUP_CONCAT(CONCAT(billing_dt,'=',price) ORDER BY billing_dt)
+        FROM monthly_charge WHERE contract_id=976803 AND charge_type='rent'")
+    [[ $adjusted == '2040-02=0,2040-03=71000' ]] || { echo "Unexpected adjusted rent: $adjusted"; exit 1; }
     exit 0
 fi
 if [[ ${BOOKING_E2E_AI_OFFLINE:-0} == 1 ]]; then
