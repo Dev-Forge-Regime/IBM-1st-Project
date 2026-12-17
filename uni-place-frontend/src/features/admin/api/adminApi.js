@@ -448,6 +448,12 @@ export const adminApi = {
     }),
   getMonthlyChargeDetail: (chargeId) =>
     request(`/admin/monthly-charges/${chargeId}`, { auth: true }),
+  createRentCharge: ({ contractId, billingDt, price }) =>
+    request('/admin/monthly-charges', {
+      method: 'POST',
+      auth: true,
+      body: { contractId, chargeType: 'rent', billingDt, price },
+    }),
 
   // payments/refunds
   getPayments: () => request('/admin/payments', { auth: true }),

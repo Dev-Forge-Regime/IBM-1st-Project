@@ -193,6 +193,7 @@ public class PaymentServiceImpl implements PaymentService {
         // Approval and refund both lock payments first, then charges in ID order.
         var history = paymentRepository.lockMonthlyBatches(userId, requestedProvider, chargeIds);
         List<Integer> payableChargeIds = new ArrayList<>();
+        boolean hasZeroCharge = false;
         BigDecimal totalPrice = BigDecimal.ZERO;
 
         for (Integer chargeId : chargeIds) {
@@ -215,6 +216,10 @@ public class PaymentServiceImpl implements PaymentService {
             if (charge.getPrice() == null || charge.getPrice().signum() < 0 || charge.getPaymentId() != null) {
                 throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
             }
+            if (charge.getPrice().signum() == 0) {
+                hasZeroCharge = true;
+                continue;
+            }
             totalPrice = totalPrice.add(charge.getPrice());
             payableChargeIds.add(chargeId);
         }
@@ -223,10 +228,8 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(ErrorCode.PAYMENT_SELECTION_CHANGED);
         }
         if (payableChargeIds.isEmpty()) {
-            throw new BusinessException(ErrorCode.BILLING_CHARGE_ALREADY_PAID);
-        }
-        if (totalPrice.signum() == 0) {
-            throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
+            throw new BusinessException(hasZeroCharge
+                    ? ErrorCode.PAYMENT_INVALID_TARGET : ErrorCode.BILLING_CHARGE_ALREADY_PAID);
         }
 
         checkChargesUnderReview(userId, payableChargeIds);

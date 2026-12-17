@@ -12,6 +12,7 @@ FROM (SELECT 'booking-a' id, '01000000001' tel UNION ALL SELECT 'booking-b', '01
       UNION ALL SELECT 'booking-deep', '01000000006'
       UNION ALL SELECT 'booking-filter', '01000000008'
       UNION ALL SELECT 'booking-review', '01000000010'
+      UNION ALL SELECT 'booking-bill', '01000000011'
       UNION ALL SELECT 'booking-filter-other', '01000000009') tenants;
 
 INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role, first_sign)
@@ -48,7 +49,9 @@ INSERT INTO contract (contract_id, user_id, room_id, contract_start, contract_en
 VALUES (976801, 'booking-review', 9202, '2020-02-01', '2020-02-29', 40000, 1,
         'stay', 'ended', 'Review', '000', 'Review', 'test'),
        (976802, 'booking-review', 9202, CURDATE(), CURDATE() + INTERVAL 15 DAY, 70000,
-        DAY(CURDATE() + INTERVAL 3 DAY), 'monthly_rent', 'active', 'Review', '000', 'Review', 'test');
+        DAY(CURDATE() + INTERVAL 3 DAY), 'monthly_rent', 'active', 'Review', '000', 'Review', 'test'),
+       (976803, 'booking-bill', 9202, '2040-02-15', '2040-03-31', 70000, 31,
+        'monthly_rent', 'approved', 'Billing', '000', 'Billing', 'test');
 
 INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price, payment_day,
                       contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
