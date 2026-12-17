@@ -7,6 +7,7 @@ import { currentSeoulDate } from '../../../shared/utils/seoulMonth';
 import PaymentOptionPanel from '../../payment/components/PaymentOptionPanel';
 import { contractApi } from '../../contract/api/contractApi';
 import { billingApi } from '../api/billingApi';
+import { CHARGE_LABELS, classifyCharges } from '../monthlyChargeStatus';
 import styles from './MyMonthlyCharges.module.css';
 
 const CONTRACT_FILTERS = [
@@ -21,7 +22,6 @@ const BILLING_FILTERS = [
   { key: 'overdue', label: '연체 내역' },
 ];
 
-const CHARGE_STATES = { paid: '납부 완료', unpaid: '미납', overdue: '연체' };
 const OVERDUE_NOTICE = '연체 월세는 이번 결제에 포함되지 않습니다. 납부 방법은 관리자에게 문의해 주세요.';
 
 const PAYMENT_OPTIONS = [
@@ -93,7 +93,7 @@ function paymentSelection(rows) {
     row.payableCharges.slice(0, row.payPlan).map((charge) => ({ ...charge, room: row.room }))
   );
   const chargeIds = charges.map((charge) => charge.chargeId);
-  const invalidIds = chargeIds.some((id) => !id) || new Set(chargeIds).size !== chargeIds.length;
+  const invalidIds = charges.some((charge) => !charge.chargeId || charge.duplicateId) || new Set(chargeIds).size !== chargeIds.length;
   const duplicate = charges.find((charge) => charge.duplicateMonth);
   const amount = invalidIds || duplicate ? null : chargeTotal(charges);
   let error = '';
@@ -105,8 +105,6 @@ function paymentSelection(rows) {
     error = `${duplicate.room} ${duplicate.billingDt} 월세가 중복 청구되었습니다. 관리자에게 확인해 주세요.`;
   } else if (amount == null) {
     error = '선택한 월세의 청구 금액을 확인할 수 없습니다. 청구 내역을 다시 조회해 주세요.';
-  } else if (charges.length && amount === 0) {
-    error = '선택한 월세의 결제 금액이 0원입니다. 결제가 필요하지 않습니다.';
   }
   return {
     charges, chargeIds, amount, count: selected.length, error,
@@ -126,58 +124,54 @@ function toStatusKey(contractStatus) {
   return 'ended';
 }
 
-function rentProgress(contract, rentCharges, today, paidMonths) {
-  if (rentCharges.length && rentCharges.every((charge) => charge.hasDeadline)) {
-    const months = (rows) => new Set(rows.map((row) => row.billingDt)).size;
-    const due = rentCharges.filter((row) => row.dueDate <= today);
-    return {
-      totalMonths: months(rentCharges),
-      scheduledMonths: months(due),
-      outstanding: months(due.filter((row) => row.status === 'unpaid')),
-      prepaid: months(rentCharges.filter((row) => row.status === 'paid' && row.dueDate > today)),
-    };
+function rentProgress(contract, rentCharges, today) {
+  const months = (rows) => new Set(rows.map((row) => row.billingDt)).size;
+  const due = rentCharges.filter((row) => !row.upcoming);
+  const progress = {
+    outstanding: months(due.filter((row) => row.status === 'unpaid')),
+    prepaid: months(rentCharges.filter((row) => row.status === 'paid' && row.upcoming)),
+  };
+  if (rentCharges.length && rentCharges.every((charge) => charge.dueDate)) {
+    return { ...progress, totalMonths: months(rentCharges), scheduledMonths: months(due) };
   }
-  // Older responses have only a billing month.
+  // Older responses have only a billing month. Count arrears from individual
+  // invoices so a prepayment for a later month cannot cancel an earlier debt.
   const start = contractMonth(contract.contractStart);
   const end = contractMonth(contract.contractEnd);
   const totalMonths = start == null || end == null ? 0 : Math.max(0, end - start + 1);
   const scheduledMonths = totalMonths ? Math.max(0, Math.min(totalMonths, contractMonth(today) - start + 1)) : 0;
-  return {
-    totalMonths, scheduledMonths,
-    outstanding: Math.min(rentCharges.filter((row) => row.status === 'unpaid').length, Math.max(0, scheduledMonths - paidMonths)),
-    prepaid: Math.max(0, paidMonths - scheduledMonths),
-  };
+  return { ...progress, totalMonths, scheduledMonths };
 }
 
 function summarizeContract(contract, charges, today) {
-  const rentCharges = sortByBillingDtAsc(
-    (charges ?? [])
-      .filter((c) => String(c?.chargeType || '').toLowerCase() === 'rent' &&
-        (c.contractId == null || String(c.contractId) === String(contract.contractId)))
-      .map((charge) => {
-        const status = String(charge.chargeSt || '').toLowerCase();
-        const hasDeadline = contractMonth(charge.dueDate) != null && charge.dueDate.slice(0, 7) === charge.billingDt;
-        return {
-          chargeId: nonnegativeInteger(charge.chargeId),
-          billingDt: /^\d{4}-(0[1-9]|1[0-2])$/.test(charge.billingDt) ? charge.billingDt : null,
-          dueDate: charge.dueDate,
-          hasDeadline,
-          upcoming: hasDeadline && status === 'unpaid' && charge.dueDate > today,
-          price: nonnegativeInteger(charge.price),
-          status: Object.hasOwn(CHARGE_STATES, status) ? status : 'unknown',
-        };
-      })
-  );
+  const owned = (charges ?? [])
+    .filter((c) => c && (c.contractId == null || String(c.contractId) === String(contract.contractId)))
+    .map((c) => ({ ...c, contractId: contract.contractId }));
   const counts = new Map();
-  for (const { billingDt } of rentCharges) {
-    if (billingDt) counts.set(billingDt, (counts.get(billingDt) ?? 0) + 1);
+  for (const row of owned) {
+    const id = nonnegativeInteger(row.chargeId);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
   }
-  for (const charge of rentCharges) charge.duplicateMonth = counts.get(charge.billingDt) > 1;
+  const rentCharges = sortByBillingDtAsc(
+    classifyCharges(owned, today).filter((row) => row.isRent).map((row) => {
+      const chargeId = nonnegativeInteger(row.chargeId);
+      const raw = String(row.chargeSt ?? '').toLowerCase();
+      let status = ['paid', 'unpaid', 'overdue'].includes(raw) ? raw : 'unknown';
+      if (status !== 'paid' && (row.amount === 0 || row.paymentId != null)) {
+        status = ['linked', 'exempt'].includes(row.statusKey) ? row.statusKey : 'unknown';
+      }
+      return {
+        chargeId, status, price: row.amount, billingDt: row.month, dueDate: row.deadline,
+        duplicateMonth: row.duplicate, duplicateId: counts.get(chargeId) > 1,
+        upcoming: row.deadline ? row.deadline > today : row.month > today.slice(0, 7),
+      };
+    })
+  );
   const paidMonths = new Set(rentCharges.filter((charge) => charge.status === 'paid')
     .map((charge) => charge.billingDt)).size;
   const payableCharges = rentCharges.filter((charge) => charge.status === 'unpaid');
   const overdueCharges = rentCharges.filter((charge) => charge.status === 'overdue');
-  const { totalMonths, scheduledMonths, outstanding, prepaid } = rentProgress(contract, rentCharges, today, paidMonths);
+  const { totalMonths, scheduledMonths, outstanding, prepaid } = rentProgress(contract, rentCharges, today);
 
   let statusKey = 'paid';
   let statusLabel = '완납';
@@ -190,13 +184,19 @@ function summarizeContract(contract, charges, today) {
   } else if (outstanding > 0) {
     statusKey = 'unpaid';
     statusLabel = `미납(${outstanding})`;
+  } else if (rentCharges.some((charge) => charge.status === 'linked')) {
+    statusKey = 'linked';
+    statusLabel = CHARGE_LABELS.linked;
   } else if (prepaid > 0) {
     statusKey = 'paid';
     statusLabel = `선납(${prepaid})`;
   } else if (payableCharges.length) {
     statusKey = 'upcoming';
     statusLabel = '다음 납부 예정';
-  } else if (paidMonths !== rentCharges.length) {
+  } else if (rentCharges.every((charge) => charge.status === 'exempt')) {
+    statusKey = 'exempt';
+    statusLabel = CHARGE_LABELS.exempt;
+  } else if (rentCharges.some((charge) => charge.duplicateMonth || charge.status === 'unknown')) {
     statusKey = 'unknown';
     statusLabel = '상태 미확인';
   }
@@ -261,6 +261,7 @@ function RentCard({ row, notice, onSelect, onStep }) {
           <ul aria-label={`${row.room} 월별 청구 내역`}>
             {row.rentCharges.map((charge, index) => {
               const current = charge === notice;
+              const label = charge.upcoming && charge.status === 'unpaid' ? 'upcoming' : charge.status;
               return (
                 <li
                   key={`${charge.chargeId}-${index}`}
@@ -269,8 +270,8 @@ function RentCard({ row, notice, onSelect, onStep }) {
                   ref={current ? focusNotice : undefined}
                 >
                   <strong>{charge.billingDt || '청구월 미확인'}</strong>
-                  <span className={styles[charge.upcoming ? 'upcoming' : charge.status]}>
-                    {charge.upcoming ? '납부 예정' : CHARGE_STATES[charge.status] || '상태 미확인'}
+                  <span className={styles[label]}>
+                    {CHARGE_LABELS[label]}
                   </span>
                   <span>납부기한 {charge.dueDate || '미확인'}</span>
                   <span className={styles.chargePrice}>청구 {formatMoney(charge.price, 'KRW', '금액 미확인')}</span>

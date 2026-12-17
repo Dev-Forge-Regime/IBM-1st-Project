@@ -288,14 +288,58 @@ test.each([null, '', ' ', 'not money', -1, 0.2, Number.MAX_SAFE_INTEGER + 1])(
   }
 );
 
-test('keeps a known zero distinct from missing amounts and rejects invalid or duplicate IDs', async () => {
+test('zero rent stays in history without a payment or overdue notice', async () => {
+  billingApi.listByContract.mockResolvedValue([
+    charge(4, '01', '0.00', 'overdue'), { ...charge(5, '02', 0), dueDate: '2024-02-29' },
+  ]);
+  showPage('1');
+  const checkbox = await screen.findByLabelText('가온 101호 월세 선택');
+  expect(checkbox).toBeDisabled();
+  expect(checkbox).not.toBeChecked();
+  expect(screen.getByText('최대 0회')).toBeVisible();
+  expect(screen.queryByText(/연체 월세는/)).toBeNull();
+  fireEvent.click(screen.getByText('월별 청구 내역 (2건)'));
+  expect(screen.getAllByText('결제 불필요')).toHaveLength(3);
+  expect(screen.getAllByText('청구 0원')).toHaveLength(2);
+  fireEvent.click(screen.getByLabelText('미납내역'));
+  expect(screen.queryByText('가온 101호')).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('an unpaid rent linked to a payment cannot be charged again or marked free', async () => {
+  billingApi.listByContract.mockResolvedValue([
+    { ...charge(1, '01', 0, 'overdue'), paymentId: 7 },
+    { ...charge(2, '02', 74000), paymentId: 8 },
+  ]);
+  showPage('1');
+  expect(await screen.findByLabelText('가온 101호 월세 선택')).toBeDisabled();
+  expect(screen.getAllByText('결제 확인 필요')).toHaveLength(3);
+  expect(screen.queryByText('결제 불필요')).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('skips zero rent when selecting, reviewing and submitting the next charge', async () => {
+  billingApi.listByContract.mockResolvedValue([charge(4, '01', 0), charge(5, '02', 5300)]);
+  showPage();
+  await select();
+  expect(screen.getByText('최대 1회')).toBeVisible();
+  expect(total()).toHaveTextContent('5,300원');
+  const dialog = openCheckout();
+  expect(dialog.getByRole('list', { name: '결제할 월세' })).toHaveTextContent('2024-02');
+  expect(dialog.queryByText(/2024-01/)).toBeNull();
+  fireEvent.click(dialog.getByText('토스페이'));
+  fireEvent.click(dialog.getByText('선택한 수단으로 결제'));
+  expect(api.post).toHaveBeenCalledWith('/payments/prepare/monthly-batch', {
+    serviceGoodsId: 2, chargeIds: [5], provider: 'TOSS', expectedTotalPrice: 5300,
+  });
+  await waitFor(() => expect(window.location.hash).toBe('#monthly-checkout'));
+});
+
+test('rejects invalid IDs and duplicate IDs even across a skipped zero charge', async () => {
   contractApi.myContracts.mockResolvedValue([contract(1), contract(2)]);
   billingApi.listByContract.mockResolvedValueOnce([charge(1, '01', 0), charge(1, '02', 5300)])
     .mockResolvedValueOnce([charge(null, '01', 9000), charge(2, '02', 11000)]);
   showPage();
-  await select();
-  expect(total()).toHaveTextContent('총 0원');
-  expect(screen.getByRole('alert')).toHaveTextContent('결제가 필요하지 않습니다');
   await select();
   expect(screen.getByRole('alert')).toHaveTextContent('청구 번호');
   fireEvent.click(screen.getByLabelText('가온 101호 월세 선택'));
