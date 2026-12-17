@@ -23,6 +23,8 @@ const BILLING_FILTERS = [
 ];
 
 const OVERDUE_NOTICE = '연체 월세는 이번 결제에 포함되지 않습니다. 납부 방법은 관리자에게 문의해 주세요.';
+// The payment adapters require a signed 32-bit whole-won amount.
+const MAX_PAYMENT_KRW = 2_147_483_647;
 
 const PAYMENT_OPTIONS = [
   {
@@ -106,8 +108,16 @@ function paymentSelection(rows) {
   } else if (amount == null) {
     error = '선택한 월세의 청구 금액을 확인할 수 없습니다. 청구 내역을 다시 조회해 주세요.';
   }
+  const needsRefresh = !!error;
+  if (!error && amount > MAX_PAYMENT_KRW) {
+    const oversized = charges.find((charge) => charge.price > MAX_PAYMENT_KRW);
+    const limit = formatMoney(MAX_PAYMENT_KRW);
+    error = oversized
+      ? `${oversized.room} ${oversized.billingDt} 월세가 1회 결제 한도 ${limit}을 초과합니다. 관리자에게 문의해 주세요.`
+      : `1회 결제 한도는 ${limit}입니다. 선택한 계약이나 납부 횟수를 줄여 나누어 결제해 주세요.`;
+  }
   return {
-    charges, chargeIds, amount, count: selected.length, error,
+    charges, chargeIds, amount, count: selected.length, error, needsRefresh,
     hasOverdue: selected.some((row) => row.statusKey === 'overdue'),
   };
 }
@@ -574,7 +584,7 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
           {selection.error && (
             <div role="alert" className={styles.errorBox}>
               {selection.error}
-              {selection.amount !== 0 && (
+              {selection.needsRefresh && (
                 <button type="button" className={styles.refreshMiniBtn} onClick={refresh}>다시 조회</button>
               )}
             </div>

@@ -288,6 +288,55 @@ test.each([null, '', ' ', 'not money', -1, 0.2, Number.MAX_SAFE_INTEGER + 1])(
   }
 );
 
+test('keeps the exact total when one rent is too large to pay even on its own', async () => {
+  billingApi.listByContract.mockResolvedValue([
+    charge(1, '01', '2147483648'), charge(2, '02', 1000),
+  ]);
+  showPage();
+  await select();
+  expect(total()).toHaveTextContent('2,147,483,648원');
+  expect(screen.getByRole('alert')).toHaveTextContent('가온 101호 2024-01');
+  expect(screen.getByRole('alert')).toHaveTextContent('관리자에게 문의');
+  await select();
+  expect(total()).toHaveTextContent('2,147,484,648원');
+  expect(screen.getByRole('alert')).toHaveTextContent('관리자에게 문의');
+  expect(screen.getByRole('alert')).not.toHaveTextContent('나누어 결제');
+  expect(screen.getByText('결제하기')).toBeDisabled();
+  fireEvent.click(screen.getByText('결제하기'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('blocks one won over the provider limit across contracts and accepts the exact limit after reducing the plan', async () => {
+  contractApi.myContracts.mockResolvedValue([contract(1), contract(2)]);
+  billingApi.listByContract.mockResolvedValueOnce([charge(1, '01', 2147483000)])
+    .mockResolvedValueOnce([charge(2, '01', 647), charge(3, '02', 1)]);
+  showPage();
+  await select();
+  await select(2, 102);
+  expect(total()).toHaveTextContent('2,147,483,648원');
+  expect(screen.getByRole('alert')).toHaveTextContent('2,147,483,647원');
+  expect(screen.getByRole('alert')).toHaveTextContent('나누어 결제');
+  expect(screen.getByText('결제하기')).toBeDisabled();
+  fireEvent.click(screen.getByText('결제하기'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByLabelText('가온 102호 납부 횟수 줄이기'));
+  expect(total()).toHaveTextContent('2,147,483,647원');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('결제하기')).toBeEnabled();
+  const dialog = openCheckout();
+  expect(dialog.getByText('결제 예정 금액')).toHaveTextContent('2,147,483,647원');
+  fireEvent.click(dialog.getByText('토스페이'));
+  fireEvent.click(dialog.getByText('선택한 수단으로 결제'));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith('/payments/prepare/monthly-batch', {
+    serviceGoodsId: 2, chargeIds: [1, 2], provider: 'TOSS', expectedTotalPrice: 2147483647,
+  });
+  await waitFor(() => expect(window.location.hash).toBe('#monthly-checkout'));
+});
+
 test('zero rent stays in history without a payment or overdue notice', async () => {
   billingApi.listByContract.mockResolvedValue([
     charge(4, '01', '0.00', 'overdue'), { ...charge(5, '02', 0), dueDate: '2024-02-29' },

@@ -76,6 +76,7 @@ public enum ErrorCode {
     PAYMENT_REVIEW_REQUIRED(HttpStatus.CONFLICT, "PAYMENT_409", "결제사 거래 내역 확인이 필요한 결제입니다."),
     PAYMENT_SELECTION_CHANGED(HttpStatus.CONFLICT, "PAYMENT_SELECTION_CHANGED", "청구 내역이 변경되었습니다. 금액을 확인하고 다시 선택해 주세요."),
     PAYMENT_BATCH_TOO_LARGE(HttpStatus.BAD_REQUEST, "PAYMENT_BATCH_TOO_LARGE", "결제할 청구가 너무 많습니다. 나누어 결제해 주세요."),
+    PAYMENT_AMOUNT_TOO_LARGE(HttpStatus.BAD_REQUEST, "PAYMENT_AMOUNT_TOO_LARGE", "한 번에 결제할 수 있는 금액은 최대 2,147,483,647원입니다."),
     PAYMENT_GATEWAY_ERROR(HttpStatus.BAD_GATEWAY, "PAYMENT_502", "외부 결제사 처리 중 오류가 발생했습니다."),
 
     // ===== Billing =====

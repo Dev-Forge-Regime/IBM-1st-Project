@@ -62,6 +62,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class PaymentServiceImplTest {
@@ -172,6 +173,54 @@ class PaymentServiceImplTest {
         assertThat(intentCaptor.getValue().getPaymentId()).isEqualTo(100);
         assertThat(intentCaptor.getValue().getIntentSt()).isEqualTo(PaymentIntentStatus.READY_OK);
     }
+    @Test
+    void aConfirmedBatchCannotSilentlyDropMissingOrRepeatedIds() {
+        var request = new PaymentPrepareMonthlyBatchRequest();
+        request.setServiceGoodsId(2);
+        request.setProvider("KAKAO");
+        request.setExpectedTotalPrice(BigDecimal.TEN);
+        for (Integer invalid : new Integer[] {null, 0, -2, 201}) {
+            request.setChargeIds(java.util.Arrays.asList(201, invalid));
+            assertThatThrownBy(() -> paymentService.prepareMonthlyChargeBatch("user-1", request))
+                .isInstanceOfSatisfying(BusinessException.class,
+                    failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.BAD_REQUEST));
+        }
+        verifyNoInteractions(paymentRepository, monthlyChargeRepository, paymentGatewayFactory);
+    }
+
+    @Test
+    void neitherSingleNorBatchCheckoutCanSendMoreWonThanTheGatewayCanRepresent() {
+        var first = MonthlyCharge.builder().chargeId(201).contractId(300).chargeType("rent")
+            .billingDt("2040-02").price(new BigDecimal("2147483647")).build();
+        var second = MonthlyCharge.builder().chargeId(202).contractId(300).chargeType("rent")
+            .billingDt("2040-03").price(BigDecimal.ONE).build();
+        given(contractRepository.existsByContractIdAndUser_UserId(300, "user-1")).willReturn(true);
+        given(contractRepository.findById(300)).willReturn(Optional.of(contract(300, ContractStatus.active)));
+        given(monthlyChargeRepository.findForPaymentUpdate(201)).willReturn(Optional.of(first));
+        given(monthlyChargeRepository.findForPaymentUpdate(202)).willReturn(Optional.of(second));
+        var batch = new PaymentPrepareMonthlyBatchRequest();
+        batch.setServiceGoodsId(2);
+        batch.setProvider("KAKAO");
+        batch.setChargeIds(List.of(201, 202));
+        batch.setExpectedTotalPrice(new BigDecimal("2147483648"));
+        assertThatThrownBy(() -> paymentService.prepareMonthlyChargeBatch("user-1", batch))
+            .isInstanceOfSatisfying(BusinessException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_AMOUNT_TOO_LARGE));
+
+        var single = new PaymentPrepareRequest();
+        single.setServiceGoodsId(2);
+        single.setProvider("NAVER");
+        single.setChargeId(203);
+        given(monthlyChargeRepository.findById(203)).willReturn(Optional.of(MonthlyCharge.builder()
+            .chargeId(203).contractId(300).chargeType("rent").billingDt("2040-04")
+            .price(new BigDecimal("999999999999")).build()));
+        assertThatThrownBy(() -> paymentService.prepare("user-1", single))
+            .isInstanceOfSatisfying(BusinessException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_AMOUNT_TOO_LARGE));
+        verify(paymentRepository, never()).save(any());
+        verifyNoInteractions(paymentGatewayFactory);
+    }
+
     @Test
     @DisplayName("prepare(monthly_batch): 다중 계약 청구를 함께 결제 준비할 수 있다")
     void prepareMonthlyBatchAcrossContractsSuccess() {
