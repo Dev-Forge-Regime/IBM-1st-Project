@@ -72,7 +72,7 @@ async function fetchAllContracts() {
 }
 
 function normalizeTargetLabel(chargeType) {
-  const key = String(chargeType ?? '').toLowerCase();
+  const key = String(chargeType ?? '').trim().toLowerCase();
   return TARGET_LABELS[key] ?? (chargeType ? String(chargeType) : '유형 미확인');
 }
 

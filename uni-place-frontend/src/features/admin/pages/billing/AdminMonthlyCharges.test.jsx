@@ -3,10 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { fetchWithAuthRetry } from '../../../../app/http/apiBase';
-import AdminRentManagement from '../contract/AdminRentManagement';
+import AdminContractHub from '../contract/AdminContractHub';
 import AdminMonthlyChargeList from './AdminMonthlyChargeList';
 import { classifyCharges } from '../../../billing/monthlyChargeStatus';
 
+vi.mock('../contract/AdminContractList', () => ({ default: () => null }));
 vi.mock('../../../../app/http/apiBase', () => ({ fetchWithAuthRetry: vi.fn() }));
 
 const lease = {
@@ -33,7 +34,9 @@ function mount({ contracts = [lease], charges = [], payments = [], post, report 
     if (path === '/admin/payments') return json(payments);
     throw new Error('Unexpected endpoint ' + path);
   });
-  render(<MemoryRouter>{report ? <AdminMonthlyChargeList /> : <AdminRentManagement />}</MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/admin/contracts?view=monthly']}>
+    {report ? <AdminMonthlyChargeList /> : <AdminContractHub />}
+  </MemoryRouter>);
 }
 
 beforeEach(() => {
@@ -65,6 +68,30 @@ test('classifies each actual charge at Seoul midnight without treating missing v
   ]);
   vi.setSystemTime(new Date('2024-02-28T15:00:00Z'));
   expect(classifyCharges(rows.slice(0, 1).concat(rows.slice(-1))).map((c) => c.statusKey)).toEqual(['unpaid', 'paid']);
+});
+
+test('the dashboard counts distinct unpaid months from the same list and reloads at Seoul midnight', async () => {
+  const leases = [14, 15, 16, 17, 18, 19].map((contractId) => ({ ...lease, contractId }));
+  const charges = [
+    charge(1, '01', '31', { chargeType: ' MONTHLY_RENT ', chargeSt: 'overdue' }),
+    charge(2, '02', '29', { chargeType: 'Charge' }),
+    charge(3, '01', '31', { contractId: 16 }), charge(4, '02', '29', { contractId: 16, price: 0 }),
+    charge(5, '01', '31', { contractId: 17 }), charge(6, '02', '29', { contractId: 17, paymentId: 4 }),
+    charge(7, '01', '31', { contractId: 18 }), charge(8, '01', '31', { contractId: 18, chargeType: 'charge' }),
+    charge(9, '01', '31', { contractId: 19 }), charge(10, '02', '29', { contractId: 19, chargeType: 'parking' }),
+  ];
+  mount({ contracts: leases, charges });
+  const card = (await screen.findByText('미납·연체 2개월 이상')).parentElement;
+  expect(card).toHaveTextContent('0건');
+  expect(screen.getByText('#15').closest('tr')).toHaveTextContent('청구 없음');
+  expect(screen.getByText('#18').closest('tr')).toHaveTextContent('중복 청구 2건');
+  const calls = () => fetchWithAuthRetry.mock.calls.filter(([path]) => path === '/admin/monthly-charges');
+  expect(calls()).toHaveLength(1);
+  vi.setSystemTime(new Date('2024-02-28T15:00:00Z'));
+  fireEvent.click(screen.getByRole('button', { name: '새로고침' }));
+  expect((await screen.findByText('미납·연체 2개월 이상')).parentElement).toHaveTextContent('1건');
+  expect(screen.getByText('#14').closest('tr')).toHaveTextContent('미납 1건');
+  expect(calls()).toHaveLength(2);
 });
 
 test('keeps current unpaid, overdue, prepaid and upcoming amounts visible together in rent management', async () => {

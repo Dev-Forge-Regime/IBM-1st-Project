@@ -2,11 +2,13 @@ import { useSearchParams } from 'react-router-dom';
 import AdminContractList from './AdminContractList';
 import AdminRentManagement from './AdminRentManagement';
 import styles from './AdminContractHub.module.css';
+import useContractBilling from './useContractBilling';
 import ContractDashboard from './AdminContractDashboard';
 
 export default function AdminContractHub() {
   const [searchParams, setSearchParams] = useSearchParams();
   const view = searchParams.get('view') === 'monthly' ? 'monthly' : 'contracts';
+  const billing = useContractBilling(view);
 
   const switchView = (nextView) => {
     const next = new URLSearchParams(searchParams);
@@ -26,7 +28,7 @@ export default function AdminContractHub() {
       </div>
 
       <div className={styles.dashboardArea}>
-        <ContractDashboard />
+        <ContractDashboard billing={billing} />
       </div>
 
       <div className={styles.tabs}>
@@ -49,7 +51,7 @@ export default function AdminContractHub() {
         {view === 'contracts' ? (
           <AdminContractList />
         ) : (
-          <AdminRentManagement />
+          <AdminRentManagement billing={billing} />
         )}{' '}
       </div>
     </section>
