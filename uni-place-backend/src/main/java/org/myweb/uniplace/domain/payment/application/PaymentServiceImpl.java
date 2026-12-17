@@ -77,6 +77,8 @@ public class PaymentServiceImpl implements PaymentService {
 
     private static final String TARGET_TYPE_ORDER = "order";
     private static final String TARGET_TYPE_MONTHLY_CHARGE = "monthly_charge";
+    // All three checkout adapters convert KRW to an int, while the billing ledger stores 12 digits.
+    private static final BigDecimal MAX_GATEWAY_AMOUNT = BigDecimal.valueOf(Integer.MAX_VALUE);
 
     private final PaymentRepository paymentRepository;
     private final PaymentIntentRepository paymentIntentRepository;
@@ -186,7 +188,8 @@ public class PaymentServiceImpl implements PaymentService {
 
         List<Integer> chargeIds = normalizeChargeIds(request.getChargeIds());
         BigDecimal expected = request.getExpectedTotalPrice();
-        if (chargeIds.isEmpty() || (expected != null && (expected.signum() < 0 || expected.stripTrailingZeros().scale() > 0))) {
+        if (chargeIds.isEmpty() || (expected != null && (chargeIds.size() != request.getChargeIds().size()
+                || expected.signum() < 0 || expected.stripTrailingZeros().scale() > 0))) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
@@ -232,6 +235,7 @@ public class PaymentServiceImpl implements PaymentService {
                     ? ErrorCode.PAYMENT_INVALID_TARGET : ErrorCode.BILLING_CHARGE_ALREADY_PAID);
         }
 
+        checkMonthlyAmount(totalPrice);
         checkChargesUnderReview(userId, payableChargeIds);
         validateServiceGoodsMapping(request.getServiceGoodsId(), TARGET_TYPE_MONTHLY_CHARGE);
         BigDecimal taxExScopeAmount = resolveTaxExScopeAmount(request.getTaxExScopeAmount(), totalPrice);
@@ -716,6 +720,7 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(ErrorCode.PAYMENT_INVALID_TARGET);
         }
 
+        checkMonthlyAmount(charge.getPrice());
         checkChargesUnderReview(userId, List.of(charge.getChargeId()));
         return new PreparedTarget(
             TARGET_TYPE_MONTHLY_CHARGE,
@@ -723,6 +728,12 @@ public class PaymentServiceImpl implements PaymentService {
             charge.getPrice(),
             "monthly-rent"
         );
+    }
+
+    private static void checkMonthlyAmount(BigDecimal total) {
+        if (total.compareTo(MAX_GATEWAY_AMOUNT) > 0) {
+            throw new BusinessException(ErrorCode.PAYMENT_AMOUNT_TOO_LARGE);
+        }
     }
 
     private void validateMonthlyChargeContractStatus(Integer contractId) {
@@ -766,10 +777,11 @@ public class PaymentServiceImpl implements PaymentService {
         if (requestedTaxEx == null) {
             return BigDecimal.ZERO;
         }
-        if (requestedTaxEx.signum() < 0 || requestedTaxEx.compareTo(totalPrice) > 0) {
+        if (requestedTaxEx.signum() < 0 || requestedTaxEx.compareTo(totalPrice) > 0
+                || requestedTaxEx.stripTrailingZeros().scale() > 0) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
-        return requestedTaxEx;
+        return requestedTaxEx.setScale(0);
     }
 
     private static String firstNonBlank(String... values) {
