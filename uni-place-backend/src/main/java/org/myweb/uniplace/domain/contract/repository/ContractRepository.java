@@ -12,6 +12,7 @@ import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -132,6 +133,8 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
     """)
     Optional<Contract> findWithRoomAndBuilding(@Param("contractId") Integer contractId);
 
+    // Compare the two separately mapped enums in the database before counting or paging.
+    @EntityGraph(attributePaths = {"room.building", "user"})
     @Query("""
         select c
           from Contract c
@@ -140,6 +143,8 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
           join c.user u
          where
                (:status is null or c.contractSt = :status)
+           and (:contractId is null or c.contractId = :contractId)
+           and (:mismatchOnly = false or cast(c.rentType as string) <> cast(r.rentType as string))
            and (:buildingId is null or b.buildingId = :buildingId)
            and (:roomNo is null or r.roomNo = :roomNo)
            and (:startFrom is null or c.contractStart >= :startFrom)
@@ -153,6 +158,8 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
     """)
     Page<Contract> searchAdminPage(
             @Param("keyword") String keyword,
+            @Param("contractId") Integer contractId,
+            @Param("mismatchOnly") boolean mismatchOnly,
             @Param("status") ContractStatus status,
             @Param("buildingId") Integer buildingId,
             @Param("roomNo") Integer roomNo,
