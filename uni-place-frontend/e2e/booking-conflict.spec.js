@@ -1314,6 +1314,55 @@ test('filters the verified visitor’s full tour history and refreshes the selec
   await expect(page.getByText('예약 #96001', { exact: true })).toHaveCount(0);
 });
 
+test('recommendations follow the authenticated buyer, net purchases and current stock @room-service', async ({ page, browser }) => {
+  const other = await browser.newPage();
+  try {
+    const [buyerToken, otherToken] = await Promise.all([login(page, 'booking-cart'), login(other, 'booking-a')]);
+    const headers = { Authorization: 'Bearer ' + buyerToken };
+    const path = origin + '/api/ai/chat/agent-chatbot';
+    const data = { prompt: '룸서비스 상품 추천해줘', userId: 'booking-a' };
+    const ask = async (tab, token) => {
+      const response = await tab.request.post(path, { headers: { Authorization: 'Bearer ' + token }, data });
+      expect(response.status()).toBe(200);
+      const result = (await response.json()).data;
+      expect(result.buttons).toContainEqual(expect.objectContaining({ url: '/me?tab=roomservice' }));
+      return result.answer;
+    };
+    // A user ID in the body must not override the authenticated buyer.
+    const buyer = await ask(page, buyerToken);
+    expect(buyer).toContain('Room checkout fixture · 3,500원 (내 구매 수량 2개)');
+    expect(buyer).not.toContain('9개');
+    expect(await ask(other, otherToken)).toContain('Room checkout fixture · 3,500원 (내 구매 수량 9개)');
+
+    const create = await page.request.post(origin + '/api/orders', {
+      headers, data: {
+        buildingId: 1, items: [{ prodId: 976890, orderQuantity: 10 }],
+        expectedTotalPrice: 35000, idempotencyKey: 'fixture-stock-reservation',
+      },
+    });
+    expect(create.status()).toBe(200);
+    const { orderId } = (await create.json()).data;
+    const soldOut = await ask(other, otherToken);
+    expect(soldOut).not.toContain('Room checkout fixture');
+    expect(soldOut).not.toContain('다시 시도');
+    const cancel = await page.request.patch(origin + '/api/orders/' + orderId + '/cancel', { headers });
+    expect(cancel.status()).toBe(200);
+    expect(await ask(page, buyerToken)).toBe(buyer);
+
+    await page.getByRole('button', { name: 'AI 챗봇 열기' }).click();
+    await page.getByRole('button', { name: data.prompt, exact: true }).click();
+    await expect(page.getByText(/Room checkout fixture.*내 구매 수량 2개/)).toBeVisible();
+    await page.getByRole('button', { name: /룸서비스 바로가기/ }).click();
+    await expect(page).toHaveURL(origin + '/me?tab=roomservice');
+    await expect(page.getByRole('dialog', { name: /챗봇/ })).not.toBeVisible();
+    await expect(page.getByRole('heading', { name: '룸서비스', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Uniplace A' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '장바구니 담기', exact: true })).toBeVisible();
+  } finally {
+    await other.close();
+  }
+});
+
 test('recovers a lost checkout response and cancels the single unpaid order @contracts', async ({ page, browser }) => {
   const token = await login(page, 'booking-cart');
   const headers = { Authorization: 'Bearer ' + token };

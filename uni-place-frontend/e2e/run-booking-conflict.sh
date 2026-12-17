@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Requires Docker, JDK 21, npm ci and Chromium. Pass --contracts to run contract checks without FastAPI.
+# Requires Docker, JDK 21, npm ci and Chromium. --room-service needs FastAPI callbacks through the Vite proxy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 frontend=$PWD
@@ -8,9 +8,12 @@ results=$(mktemp -d "${TMPDIR:-/tmp}/uniplace-booking.XXXXXX")
 echo "Test logs: $results"
 export AI_FASTAPI_BASE_URL=${AI_FASTAPI_BASE_URL:-http://127.0.0.1:3107}
 export AI_INTERNAL_TOKEN=booking-fixture-internal-token
-test_filter=(--grep-invert @ai-offline)
+test_filter=(--grep-invert '@ai-offline|@room-service')
 if [[ ${1:-} == --contracts ]]; then
     test_filter=(--grep @contracts)
+elif [[ ${1:-} == --room-service ]]; then
+    test_filter=(--grep @room-service)
+    curl --max-time 5 -fsS "$AI_FASTAPI_BASE_URL/openapi.json" -o /dev/null
 elif [[ ${BOOKING_E2E_AI_OFFLINE:-0} == 1 ]]; then
     test_filter=(--grep @ai-offline)
 else
@@ -52,6 +55,9 @@ if [[ -z $spring_port ]] || ! grep -q 'Started Application in' "$results/spring.
     exit 1
 fi
 db < e2e/booking-tenants.sql
+if [[ ${1:-} == --room-service ]]; then
+    db < e2e/room-service-history.sql
+fi
 FRONTEND_PROXY_TARGET="http://127.0.0.1:$spring_port" VITE_BACKEND_BASE_URL=/api \
     node_modules/.bin/vite --host 127.0.0.1 --port 14174 --strictPort >"$results/vite.log" 2>&1 &
 vite_pid=$!
@@ -62,6 +68,11 @@ for ((i=0; i<30; i++)); do
 done
 grep -q 'Local:' "$results/vite.log"
 node_modules/.bin/playwright test e2e/booking-conflict.spec.js --workers=1 --output="$results/playwright" "${test_filter[@]}"
+if [[ ${1:-} == --room-service ]]; then
+    stock=$(db -e "SELECT stock FROM product_building_stock WHERE prod_id=976890 AND building_id=1")
+    [[ $stock == 10 ]] || { echo "Unexpected room service stock: $stock"; exit 1; }
+    exit 0
+fi
 if [[ ${BOOKING_E2E_AI_OFFLINE:-0} != 1 ]]; then
     checkout=$(db -e "SELECT o.order_st, s.order_st, o.total_price, stock.stock FROM orders o
         LEFT JOIN room_service_order s ON s.parent_order_id=o.order_id

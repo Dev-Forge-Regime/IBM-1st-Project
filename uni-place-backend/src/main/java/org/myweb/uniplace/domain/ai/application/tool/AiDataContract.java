@@ -39,7 +39,7 @@ public final class AiDataContract {
     /** Public listings without personal columns, read as stored by public and signed-in queries. */
     static final Set<String> OPEN_TABLES = Set.of(
         "rooms", "reviews", "common_space", "notice", "faq", "company_info", "product_building_stock",
-        "service_goods", "product", "order_items", "banner", "affiliate"
+        "service_goods", "product", "banner", "affiliate"
     );
 
     /** Tables public and signed-in queries read without their personal or secret columns. */
@@ -56,8 +56,7 @@ public final class AiDataContract {
         "reply", "SELECT reply_id, board_id, reply_ctnt, created_at, updated_at, parent_id, reply_lev, reply_seq,"
             + " anonymity FROM reply",
         "board_likes", "SELECT board_id FROM board_likes",
-        "reply_likes", "SELECT reply_id FROM reply_likes",
-        "orders", "SELECT order_id, order_st, order_created_at FROM orders"
+        "reply_likes", "SELECT reply_id FROM reply_likes"
     );
 
     /** Personal tables, restricted to the signed-in user's rows. They take precedence over the public projections. */
@@ -72,6 +71,8 @@ public final class AiDataContract {
         "payment", "SELECT * FROM payment WHERE user_id = " + USER_ID,
         "qna", "SELECT * FROM qna WHERE user_id = " + USER_ID,
         "orders", ORDER_COLUMNS + " WHERE user_id = " + USER_ID,
+        "order_items", "SELECT order_item_id, order_id, prod_id, building_id, order_quantity, order_price"
+            + " FROM order_items WHERE order_id IN (SELECT order_id FROM orders WHERE user_id = " + USER_ID + ")",
         "space_reservations", "SELECT * FROM space_reservations WHERE user_id = " + USER_ID,
         "monthly_charge", "SELECT * FROM monthly_charge WHERE contract_id IN"
             + " (SELECT contract_id FROM contract WHERE user_id = " + USER_ID + ")"
