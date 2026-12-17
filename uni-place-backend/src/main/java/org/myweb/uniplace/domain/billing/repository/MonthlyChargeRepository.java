@@ -10,26 +10,32 @@ import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 public interface MonthlyChargeRepository extends JpaRepository<MonthlyCharge, Integer> {
 
     List<MonthlyCharge> findByContractIdOrderByBillingDtDesc(Integer contractId);
 
-    boolean existsByContractIdAndBillingDtAndChargeType(
-            Integer contractId,
-            String billingDt,
-            String chargeType
-    );
+    default boolean existsForMonth(Integer contractId, String month, String type) {
+        return existsForTypes(contractId, month, MonthlyCharge.isRentType(type) ? MonthlyCharge.RENT_TYPES : Set.of(type));
+    }
 
     @Query("""
         select count(c) > 0 from MonthlyCharge c
-        where c.chargeId in :ids and c.chargeType = 'rent' and exists (
+        where c.contractId = :contractId and c.billingDt = :month and lower(trim(c.chargeType)) in :types
+        """)
+    boolean existsForTypes(@Param("contractId") Integer contractId, @Param("month") String month,
+                           @Param("types") Set<String> types);
+
+    @Query("""
+        select count(c) > 0 from MonthlyCharge c
+        where c.chargeId in :ids and lower(trim(c.chargeType)) in :types and exists (
             select 1 from MonthlyCharge other
             where other.contractId = c.contractId and other.billingDt = c.billingDt
-              and other.chargeType = c.chargeType and other.chargeId <> c.chargeId
+              and lower(trim(other.chargeType)) in :types and other.chargeId <> c.chargeId
         )
         """)
-    boolean hasDuplicateRentMonth(@Param("ids") List<Integer> ids);
+    boolean hasDuplicateRentMonth(@Param("ids") List<Integer> ids, @Param("types") Set<String> types);
 
     interface BillingRow {
         MonthlyCharge getCharge();
@@ -52,11 +58,12 @@ public interface MonthlyChargeRepository extends JpaRepository<MonthlyCharge, In
 
     @Query("""
         select c.chargeId from MonthlyCharge c
-        where c.chargeId > :after and c.chargeType = 'rent' and c.chargeSt = 'unpaid'
+        where c.chargeId > :after and lower(trim(c.chargeType)) in :types and c.chargeSt = 'unpaid'
           and c.paymentId is null and c.billingDt <= :through
         order by c.chargeId
         """)
-    List<Integer> findNoticeCandidates(@Param("after") int after, @Param("through") String through, Pageable page);
+    List<Integer> findNoticeCandidates(@Param("after") int after, @Param("through") String through,
+                                       @Param("types") Set<String> types, Pageable page);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     List<MonthlyCharge> findByPaymentIdOrderByChargeIdAsc(Integer paymentId);

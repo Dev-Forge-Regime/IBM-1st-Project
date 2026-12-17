@@ -34,4 +34,4 @@ INSERT INTO payment (payment_id, user_id, service_goods_id, target_type, target_
                      total_price, captured_price, provider, merchant_uid, payment_st, created_at)
 VALUES (952002, 'pair-next', 2, 'monthly_charge', 974005, 71000, 0, 'fixture', 'statement-ready', 'ready', '2040-02-20');
 INSERT INTO monthly_charge (charge_id, contract_id, charge_type, billing_dt, price, charge_st, payment_id)
-VALUES (974005, 974005, 'rent', '2040-02', 71000, 'unpaid', 952002);
+VALUES (974005, 974005, ' MONTHLY_RENT ', '2040-02', 71000, 'unpaid', 952002);
