@@ -97,6 +97,13 @@ class PartialRefundMySqlTest {
     void ownerAndAdminCanRefundEqualAmountsAndThenDefaultToTheRemainingBalance() throws Exception {
         int id = 98601;
         addOrder(id);
+        for (String status : java.util.List.of("paid", "delivered")) {
+            jdbc.update("""
+                insert into room_service_order(parent_order_id,user_id,room_id,total_price,order_st)
+                select ?, 'user1',room_id,1000,? from rooms order by room_id limit 1
+                """, id, status);
+        }
+        String services = "select order_st from room_service_order where parent_order_id=? order by order_id";
         send("/payments/refund", "user2", "user", "{\"paymentId\":98601}").andExpect(status().isForbidden());
         send("/admin/refunds/98601", "user1", "user", "{}").andExpect(status().isForbidden());
         verifyNoInteractions(gateway);
@@ -106,8 +113,10 @@ class PartialRefundMySqlTest {
         send("/admin/refunds/98601", "jinung2", "admin", "{\"refundPrice\":300}")
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.paymentSt").value("paid"));
         ownerRefund(id, 401).andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForList(services, String.class, id)).containsExactly("paid", "delivered");
         ownerRefund(id, null).andExpect(status().isOk()).andExpect(jsonPath("$.paymentSt").value("cancelled"));
         assertThat(orderState(id)).isEqualTo("cancelled");
+        assertThat(jdbc.queryForList(services, String.class, id)).containsExactly("cancelled", "delivered");
         assertThat(refunds(id)).containsExactly(300, 300, 400);
 
         var request = ArgumentCaptor.forClass(PaymentGatewayRefundRequest.class);

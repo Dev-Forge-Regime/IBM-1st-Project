@@ -112,12 +112,14 @@ public interface PaymentRepository extends JpaRepository<Payment, Integer> {
     Optional<Payment> findOpenForPreparation(@Param("userId") String userId, @Param("type") String type,
                                              @Param("id") Integer id);
 
-    Optional<Payment> findTopByUserIdAndTargetTypeAndTargetIdAndPaymentStInOrderByPaymentIdDesc(
-        String userId,
-        String targetType,
-        Integer targetId,
-        List<String> paymentSt
-    );
+    @Query("""
+        select p from Payment p where p.userId = :userId and p.targetType = 'order' and p.targetId = :orderId
+        order by case when p.paymentSt = 'paid' then 0
+                      when p.paymentSt in ('pending', 'disputed')
+                        or (p.paymentSt = 'ready' and p.approvalRequestedAt is not null) then 1
+                      else 2 end, p.paymentId desc limit 1
+        """)
+    Optional<Payment> findOrderPayment(@Param("userId") String userId, @Param("orderId") Integer orderId);
 
     @Query("""
         select count(p) > 0 from Payment p where p.targetType = 'order' and p.targetId = :orderId
@@ -127,7 +129,7 @@ public interface PaymentRepository extends JpaRepository<Payment, Integer> {
 
     @Query("""
         select count(p) > 0 from Payment p where p.targetType = 'order' and p.targetId = :orderId
-        and (p.paymentSt = 'disputed' or (p.paymentSt = 'pending' and p.approvalRequestedAt is not null))
+        and (p.paymentSt in ('paid', 'disputed', 'pending') or (p.paymentSt = 'ready' and p.approvalRequestedAt is not null))
         """)
     boolean hasUnresolvedApprovalForOrder(@Param("orderId") Integer orderId);
 

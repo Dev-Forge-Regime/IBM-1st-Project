@@ -45,7 +45,7 @@ public class RoomServiceOrderResponse {
                 .orderSt(order.getOrderSt())
                 .parentOrderSt(order.getParentOrder().getOrderSt())
                 .paymentProvider(payment != null ? payment.getProvider() : null)
-                .paymentSt(payment != null ? payment.getPaymentSt() : null)
+                .paymentSt(payment == null ? null : payment.hasUnresolvedApproval() ? "pending" : payment.getPaymentSt())
                 .roomServiceDesc(order.getRoomServiceDesc())
                 .createdAt(order.getCreatedAt())
                 .updatedAt(order.getUpdatedAt())
