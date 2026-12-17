@@ -61,6 +61,7 @@ public class AiToolExecutor {
                 case "query_database"              -> executePublicSql(args);
                 case "query_database_admin"        -> executeAdminSql(args, userId);   // AI 내부 집계용: requiresAuth 우회, userId 필요
                 case "query_my_data"               -> executePrivateSql(args, userId);
+                case "recommend_room_service"      -> recommendRoomService(args, userId);
                 case "get_tour_available_slots"    -> getTourSlots(args);
                 case "search_community_posts"      -> rows(publicReads.searchCommunityPosts(
                                                         getString(args, "keyword"), intOr(args, "limit", 5)));
@@ -180,11 +181,18 @@ public class AiToolExecutor {
 
     // ── 개인 SQL 실행 (user_id 강제 치환) ────────────────────────────────────
 
+    private boolean activeAccount(String userId) {
+        return userId != null && !userId.isBlank() && userRepository.findById(userId).filter(User::canLogin).isPresent();
+    }
+
+    private AiToolResponse recommendRoomService(Map<String, Object> args, String userId) {
+        if (!activeAccount(userId)) return AiToolResponse.authRequired();
+        if (!args.isEmpty()) return AiToolResponse.fail("UNEXPECTED_ARGUMENTS");
+        return rows(jdbcTemplate.queryForList(AiRoomServiceQuery.AVAILABLE, userId, LocalDate.now(bookingClock), userId));
+    }
+
     private AiToolResponse executePrivateSql(Map<String, Object> args, String userId) {
-        if (userId == null || userId.isBlank()
-            || userRepository.findById(userId).filter(User::canLogin).isEmpty()) {
-            return AiToolResponse.authRequired();
-        }
+        if (!activeAccount(userId)) return AiToolResponse.authRequired();
 
         String sql  = getString(args, "sql");
         String desc = getString(args, "description");
