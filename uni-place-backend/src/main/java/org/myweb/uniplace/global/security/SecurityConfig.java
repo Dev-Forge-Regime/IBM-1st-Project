@@ -156,7 +156,7 @@ public class SecurityConfig {
                 .requestMatchers("/contracts/**", "/building-access/**").hasAnyRole("USER", "TENANT", "ADMIN")
                 .requestMatchers("/admin/inspections/**", "/admin/contracts/**", "/admin/residents/**",
                         "/admin/monthly-charges/**", "/admin/payments/**", "/admin/refunds/**",
-                        "/admin/room-services/**", "/admin/orders/**",
+                        "/admin/room-services/**", "/admin/orders/**", "/admin/products/**",
                         "/admin/buildings/**", "/admin/rooms/**", "/admin/spaces/**", "/admin/property/**")
                         .access((authentication, context) ->
                                 new AuthorizationDecision(currentAdministrator.matches(authentication.get().getPrincipal())))
