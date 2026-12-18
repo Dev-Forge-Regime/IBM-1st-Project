@@ -193,10 +193,11 @@ function RoomPage({ roomId, user }) {
 
   const [tourCreateOpen, setTourCreateOpen] = useState(false);
   const [tourListOpen, setTourListOpen] = useState(false);
-  const { rooms: reviewRooms, error: reviewRoomsError } = useReviewRooms(!!user);
-  const canWriteReview = reviewRooms.some(
-    (room) => String(room.roomId) === roomId
-  );
+  const {
+    rooms: [reviewRoom],
+    error: reviewRoomsError,
+    reload: reloadReviewRoom,
+  } = useReviewRooms(!!user, roomId);
   const latestReviews = useRef(null);
   const latestSummary = useRef(null);
 
@@ -282,26 +283,26 @@ function RoomPage({ roomId, user }) {
     navigate(`/contracts/apply?roomId=${roomId}`);
   };
 
-  const handleWriteReview = () => {
-    if (!user) {
-      navigate('/login', { state: { from: `/rooms/${roomId}` } });
-      return;
-    }
-    if (!canWriteReview) {
-      window.alert(
-        '리뷰는 해당 방의 계약이 활성 중이거나 종료된 이력이 있는 분만 작성할 수 있습니다.'
-      );
-      return;
-    }
-    setReviewModal({ mode: 'write' });
+  const handleMyReview = () => {
+    if (!reviewRoom) return;
+    setReviewModal(
+      reviewRoom.reviewId
+        ? { mode: 'detail', reviewId: reviewRoom.reviewId }
+        : { mode: 'write' }
+    );
+  };
+
+  const refreshReviews = () => {
+    reloadReviewRoom();
+    fetchReviews(reviewPage);
+    refreshSummary();
   };
 
   const handleAdminDeleteReview = async (reviewId) => {
     if (!window.confirm('관리자 권한으로 이 리뷰를 삭제할까요?')) return;
     try {
       await adminApi.adminDeleteReview(reviewId);
-      fetchReviews(reviewPage);
-      refreshSummary();
+      refreshReviews();
     } catch (e) {
       window.alert(e?.message || '삭제 실패');
     }
@@ -676,22 +677,29 @@ function RoomPage({ roomId, user }) {
             </div>
             <button
               className={styles.writeReviewBtn}
-              onClick={handleWriteReview}
-              disabled={!canWriteReview}
+              onClick={handleMyReview}
+              disabled={!reviewRoom}
               title={
-                !canWriteReview
+                !reviewRoom
                   ? '입주를 시작했거나 거주한 적이 있는 방에만 리뷰를 작성할 수 있습니다.'
                   : ''
               }
               style={
-                !canWriteReview ? { opacity: 0.4, cursor: 'not-allowed' } : {}
+                !reviewRoom ? { opacity: 0.4, cursor: 'not-allowed' } : {}
               }
             >
-              ✏️ 리뷰 작성
+              {reviewRoom?.reviewId ? '내 리뷰 보기' : '✏️ 리뷰 작성'}
             </button>
           </div>
 
-          {reviewRoomsError && <p role="alert">{reviewRoomsError}</p>}
+          {reviewRoomsError && (
+            <p role="alert">
+              {reviewRoomsError}{' '}
+              <button type="button" onClick={reloadReviewRoom}>
+                다시 시도
+              </button>
+            </p>
+          )}
           {reviewLoading && (
             <div className={styles.reviewLoadingRow}>
               <div className={styles.spinnerSm} /> 리뷰 불러오는 중...
@@ -700,10 +708,10 @@ function RoomPage({ roomId, user }) {
           {!reviewLoading && reviews.length === 0 && (
             <div className={styles.reviewEmpty}>
               <p>아직 작성된 리뷰가 없습니다.</p>
-              {canWriteReview && (
+              {reviewRoom && !reviewRoom.reviewId && (
                 <button
                   className={styles.writeReviewBtnSm}
-                  onClick={handleWriteReview}
+                  onClick={handleMyReview}
                 >
                   첫 리뷰를 남겨보세요 →
                 </button>
@@ -771,10 +779,7 @@ function RoomPage({ roomId, user }) {
           reviewId={reviewModal.reviewId}
           roomId={roomId}
           onClose={() => setReviewModal(null)}
-          onSaved={() => {
-            fetchReviews(reviewPage);
-            refreshSummary();
-          }}
+          onSaved={refreshReviews}
         />
       )}
 

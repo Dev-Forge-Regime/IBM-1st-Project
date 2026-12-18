@@ -1,50 +1,46 @@
-import { useEffect, useState } from 'react';
-import { currentSeoulDate } from '../../../shared/utils/seoulMonth';
-import { contractApi } from '../../contract/api/contractApi';
+import { useEffect, useReducer, useState } from 'react';
+import { reviewApi } from '../api/reviewApi';
 
-// A former tenant may have the user role again. An early termination can
-// precede the original end date, but a future start never grants access.
-export function reviewRooms(contracts, today = currentSeoulDate()) {
-  const rooms = new Map();
-  for (const contract of Array.isArray(contracts) ? contracts : []) {
-    const { roomId, contractStatus, contractStart } = contract ?? {};
-    if (!['active', 'ended'].includes(String(contractStatus).toLowerCase()))
-      continue;
-    if (!Number.isSafeInteger(roomId) || roomId <= 0) continue;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(contractStart) || contractStart > today)
-      continue;
-    const date = new Date(contractStart);
-    if (
-      !Number.isFinite(date.getTime()) ||
-      date.toISOString().slice(0, 10) !== contractStart
-    )
-      continue;
-    if (!rooms.has(roomId))
-      rooms.set(roomId, {
-        roomId,
-        roomNo: contract.roomNo,
-        buildingNm: contract.buildingNm,
-      });
-  }
-  return Array.from(rooms.values());
-}
+const validId = (value) => Number.isSafeInteger(value) && value > 0;
 
-export function useReviewRooms(enabled) {
+// The server applies KST eligibility and returns one row per room, including
+// the current user's review ID when a review already exists.
+export function useReviewRooms(enabled, roomId) {
   const [rooms, setRooms] = useState([]);
   const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState('');
+  const [version, reload] = useReducer((n) => n + 1, 0);
+
   useEffect(() => {
-    if (!enabled) return;
+    setRooms([]);
+    setError('');
+    const filter = roomId == null ? undefined : Number(roomId);
+    if (
+      !enabled ||
+      (filter !== undefined &&
+        (!validId(filter) || String(filter) !== String(roomId)))
+    ) {
+      setLoading(false);
+      return;
+    }
+
     let active = true;
     setLoading(true);
-    contractApi
-      .myContracts()
-      .then((data) => {
-        if (active) setRooms(reviewRooms(data));
+    reviewApi
+      .getMyRooms(filter)
+      .then((rows) => {
+        if (!active) return;
+        setRooms(
+          rows.filter(
+            (room) =>
+              validId(room?.roomId) &&
+              (filter === undefined || room.roomId === filter) &&
+              (room.reviewId == null || validId(room.reviewId))
+          )
+        );
       })
       .catch(() => {
-        if (active)
-          setError('입주 이력을 불러오지 못했습니다. 다시 시도해 주세요.');
+        if (active) setError('리뷰를 작성할 수 있는 방을 불러오지 못했습니다.');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -52,6 +48,7 @@ export function useReviewRooms(enabled) {
     return () => {
       active = false;
     };
-  }, [enabled]);
-  return { rooms, loading, error };
+  }, [enabled, roomId, version]);
+
+  return { rooms, loading, error, reload };
 }

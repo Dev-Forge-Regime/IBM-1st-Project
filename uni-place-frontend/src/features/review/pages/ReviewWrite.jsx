@@ -2,7 +2,12 @@
 // 리뷰 작성: /reviews/write?roomId=xxx
 // 리뷰 수정: /reviews/:reviewId/edit
 import React, { useEffect, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import {
+  Link,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import { useReviewActions, useReviewDetail } from '../hooks/useReviews';
 import FileUploader from '../../file/components/FileUploader';
 import useFileUpload from '../../file/hooks/useFileUpload';
@@ -62,9 +67,11 @@ function ReviewForm({ reviewId, requestedRoom }) {
     rooms,
     loading: loadingRooms,
     error: roomsError,
-  } = useReviewRooms(!isEdit);
+    reload,
+  } = useReviewRooms(!isEdit, requestedRoom);
   const [roomId, setRoomId] = useState(requestedRoom ?? '');
-  const eligible = rooms.some((room) => String(room.roomId) === roomId);
+  const available = rooms.filter((room) => room.reviewId == null);
+  const eligible = available.some((room) => String(room.roomId) === roomId);
   const {
     review: existing,
     loading: loadingExisting,
@@ -145,12 +152,52 @@ function ReviewForm({ reviewId, requestedRoom }) {
       </p>
     );
   }
-  if (!isEdit && (!rooms.length || (requestedRoom && !eligible))) {
+  if (!isEdit && !available.length) {
+    const ownReviewId = requestedRoom && rooms[0]?.reviewId;
     return (
-      <p role="alert">
-        {roomsError ||
-          '입주를 시작했거나 거주한 적이 있는 방에만 리뷰를 작성할 수 있습니다.'}
-      </p>
+      <div className={styles.container}>
+        <h1 className={styles.header}>리뷰 작성</h1>
+        <div className={styles.form}>
+          {roomsError ? (
+            <>
+              <p role="alert">{roomsError}</p>
+              <button
+                type="button"
+                className={styles.submitBtn}
+                onClick={reload}
+              >
+                다시 시도
+              </button>
+            </>
+          ) : ownReviewId ? (
+            <>
+              <p>이 방에 이미 리뷰를 작성했습니다.</p>
+              <Link
+                className={styles.reviewLink}
+                to={`/reviews/${ownReviewId}`}
+              >
+                내 리뷰 보기
+              </Link>
+            </>
+          ) : rooms.length > 0 ? (
+            <p>입주 이력이 있는 모든 방에 리뷰를 작성했습니다.</p>
+          ) : (
+            <p role="alert">
+              입주를 시작했거나 거주한 적이 있는 방에만 리뷰를 작성할 수
+              있습니다.
+            </p>
+          )}
+          {requestedRoom != null ? (
+            <Link className={styles.reviewLink} to="/reviews/write">
+              다른 방 선택
+            </Link>
+          ) : (
+            <Link className={styles.reviewLink} to="/reviews/my">
+              내 리뷰 목록
+            </Link>
+          )}
+        </div>
+      </div>
     );
   }
   return (
@@ -181,7 +228,7 @@ function ReviewForm({ reviewId, requestedRoom }) {
               required
             >
               <option value="">방을 선택해 주세요</option>
-              {rooms.map((room) => (
+              {available.map((room) => (
                 <option key={room.roomId} value={room.roomId}>
                   {room.buildingNm ?? '건물'} ·{' '}
                   {room.roomNo == null

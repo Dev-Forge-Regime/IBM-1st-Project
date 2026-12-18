@@ -6,12 +6,15 @@ import java.util.List;
 import org.myweb.uniplace.domain.review.api.dto.request.ReviewCreateRequest;
 import org.myweb.uniplace.domain.review.api.dto.request.ReviewUpdateRequest;
 import org.myweb.uniplace.domain.review.api.dto.response.ReviewResponse;
+import org.myweb.uniplace.domain.review.api.dto.response.ReviewRoomOption;
 import org.myweb.uniplace.domain.review.api.dto.response.ReviewRoomSummaryResponse;
 import org.myweb.uniplace.global.response.PageResponse;
 import org.springframework.data.domain.Pageable;
 import org.springframework.web.multipart.MultipartFile;
 
 public interface ReviewService {
+
+    List<ReviewRoomOption> getMyReviewRooms(Integer roomId);
 
     /** 전체 리뷰 목록 (커뮤니티 후기탭용) */
     PageResponse<ReviewResponse> getAllReviews(Pageable pageable);
