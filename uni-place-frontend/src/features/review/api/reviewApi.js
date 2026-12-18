@@ -3,6 +3,7 @@
 // [엔드포인트]
 //   GET    /reviews?roomId=&page=0&size=10   → 방별 리뷰 목록 (public)
 //   GET    /reviews/my?page=0&size=10         → 내 리뷰 목록 (auth)
+//   GET    /reviews/rooms/me?roomId=          → 입주 이력이 있는 방과 내 리뷰 ID (auth)
 //   GET    /reviews/{reviewId}               → 리뷰 상세 (public)
 //   GET    /reviews/rooms/{roomId}/summary   → 방 리뷰 요약 (public)
 //   POST   /reviews                          → 리뷰 작성 (auth, multipart)
@@ -68,6 +69,9 @@ export const reviewApi = {
         params: { page: params.page ?? 0, size: params.size ?? 10 },
       })
     ),
+
+  getMyRooms: (roomId) =>
+    call(api.get('/reviews/rooms/me', { params: { roomId } })),
 
   getDetail: (reviewId, { increaseReadCount = true } = {}) => {
     const qs = new URLSearchParams();

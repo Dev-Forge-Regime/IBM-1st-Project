@@ -11,13 +11,12 @@ import org.myweb.uniplace.domain.file.application.FileService;
 import org.myweb.uniplace.domain.notification.application.NotificationService;
 import org.myweb.uniplace.domain.notification.domain.enums.NotificationType;
 import org.myweb.uniplace.domain.notification.domain.enums.TargetType;
-import org.myweb.uniplace.domain.property.domain.entity.Room;
 import org.myweb.uniplace.domain.property.repository.RoomRepository;
-import org.myweb.uniplace.domain.contract.repository.ContractRepository;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.review.api.dto.request.ReviewCreateRequest;
 import org.myweb.uniplace.domain.review.api.dto.request.ReviewUpdateRequest;
 import org.myweb.uniplace.domain.review.api.dto.response.ReviewResponse;
+import org.myweb.uniplace.domain.review.api.dto.response.ReviewRoomOption;
 import org.myweb.uniplace.domain.review.api.dto.response.ReviewRoomSummaryResponse;
 import org.myweb.uniplace.domain.review.domain.entity.Review;
 import org.myweb.uniplace.domain.review.repository.ReviewRepository;
@@ -50,7 +49,6 @@ public class ReviewServiceImpl implements ReviewService {
     private final CurrentAdministrator administrators;
     private final Clock clock;
     private final RoomRepository roomRepository;
-    private final ContractRepository contractRepository;
     private final FileService fileService;
     private final NotificationService notificationService;
     private final UserRepository userRepository;
@@ -72,6 +70,17 @@ public class ReviewServiceImpl implements ReviewService {
     public PageResponse<ReviewResponse> getReviewListByRoom(Integer roomId, Pageable pageable) {
         Pageable pageReq = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
         return responses.page(reviewRepository.findByRoomIdOrderByReviewIdDesc(roomId, pageReq), false);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<ReviewRoomOption> getMyReviewRooms(Integer roomId) {
+        return eligibleRooms(requireCurrentUserId(), roomId);
+    }
+
+    private List<ReviewRoomOption> eligibleRooms(String userId, Integer roomId) {
+        return reviewRepository.findReviewRooms(userId, roomId, LocalDate.now(clock),
+                List.of(ContractStatus.active, ContractStatus.ended));
     }
 
     @Override
@@ -117,25 +126,14 @@ public class ReviewServiceImpl implements ReviewService {
         userRepository.findForCheckoutByUserId(userId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
 
-        Room reviewRoom = roomRepository.findById(request.getRoomId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
-
-        if (reviewRoom.isDeleted()) {
-            throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
-        }
-
-        // 조기 종료된 계약도 입주 시작일이 지났으면 후기를 작성할 수 있다.
-        boolean hasContractHistory = contractRepository.hasStartedContract(
-                userId,
-                request.getRoomId(),
-                LocalDate.now(clock),
-                List.of(ContractStatus.active, ContractStatus.ended)
-        );
-        if (!hasContractHistory) {
+        var rooms = eligibleRooms(userId, request.getRoomId());
+        if (rooms.isEmpty()) {
+            roomRepository.findById(request.getRoomId())
+                    .filter(room -> !room.isDeleted() && !room.getBuilding().isDeleted())
+                    .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
             throw new BusinessException(ErrorCode.REVIEW_NO_CONTRACT);
         }
-
-        if (reviewRepository.existsByUserIdAndRoomId(userId, request.getRoomId())) {
+        if (rooms.getFirst().reviewId() != null) {
             throw new BusinessException(ErrorCode.REVIEW_DUPLICATE);
         }
 
