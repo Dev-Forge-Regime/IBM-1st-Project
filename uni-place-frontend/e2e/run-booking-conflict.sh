@@ -62,7 +62,7 @@ FRONTEND_PROXY_TARGET="http://127.0.0.1:$spring_port" VITE_BACKEND_BASE_URL=/api
     node_modules/.bin/vite --host 127.0.0.1 --port 14174 --strictPort >"$results/vite.log" 2>&1 &
 vite_pid=$!
 for ((i=0; i<30; i++)); do
-    if grep -q 'Local:' "$results/vite.log"; then break; fi
+    if [[ -f $results/vite.log ]] && grep -q 'Local:' "$results/vite.log"; then break; fi
     kill -0 "$vite_pid" || { cat "$results/vite.log"; exit 1; }
     sleep 1
 done

@@ -1363,6 +1363,45 @@ test('recommendations follow the authenticated buyer, net purchases and current 
   }
 });
 
+test('home cards link to an anonymous thread without exposing the owner @contracts', async ({ page, browser }) => {
+  const duplicates = [];
+  page.on('console', message => {
+    if (message.text().includes('same key')) duplicates.push(message.text());
+  });
+  await page.goto(origin + '/');
+  const title = 'Private community fixture';
+  const card = page.getByRole('link', { name: /Private community fixture/ });
+  await expect(card).toHaveAttribute('href', '/community/976811');
+  await expect(card).toContainText('익명(글쓴이)');
+  await expect(page.getByRole('link', { name: /Service launch guide/ })).toHaveAttribute('href', '/support/notice/1');
+  expect(duplicates).toEqual([]);
+  const detail = page.waitForResponse(r => new URL(r.url()).pathname === '/api/boards/976811');
+  await card.focus();
+  await page.keyboard.press('Enter');
+  const guest = (await (await detail).json()).data;
+  expect(guest.mine).toBe(false);
+  expect(guest).not.toHaveProperty('realUserId');
+  expect(guest).not.toHaveProperty('realUserNickname');
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+  await expect(page.locator('article strong').filter({ hasText: 'Anonymous post' })).toBeVisible();
+  await expect(page.getByText('익명1', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '수정', exact: true })).toHaveCount(0);
+  const reader = await browser.newPage();
+  try {
+    await Promise.all([login(page, 'booking-a'), login(reader, 'booking-b')]);
+    for (const tab of [page, reader]) {
+      await tab.goto(origin + '/community/976811');
+      await expect(tab.getByText('Anonymous answer', { exact: true })).toBeVisible();
+      await expect(tab.getByRole('button', { name: '수정', exact: true })).toHaveCount(1);
+    }
+    const editPost = tab => tab.locator('article').getByRole('button', { name: '수정', exact: true });
+    await expect(editPost(page)).toHaveCount(1);
+    await expect(editPost(reader)).toHaveCount(0);
+  } finally {
+    await reader.close();
+  }
+});
+
 test('admin sees a concurrent purchase before changing building stock @contracts', async ({ page, browser }) => {
   const buyer = await browser.newPage();
   try {
