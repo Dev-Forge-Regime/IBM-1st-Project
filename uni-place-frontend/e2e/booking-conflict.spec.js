@@ -1402,6 +1402,87 @@ test('home cards link to an anonymous thread without exposing the owner @contrac
   }
 });
 
+test('review chat uses the room and rating filters and returns only public data', async ({ page }) => {
+  const token = await login(page, 'booking-review');
+  const headers = { Authorization: 'Bearer ' + token };
+  const created = await page.request.post(origin + '/api/reviews', {
+    headers, multipart: { roomId: '9202', rating: '4', reviewTitle: 'Courtyard view' },
+  });
+  expect(created.status()).toBe(200);
+  const ask = async minRating => {
+    const response = await page.request.post(origin + '/api/ai/chat/agent-chatbot', {
+      headers, data: {
+        intent: 'REVIEW_INFO', prompt: '이 방의 리뷰를 보여줘',
+        slots: { roomId: 9202, minRating, sortBy: 'like_count', items: [{ title: 'Forged title' }] },
+      },
+    });
+    expect(response.status()).toBe(200);
+    return (await response.json()).data;
+  };
+  const result = await ask(4);
+  expect(result.metadata.count).toBe(1);
+  expect(result.answer).toContain('Directory fixture 8000 202호');
+  expect(result.answer).toContain('Courtyard view');
+  expect(result.answer).toContain('좋아요: 0');
+  expect(result.answer).not.toMatch(/booking-review|Forged title/);
+  expect((await ask(5)).metadata.count).toBe(0);
+});
+
+test('residents can review their room and only administrators see the account ID @contracts', async ({ page, browser }) => {
+  const reader = await browser.newPage();
+  const admin = await browser.newPage();
+  const title = 'Quiet courtyard fixture';
+  const list = origin + '/community?tab=REVIEW';
+  try {
+    const [token] = await Promise.all([
+      login(page, 'booking-a'), login(reader, 'booking-b'), login(admin, 'booking-admin'),
+    ]);
+    await page.goto(origin + '/reviews/write');
+    await page.getByRole('combobox', { name: '리뷰 작성할 방' }).selectOption({ index: 1 });
+    await page.getByRole('button', { name: '별점 4점' }).click();
+    await page.getByPlaceholder('제목을 입력하세요 (선택)').fill(title);
+    const saved = page.waitForResponse(r => r.url().endsWith('/api/reviews') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: '리뷰 등록' }).click();
+    expect((await saved).status()).toBe(200);
+    await page.waitForURL(origin + '/reviews/my');
+    const mine = await page.request.get(origin + '/api/reviews/my', {
+      headers: { Authorization: 'Bearer ' + token },
+    });
+    const review = (await mine.json()).data.content.find(row => row.reviewTitle === title);
+    expect(review.mine).toBe(true);
+    expect(review).not.toHaveProperty('realUserId');
+    const url = origin + '/reviews/' + review.reviewId;
+    const guest = (await (await page.request.get(origin + '/api/reviews/' + review.reviewId)).json()).data;
+    expect(guest.mine).toBe(false);
+    expect(guest.userId).toBe('입주자');
+    expect(guest).not.toHaveProperty('realUserId');
+    await page.goto(url);
+    await expect(page.getByRole('button', { name: '수정', exact: true })).toBeVisible();
+    await reader.goto(list);
+    await reader.getByRole('row').filter({ hasText: title }).getByText(title).click();
+    const dialog = reader.getByRole('dialog', { name: '리뷰 상세' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: /수정|삭제/ })).toHaveCount(0);
+    const liked = reader.waitForResponse(r => r.url().endsWith('/reviews/' + review.reviewId + '/likes'));
+    await dialog.getByRole('button', { name: '좋아요 0' }).click();
+    expect((await liked).status()).toBe(200);
+    await reader.goto(url);
+    await expect(reader.getByRole('button', { name: /좋아요 1/ })).toBeVisible();
+    await expect(reader.getByRole('button', { name: /수정|삭제/ })).toHaveCount(0);
+    await admin.goto(list);
+    const row = admin.getByRole('row').filter({ hasText: title });
+    admin.on('dialog', prompt => prompt.accept());
+    const deleted = admin.waitForResponse(r => r.request().method() === 'DELETE');
+    await row.getByRole('button', { name: '삭제' }).click();
+    const result = await deleted;
+    expect(new URL(result.url()).pathname).toBe('/api/admin/reviews/' + review.reviewId);
+    expect(result.status()).toBe(200);
+    await expect(row).toHaveCount(0);
+  } finally {
+    await Promise.all([reader.close(), admin.close()]);
+  }
+});
+
 test('admin sees a concurrent purchase before changing building stock @contracts', async ({ page, browser }) => {
   const buyer = await browser.newPage();
   try {

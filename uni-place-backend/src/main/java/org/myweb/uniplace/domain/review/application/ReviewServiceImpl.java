@@ -1,9 +1,9 @@
 // 경로: org/myweb/uniplace/domain/review/application/ReviewServiceImpl.java
 package org.myweb.uniplace.domain.review.application;
 
-import java.util.Collections;
+import java.time.Clock;
+import java.time.LocalDate;
 import java.util.List;
-import java.util.Map;
 
 import org.myweb.uniplace.domain.file.api.dto.request.FileUploadRequest;
 import org.myweb.uniplace.domain.file.api.dto.response.FileResponse;
@@ -20,22 +20,19 @@ import org.myweb.uniplace.domain.review.api.dto.request.ReviewUpdateRequest;
 import org.myweb.uniplace.domain.review.api.dto.response.ReviewResponse;
 import org.myweb.uniplace.domain.review.api.dto.response.ReviewRoomSummaryResponse;
 import org.myweb.uniplace.domain.review.domain.entity.Review;
-import org.myweb.uniplace.domain.review.domain.entity.ReviewLike;
-import org.myweb.uniplace.domain.review.repository.ReviewLikeRepository;
 import org.myweb.uniplace.domain.review.repository.ReviewRepository;
-import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.response.PageResponse;
-import org.myweb.uniplace.global.security.AuthUser;
+import org.myweb.uniplace.global.security.CurrentAdministrator;
+import org.myweb.uniplace.global.security.CurrentViewer;
 import org.myweb.uniplace.domain.ai.application.moderation.BannedWordService;
 
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -49,7 +46,9 @@ public class ReviewServiceImpl implements ReviewService {
     private static final String FILE_PARENT_TYPE = "REVIEW";
 
     private final ReviewRepository reviewRepository;
-    private final ReviewLikeRepository reviewLikeRepository;
+    private final ReviewResponses responses;
+    private final CurrentAdministrator administrators;
+    private final Clock clock;
     private final RoomRepository roomRepository;
     private final ContractRepository contractRepository;
     private final FileService fileService;
@@ -65,67 +64,14 @@ public class ReviewServiceImpl implements ReviewService {
     @Transactional(readOnly = true)
     public PageResponse<ReviewResponse> getAllReviews(Pageable pageable) {
         Pageable pageReq = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
-        Page<Review> page = reviewRepository.findAllByOrderByReviewIdDesc(pageReq);
-
-        List<Integer> reviewIds = page.map(Review::getReviewId).getContent();
-
-        // likeCount 배치 조회
-        Map<Integer, Long> likeCountMap = new java.util.HashMap<>();
-        if (!reviewIds.isEmpty()) {
-            reviewLikeRepository.countGroupByReviewIds(reviewIds)
-                    .forEach(row -> likeCountMap.put(((Number) row[0]).intValue(), (Long) row[1]));
-        }
-
-        // likedByMe 배치 조회
-        String currentUserId = currentUserIdOrNull();
-        java.util.Set<Integer> likedIds = new java.util.HashSet<>();
-        if (currentUserId != null && !reviewIds.isEmpty()) {
-            likedIds.addAll(reviewLikeRepository.findLikedReviewIds(currentUserId, reviewIds));
-        }
-
-        Page<ReviewResponse> mapped = page.map(r -> {
-            List<FileResponse> files = loadThumbnailOnly(r);
-            Room room = roomRepository.findById(r.getRoomId()).orElse(null);
-            User author = userRepository.findById(r.getUserId()).orElse(null);
-            long likeCount = likeCountMap.getOrDefault(r.getReviewId(), 0L);
-            boolean likedByMe = likedIds.contains(r.getReviewId());
-            return ReviewResponse.fromEntity(r, files, room, author, likeCount, likedByMe);
-        });
-
-        return PageResponse.of(mapped);
+        return responses.page(reviewRepository.findAllByOrderByReviewIdDesc(pageReq), false);
     }
 
     @Override
     @Transactional(readOnly = true)
     public PageResponse<ReviewResponse> getReviewListByRoom(Integer roomId, Pageable pageable) {
         Pageable pageReq = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
-        Page<Review> page = reviewRepository.findByRoomIdOrderByReviewIdDesc(roomId, pageReq);
-
-        Room room = roomRepository.findById(roomId).orElse(null);
-
-        List<Integer> reviewIds = page.map(Review::getReviewId).getContent();
-
-        Map<Integer, Long> likeCountMap = new java.util.HashMap<>();
-        if (!reviewIds.isEmpty()) {
-            reviewLikeRepository.countGroupByReviewIds(reviewIds)
-                    .forEach(row -> likeCountMap.put(((Number) row[0]).intValue(), (Long) row[1]));
-        }
-
-        String currentUserId = currentUserIdOrNull();
-        java.util.Set<Integer> likedIds = new java.util.HashSet<>();
-        if (currentUserId != null && !reviewIds.isEmpty()) {
-            likedIds.addAll(reviewLikeRepository.findLikedReviewIds(currentUserId, reviewIds));
-        }
-
-        Page<ReviewResponse> mapped = page.map(r -> {
-            List<FileResponse> files = loadThumbnailOnly(r);
-            User author = userRepository.findById(r.getUserId()).orElse(null);
-            long likeCount = likeCountMap.getOrDefault(r.getReviewId(), 0L);
-            boolean likedByMe = likedIds.contains(r.getReviewId());
-            return ReviewResponse.fromEntity(r, files, room, author, likeCount, likedByMe);
-        });
-
-        return PageResponse.of(mapped);
+        return responses.page(reviewRepository.findByRoomIdOrderByReviewIdDesc(roomId, pageReq), false);
     }
 
     @Override
@@ -133,83 +79,16 @@ public class ReviewServiceImpl implements ReviewService {
     public PageResponse<ReviewResponse> getMyReviews(Pageable pageable) {
         String userId = requireCurrentUserId();
         Pageable pageReq = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
-        Page<Review> page = reviewRepository.findByUserIdOrderByReviewIdDesc(userId, pageReq);
-
-        User author = userRepository.findById(userId).orElse(null);
-        Page<ReviewResponse> mapped = page.map(r -> {
-            List<FileResponse> files = loadThumbnailOnly(r);
-            Room room = roomRepository.findById(r.getRoomId()).orElse(null);
-            return ReviewResponse.fromEntity(r, files, room, author);
-        });
-
-        return PageResponse.of(mapped);
+        return responses.page(reviewRepository.findByUserIdOrderByReviewIdDesc(userId, pageReq), false);
     }
 
     @Override
-    @Transactional
     public ReviewResponse getReviewDetail(int reviewId, boolean increaseReadCount) {
-        Review review = findReviewOrThrow(reviewId);
-
-        // 조회수 증가 + 응답에 즉시 반영 (DB flush 후 재조회 없이 +1 계산)
-        int currentReadCount = review.getReadCount();
         if (increaseReadCount) {
             reviewRepository.incrementReadCount(reviewId);
-            currentReadCount++;
         }
-
-        // 좋아요 수 & 본인 좋아요 여부
-        long likeCount = reviewLikeRepository.countByIdReviewId(reviewId);
-        String currentUserId = currentUserIdOrNull();
-        boolean likedByMe = currentUserId != null
-                && reviewLikeRepository.existsByIdUserIdAndIdReviewId(currentUserId, reviewId);
-
-        List<FileResponse> files = null;
-        if ("Y".equalsIgnoreCase(review.getFileCk())) {
-            files = fileService.getActiveFiles(FILE_PARENT_TYPE, reviewId);
-        }
-
-        Room room = roomRepository.findById(review.getRoomId()).orElse(null);
-        User author = userRepository.findById(review.getUserId()).orElse(null);
-
-        String displayName = (author != null
-                && author.getUserNickname() != null
-                && !author.getUserNickname().isBlank())
-                ? author.getUserNickname()
-                : review.getUserId();
-
-        Integer buildingId = null;
-        String buildingNm = null;
-        Integer roomNo = null;
-        if (room != null) {
-            roomNo = room.getRoomNo();
-            if (room.getBuilding() != null) {
-                buildingId = room.getBuilding().getBuildingId();
-                buildingNm = room.getBuilding().getBuildingNm();
-            }
-        }
-
-        return ReviewResponse.builder()
-                .reviewId(review.getReviewId())
-                .userId(displayName)
-                .realUserId(review.getUserId())
-                .roomId(review.getRoomId())
-                .rating(review.getRating())
-                .reviewTitle(review.getReviewTitle())
-                .reviewCtnt(review.getReviewCtnt())
-                .code(review.getCode())
-                .fileCk(review.getFileCk())
-                .replyCk(review.getReplyCk())
-                .readCount(currentReadCount)
-                .likeCount(likeCount)
-                .likedByMe(likedByMe)
-                .createdAt(review.getCreatedAt())
-                .updatedAt(review.getUpdatedAt())
-                .files(files)
-                .thumbnailUrl(ReviewResponse.resolveThumbnail(files))
-                .buildingId(buildingId)
-                .buildingNm(buildingNm)
-                .roomNo(roomNo)
-                .build();
+        return responses.detail(reviewRepository.findById(reviewId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.REVIEW_NOT_FOUND)));
     }
 
     @Override
@@ -231,10 +110,12 @@ public class ReviewServiceImpl implements ReviewService {
     // ─────────────────────────────────────────────────────────────────────
 
     @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void createReview(ReviewCreateRequest request, List<MultipartFile> files) {
         String userId = requireCurrentUserId();
-        // ROLE_TENANT 체크 제거: 계약 종료(ended) 후 ROLE_USER로 롤백된 사람도 리뷰 작성 가능
-        // 대신 아래에서 계약 이력(active/ended)으로 권한을 검증
+        // 동일 계정의 동시 등록은 중복 검사 전에 직렬화한다.
+        userRepository.findForCheckoutByUserId(userId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
 
         Room reviewRoom = roomRepository.findById(request.getRoomId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
@@ -243,11 +124,12 @@ public class ReviewServiceImpl implements ReviewService {
             throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
         }
 
-        // 해당 방에 active 또는 ended 계약 이력이 있는지 확인
-        boolean hasContractHistory = contractRepository.existsByUserIdAndRoomIdAndStatusIn(
+        // 조기 종료된 계약도 입주 시작일이 지났으면 후기를 작성할 수 있다.
+        boolean hasContractHistory = contractRepository.hasStartedContract(
                 userId,
                 request.getRoomId(),
-                java.util.List.of(ContractStatus.active, ContractStatus.ended)
+                LocalDate.now(clock),
+                List.of(ContractStatus.active, ContractStatus.ended)
         );
         if (!hasContractHistory) {
             throw new BusinessException(ErrorCode.REVIEW_NO_CONTRACT);
@@ -295,8 +177,8 @@ public class ReviewServiceImpl implements ReviewService {
             throw new BusinessException(ErrorCode.REVIEW_ACCESS_DENIED);
         }
         
-        String filteredTitle = bannedWordService.filter(request.getReviewTitle());
-        String filteredContent = bannedWordService.filter(request.getReviewCtnt());
+        String filteredTitle = request.getReviewTitle() == null ? null : bannedWordService.filter(request.getReviewTitle());
+        String filteredContent = request.getReviewCtnt() == null ? null : bannedWordService.filter(request.getReviewCtnt());
 
         review.update(request.getRating(), filteredTitle, filteredContent, request.getCode());
 
@@ -333,23 +215,6 @@ public class ReviewServiceImpl implements ReviewService {
     // helpers
     // ─────────────────────────────────────────────────────────────────────
 
-    private List<FileResponse> loadThumbnailOnly(Review r) {
-        if (!"Y".equalsIgnoreCase(r.getFileCk())) return Collections.emptyList();
-
-        List<FileResponse> all = fileService.getActiveFiles(FILE_PARENT_TYPE, r.getReviewId());
-        if (all == null || all.isEmpty()) return Collections.emptyList();
-
-        List<String> imageExts = List.of(".png", ".jpg", ".jpeg", ".gif", ".webp");
-        return all.stream()
-                .filter(f -> {
-                    if (f.getFileType() == null) return false;
-                    String t = f.getFileType().toLowerCase();
-                    return imageExts.contains(t) || t.startsWith("image/");
-                })
-                .limit(1)
-                .toList();
-    }
-
     private boolean uploadFiles(Integer reviewId, List<MultipartFile> files) {
         if (!hasValidFiles(files)) return false;
 
@@ -375,35 +240,14 @@ public class ReviewServiceImpl implements ReviewService {
         return files != null && files.stream().anyMatch(f -> f != null && !f.isEmpty());
     }
 
-    /** 로그인 중이면 userId, 비로그인이면 null (좋아요 여부 판단용) */
-    private String currentUserIdOrNull() {
-        try {
-            var auth = SecurityContextHolder.getContext().getAuthentication();
-            if (auth == null || !auth.isAuthenticated()) return null;
-            Object p = auth.getPrincipal();
-            if (p instanceof AuthUser au) return au.getUserId();
-        } catch (Exception ignored) {}
-        return null;
-    }
-
     private Review findReviewOrThrow(int reviewId) {
-        return reviewRepository.findById(reviewId)
+        return reviewRepository.findForUpdate(reviewId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.REVIEW_NOT_FOUND));
     }
 
     private String requireCurrentUserId() {
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null) throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        Object p = auth.getPrincipal();
-        if (p instanceof AuthUser au) return au.getUserId();
-        throw new BusinessException(ErrorCode.UNAUTHORIZED);
-    }
-
-    private void requireTenantRole() {
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null) throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        boolean isTenant = auth.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals("ROLE_TENANT"));
-        if (!isTenant) throw new BusinessException(ErrorCode.REVIEW_TENANT_ONLY);
+        var viewer = CurrentViewer.current(administrators);
+        if (viewer.userId() == null) throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        return viewer.userId();
     }
 }

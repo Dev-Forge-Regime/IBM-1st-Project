@@ -1,138 +1,86 @@
 package org.myweb.uniplace.domain.ai.application.usecase;
 
-import java.util.HashMap;
+import java.sql.Timestamp;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-
+import java.util.Set;
 import org.myweb.uniplace.domain.ai.application.gateway.AiGateway;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
+import org.myweb.uniplace.domain.ai.application.tool.AiDataContract;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
-import org.myweb.uniplace.domain.review.api.dto.response.ReviewResponse;
-import org.myweb.uniplace.domain.review.application.ReviewService;
-import org.myweb.uniplace.domain.review.repository.ReviewRepository;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 @Component
 public class ReviewInfoUseCase extends AbstractForwardUseCase {
+    private static final Set<String> SORTS = Set.of("rating", "read_count", "like_count", "created_at", "review_id");
+    private final NamedParameterJdbcTemplate jdbc;
 
-    private final ReviewService    reviewService;
-    private final ReviewRepository reviewRepository;
-
-    public ReviewInfoUseCase(AiGateway aiGateway,
-                             ReviewService reviewService,
-                             ReviewRepository reviewRepository) {
+    public ReviewInfoUseCase(AiGateway aiGateway, NamedParameterJdbcTemplate jdbc) {
         super(aiGateway);
-        this.reviewService    = reviewService;
-        this.reviewRepository = reviewRepository;
-    }
-
-    @Override
-    @Transactional(readOnly = true)
-    public AiGatewayResponse execute(AiGatewayRequest request) {
-        Map<String, Object> slots = new HashMap<>();
-        if (request.getSlots() != null) slots.putAll(request.getSlots());
-
-        slots.put("items", fetchReviewItems(slots));
-
-        return super.execute(AiGatewayRequest.builder()
-            .intent(request.getIntent())
-            .userId(request.getUserId())
-            .userSegment(request.getUserSegment())
-            .prompt(request.getPrompt())
-            .slots(slots)
-            .build());
+        this.jdbc = jdbc;
     }
 
     @Override
     protected AiIntent getIntent() { return AiIntent.REVIEW_INFO; }
 
-    private List<Map<String, Object>> fetchReviewItems(Map<String, Object> slots) {
-        // ── 정렬 ──────────────────────────────────────────────────────
-        String sortBy    = strSlot(slots, "sort_by");
-        String sortOrder = strSlot(slots, "sort_order");
-        int    limit     = intSlot(slots, "limit", 10);
+    @Override
+    public AiGatewayResponse execute(AiGatewayRequest request) {
+        // The chat controller wraps the original request, including its slots, in the gateway slots.
+        Map<?, ?> envelope = request.getSlots() == null ? Map.of() : request.getSlots();
+        Map<?, ?> input = envelope.get("slots") instanceof Map<?, ?> nested ? nested : envelope;
+        String sort = text(input, "sort_by", "sortBy").toLowerCase(Locale.ROOT);
+        if (!SORTS.contains(sort)) sort = "created_at";
+        String direction = "asc".equalsIgnoreCase(text(input, "sort_order", "sortOrder")) ? "asc" : "desc";
+        Integer limit = number(input, "limit");
+        var params = new MapSqlParameterSource()
+                .addValue("room", number(input, "room_id", "roomId"))
+                .addValue("min", number(input, "min_rating", "minRating"))
+                .addValue("max", number(input, "max_rating", "maxRating"))
+                .addValue("building", text(input, "building_nm", "buildingNm"))
+                .addValue("limit", limit == null ? 10 : Math.clamp(limit, 1, 20));
 
-        Sort sort = buildSort(sortBy, sortOrder);
-        PageRequest pageable = PageRequest.of(0, limit, sort);
-
-        // ── 필터 조건 ─────────────────────────────────────────────────
-        Integer roomId     = intObjSlot(slots, "room_id", "roomId");
-        Integer minRating  = intObjSlot(slots, "min_rating", "minRating");
-        Integer maxRating  = intObjSlot(slots, "max_rating", "maxRating");
-        String  buildingNm = strSlot(slots, "building_nm", "buildingNm");
-
-        // 단순 roomId 조회(필터/정렬 없음) → 기존 서비스 활용
-        boolean hasFilter = roomId != null || minRating != null || maxRating != null
-                            || (buildingNm != null && !buildingNm.isBlank());
-
-        List<ReviewResponse> reviews;
-        if (hasFilter || sortBy != null) {
-            reviews = reviewRepository.searchWithFilters(roomId, minRating, maxRating,
-                            buildingNm, pageable)
-                        .stream()
-                        .map(e -> ReviewResponse.fromEntity(e, null))
-                        .toList();
-        } else if (roomId != null) {
-            reviews = reviewService.getReviewListByRoom(roomId, pageable).content();
-        } else {
-            reviews = reviewService.getAllReviews(pageable).content();
+        // Only the allowlisted identifiers above are interpolated. All filters are bound values.
+        String sql = """
+                SELECT r.review_id, b.building_nm, rm.room_no, r.room_id, r.rating,
+                       r.review_title AS title, r.review_ctnt AS content, r.read_count, r.like_count, r.created_at
+                  FROM (%s) r
+                  JOIN rooms rm ON rm.room_id = r.room_id AND rm.delete_yn = 'N'
+                  JOIN building b ON b.building_id = rm.building_id AND b.delete_yn = 'N'
+                 WHERE (:room IS NULL OR r.room_id = :room)
+                   AND (:min IS NULL OR r.rating >= :min)
+                   AND (:max IS NULL OR r.rating <= :max)
+                   AND (:building = '' OR LOCATE(LOWER(:building), LOWER(b.building_nm)) > 0)
+                 ORDER BY r.%s %s, r.review_id DESC LIMIT :limit
+                """.formatted(AiDataContract.PUBLIC_REVIEWS, sort, direction);
+        List<Map<String, Object>> items = jdbc.queryForList(sql, params);
+        for (var item : items) {
+            Object created = item.get("created_at");
+            if (created instanceof Timestamp timestamp) created = timestamp.toLocalDateTime();
+            if (created != null) item.put("created_at", created.toString());
         }
-
-        return reviews.stream().map(r -> {
-            Map<String, Object> item = new HashMap<>();
-            item.put("review_id",   r.getReviewId());
-            item.put("building_nm", r.getBuildingNm());
-            item.put("room_no",     r.getRoomNo());
-            item.put("room_id",     r.getRoomId());
-            item.put("rating",      r.getRating());
-            item.put("title",       r.getReviewTitle());
-            item.put("content",     r.getReviewCtnt());
-            item.put("read_count",  r.getReadCount());
-            item.put("like_count",  r.getLikeCount());
-            item.put("created_at",  r.getCreatedAt() != null ? r.getCreatedAt().toString() : null);
-            return item;
-        }).toList();
+        return super.execute(AiGatewayRequest.builder()
+                .intent(request.getIntent()).userId(request.getUserId()).userSegment(request.getUserSegment())
+                .prompt(request.getPrompt()).slots(Map.of("sort_by", sort, "sort_order", direction, "items", items))
+                .build());
     }
 
-    // ── 정렬 컬럼 매핑 ────────────────────────────────────────────────
-    private Sort buildSort(String sortBy, String sortOrder) {
-        boolean asc = "asc".equalsIgnoreCase(sortOrder);
-        String col = switch (sortBy == null ? "" : sortBy.toLowerCase()) {
-            case "rating"      -> "rating";
-            case "read_count"  -> "readCount";
-            case "like_count"  -> "likeCount";
-            case "created_at"  -> "createdAt";
-            default            -> "reviewId";      // 기본: 최신순
-        };
-        return asc ? Sort.by(Sort.Direction.ASC, col)
-                   : Sort.by(Sort.Direction.DESC, col);
-    }
-
-    // ── slot 헬퍼 ─────────────────────────────────────────────────────
-    private String strSlot(Map<String, Object> slots, String... keys) {
-        for (String k : keys) {
-            Object v = slots.get(k);
-            if (v != null) { String s = v.toString().trim(); if (!s.isEmpty()) return s; }
+    private static String text(Map<?, ?> slots, String... keys) {
+        for (String key : keys) {
+            Object value = slots.get(key);
+            if (value != null && !value.toString().isBlank()) return value.toString().trim();
         }
-        return null;
+        return "";
     }
 
-    private Integer intObjSlot(Map<String, Object> slots, String... keys) {
-        for (String k : keys) {
-            Object v = slots.get(k);
-            if (v == null) continue;
-            if (v instanceof Number n) return n.intValue();
-            try { return Integer.parseInt(v.toString().trim()); } catch (NumberFormatException ignored) {}
+    private static Integer number(Map<?, ?> slots, String... keys) {
+        try {
+            return Integer.valueOf(text(slots, keys));
+        } catch (NumberFormatException ignored) {
+            return null;
         }
-        return null;
-    }
-
-    private int intSlot(Map<String, Object> slots, String key, int defaultVal) {
-        Integer v = intObjSlot(slots, key);
-        return v != null ? v : defaultVal;
     }
 }

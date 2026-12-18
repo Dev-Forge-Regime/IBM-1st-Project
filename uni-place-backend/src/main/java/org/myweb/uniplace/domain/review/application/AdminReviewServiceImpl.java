@@ -8,8 +8,6 @@ import org.myweb.uniplace.domain.file.application.FileService;
 import org.myweb.uniplace.domain.notification.application.NotificationService;
 import org.myweb.uniplace.domain.notification.domain.enums.NotificationType;
 import org.myweb.uniplace.domain.notification.domain.enums.TargetType;
-import org.myweb.uniplace.domain.property.domain.entity.Room;
-import org.myweb.uniplace.domain.property.repository.RoomRepository;
 import org.myweb.uniplace.domain.review.api.dto.response.ReviewResponse;
 import org.myweb.uniplace.domain.review.domain.entity.Review;
 import org.myweb.uniplace.domain.review.repository.ReviewRepository;
@@ -33,7 +31,7 @@ public class AdminReviewServiceImpl implements AdminReviewService {
     private static final String FILE_PARENT_TYPE = "REVIEW";
 
     private final ReviewRepository reviewRepository;
-    private final RoomRepository roomRepository;
+    private final ReviewResponses responses;
     private final FileService fileService;
     private final NotificationService notificationService;
 
@@ -43,21 +41,12 @@ public class AdminReviewServiceImpl implements AdminReviewService {
         Pageable pageReq = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
         Page<Review> page = reviewRepository.findAllByOrderByReviewIdDesc(pageReq);
 
-        Page<ReviewResponse> mapped = page.map(r -> {
-            List<FileResponse> files = null;
-            if ("Y".equalsIgnoreCase(r.getFileCk())) {
-                files = fileService.getAllFilesForAdmin(FILE_PARENT_TYPE, r.getReviewId());
-            }
-            Room room = roomRepository.findById(r.getRoomId()).orElse(null);
-            return ReviewResponse.fromEntity(r, files, room);
-        });
-
-        return PageResponse.of(mapped);
+        return responses.page(page, true);
     }
 
     @Override
     public void deleteReviewAsAdmin(int reviewId) {
-        Review review = reviewRepository.findById(reviewId)
+        Review review = reviewRepository.findForUpdate(reviewId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.REVIEW_NOT_FOUND));
 
         String writerId = review.getUserId();

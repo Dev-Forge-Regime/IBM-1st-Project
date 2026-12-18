@@ -28,6 +28,7 @@ import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.response.PageResponse;
 import org.myweb.uniplace.global.security.AuthUser;
 import org.myweb.uniplace.global.security.CurrentAdministrator;
+import org.myweb.uniplace.global.security.CurrentViewer;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -59,7 +60,7 @@ public class BoardServiceImpl implements BoardService {
     @Transactional(readOnly = true)
     public PageResponse<BoardResponse> getBoardList(String boardType, Pageable pageable) {
 
-        var viewer = CommunityViewer.current(administrators);
+        var viewer = CurrentViewer.current(administrators);
         String normalizedType = normalizeBoardCodeForFilter(boardType);
         if (normalizedType != null) {
             Pageable pageReq = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
@@ -125,7 +126,7 @@ public class BoardServiceImpl implements BoardService {
             page = boardRepository.findByUserIdOrderByBoardIdDesc(userId, pageReq);
         }
 
-        var viewer = CommunityViewer.current(administrators);
+        var viewer = CurrentViewer.current(administrators);
         Page<BoardResponse> mapped = page.map(b -> response(b, null,
                 boardLikeRepository.countByIdBoardId(b.getBoardId()), viewer));
         return PageResponse.of(mapped);
@@ -147,10 +148,10 @@ public class BoardServiceImpl implements BoardService {
 
         long likeCount = boardLikeRepository.countByIdBoardId(boardId);
 
-        return response(board, files, likeCount, CommunityViewer.current(administrators));
+        return response(board, files, likeCount, CurrentViewer.current(administrators));
     }
 
-    private BoardResponse response(Board board, List<FileResponse> files, long count, CommunityViewer viewer) {
+    private BoardResponse response(Board board, List<FileResponse> files, long count, CurrentViewer viewer) {
         boolean liked = viewer.userId() != null
                 && boardLikeRepository.existsByIdUserIdAndIdBoardId(viewer.userId(), board.getBoardId());
         var author = board.isAnonymous() && !viewer.administrator() ? null
@@ -270,7 +271,7 @@ public class BoardServiceImpl implements BoardService {
     public PageResponse<BoardResponse> searchBoards(String boardType, String searchType, String keyword, Pageable pageable) {
         String normalizedCode = normalizeBoardCodeForFilter(boardType);
         Pageable pageReq = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
-        var viewer = CommunityViewer.current(administrators);
+        var viewer = CurrentViewer.current(administrators);
 
         Page<Board> page;
         if ("userId".equalsIgnoreCase(searchType)) {
