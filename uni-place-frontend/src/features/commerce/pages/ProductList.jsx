@@ -12,6 +12,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import { useProducts } from '../hooks/useProducts';
 import { useCart } from '../hooks/useCart';
+import { buildingStock, stockConflict } from '../utils/buildingStock';
 import { useTenantContract } from '../hooks/useTenantContract';
 
 import { withApiPrefix } from '../../../app/http/apiBase';
@@ -41,7 +42,13 @@ function fmt(n) {
   return n == null ? '0' : Number(n).toLocaleString('ko-KR');
 }
 
-function BuildingSelector({ buildings, selectedId, onSelect, loading }) {
+function BuildingSelector({
+  buildings,
+  selectedId,
+  onSelect,
+  loading,
+  disabled,
+}) {
   if (loading) return <p className={styles.emptyMsg}>빌딩 목록 로딩 중…</p>;
   if (!buildings.length) return null;
   return (
@@ -53,6 +60,7 @@ function BuildingSelector({ buildings, selectedId, onSelect, loading }) {
             key={b.buildingId}
             className={`${styles.buildingBtn} ${selectedId === b.buildingId ? styles.buildingBtnActive : ''}`}
             onClick={() => onSelect(b.buildingId)}
+            disabled={disabled}
           >
             {b.buildingNm}
           </button>
@@ -70,12 +78,13 @@ function ProductCard({
   stock,
   noBuilding,
   onSetPending,
+  disabled,
 }) {
   const outOfStock = !noBuilding && stock === 0;
   const unavailable = !noBuilding && stock === null;
-  const canInteract = !noBuilding && !unavailable && !outOfStock;
+  const canInteract = !disabled && !noBuilding && !unavailable && !outOfStock;
   const totalQty = pendingQty + cartQty;
-  const maxAddable = stock != null ? Math.max(0, stock - cartQty) : 9999;
+  const maxAddable = Math.max(0, (stock ?? 0) - cartQty);
   const atMax = stock != null && totalQty >= stock;
   const [inputStr, setInputStr] = useState(String(pendingQty));
   const isFocused = useRef(false);
@@ -190,7 +199,7 @@ function ProductCard({
             <button
               className={`${styles.qtyBtn} ${pendingQty === 0 ? styles.qtyBtnDisabled : ''}`}
               onClick={() => pendingQty > 0 && setPending(pendingQty - 1)}
-              disabled={pendingQty === 0}
+              disabled={disabled || pendingQty === 0}
             >
               −
             </button>
@@ -222,12 +231,17 @@ export default function ProductList({
     else navigate(path, state ? { state } : undefined);
   };
 
-  const { products, loading: prodLoading, error: prodError } = useProducts();
+  const {
+    products,
+    loading: prodLoading,
+    error: prodError,
+    refetch: refetchProducts,
+  } = useProducts();
   const {
     cart,
-    addItem,
-    updateItem,
-    clear: clearCart,
+    addItems,
+    loading: cartLoading,
+    error: cartError,
     actionLoading,
     refetch: refetchCart,
   } = useCart();
@@ -250,7 +264,7 @@ export default function ProductList({
       (inlineMode ? null : (location.state?.selectedBuildingId ?? null))
   );
   const [pendingMap, setPendingMap] = useState({});
-  const [adding, setAdding] = useState(false);
+  const disabled = actionLoading || cartLoading || !cart;
 
   // products 로드 완료 시 → 공통코드 API로 codeValue 조회 후 탭 동적 생성
   useEffect(() => {
@@ -305,34 +319,35 @@ export default function ProductList({
     });
   }, [tenantContracts, tenantLoading, initialBuildingId]);
 
-  const handleSelectBuilding = async (id) => {
-    if (id === selectedBuildingId) return;
-    const cartItems = cart?.items ?? [];
-    if (cartItems.length > 0) {
-      if (
-        !window.confirm(
-          '빌딩을 변경하면 장바구니가 초기화됩니다.\n계속하시겠습니까?'
-        )
-      )
-        return;
-      try {
-        await clearCart();
-      } catch {
-        alert('장바구니 초기화에 실패했습니다.');
-        return;
-      }
-    }
+  const handleSelectBuilding = (id) => {
+    if (id === selectedBuildingId || actionLoading) return;
     setSelectedBuildingId(id);
     setPendingMap({});
+    setProdPage(1);
   };
 
-  const cartMap = useMemo(() => {
-    const m = {};
-    (cart?.items ?? []).forEach((i) => {
-      m[`${i.prodId}_${i.buildingId}`] = i;
-    });
-    return m;
-  }, [cart]);
+  const cartItems = useMemo(() => cart?.items ?? [], [cart]);
+  const cartTotalQty = cart?.totalQuantity ?? 0;
+  const cartTotalAmt = cart?.totalAmount ?? 0;
+  const selectedBuilding = buildings.find(
+    (b) => b.buildingId === selectedBuildingId
+  );
+
+  const cartBuildingId = cartItems[0]?.buildingId ?? selectedBuildingId;
+  const cartBuilding = buildings.find((b) => b.buildingId === cartBuildingId);
+
+  const replaceExisting = cartItems.some(
+    (item) => item.buildingId !== selectedBuildingId
+  );
+  const cartQuantities = useMemo(
+    () =>
+      replaceExisting
+        ? {}
+        : Object.fromEntries(
+            cartItems.map((item) => [item.prodId, item.orderQuantity])
+          ),
+    [cartItems, replaceExisting]
+  );
 
   const handleSetPending = useCallback((product, qty) => {
     setPendingMap((prev) => ({ ...prev, [product.prodId]: qty }));
@@ -355,91 +370,66 @@ export default function ProductList({
       return;
     }
 
-    const cartItems = cart?.items ?? [];
-    if (cartItems.length > 0) {
-      const cartBuildingId = cartItems[0]?.buildingId;
-      if (
-        cartBuildingId &&
-        String(cartBuildingId) !== String(selectedBuildingId)
-      ) {
-        const cartBuilding = buildings.find(
-          (b) => String(b.buildingId) === String(cartBuildingId)
-        );
-        const cartBuildingNm =
-          cartBuilding?.buildingNm ?? `빌딩 #${cartBuildingId}`;
-        const selectedBuildingNm =
-          buildings.find((b) => b.buildingId === selectedBuildingId)
-            ?.buildingNm ?? '';
-        if (
-          !window.confirm(
-            `장바구니에 이미 [${cartBuildingNm}]의 상품이 담겨있습니다.\n[${selectedBuildingNm}] 상품을 담으려면 기존 장바구니를 비워야 합니다.\n\n장바구니를 비우고 새로 담을까요?`
-          )
-        )
-          return;
-        try {
-          await clearCart();
-        } catch {
-          alert('장바구니 비우기에 실패했습니다.');
-          return;
-        }
-      }
-    }
-
-    const freshCart = await refetchCart();
-    const freshCartMap = {};
-    ((freshCart ?? cart)?.items ?? []).forEach((i) => {
-      freshCartMap[`${i.prodId}_${i.buildingId}`] = i;
-    });
-
-    for (const p of toAdd) {
-      const pending = pendingMap[p.prodId] ?? 0;
-      const cartQty =
-        freshCartMap[`${p.prodId}_${selectedBuildingId}`]?.orderQuantity ?? 0;
-      const stock =
-        p.buildingStocks?.[Number(selectedBuildingId)] ??
-        p.buildingStocks?.[selectedBuildingId] ??
-        null;
-      if (stock !== null && pending + cartQty > stock) {
-        alert(
-          `[${p.prodNm}] 재고 초과입니다.\n현재 카트: ${cartQty}개, 추가 요청: ${pending}개, 재고: ${stock}개`
-        );
+    const items = [];
+    for (const product of toAdd) {
+      const { prodId, prodNm } = product;
+      const quantity = pendingMap[prodId];
+      const current = cartQuantities[prodId] ?? 0;
+      const stock = buildingStock(product, selectedBuildingId);
+      if (stock == null || quantity + current > stock) {
+        alert(`[${prodNm}] 재고가 부족합니다. 수량을 확인해 주세요.`);
         return;
       }
+      items.push({ prodId, quantity });
     }
 
-    setAdding(true);
+    if (
+      replaceExisting &&
+      !window.confirm(
+        `기존 장바구니에 다른 빌딩의 상품이 있습니다.\n기존 상품을 모두 지우고 [${selectedBuilding?.buildingNm}] 상품으로 교체할까요?`
+      )
+    )
+      return;
+
     try {
-      for (const p of toAdd) {
-        const pending = pendingMap[p.prodId] ?? 0;
-        const key = `${p.prodId}_${selectedBuildingId}`;
-        const ci = cartMap[key];
-        if (ci)
-          await updateItem(ci.cartItemId, {
-            quantity: ci.orderQuantity + pending,
-          });
-        else
-          await addItem({
-            prodId: p.prodId,
-            buildingId: selectedBuildingId,
-            quantity: pending,
-          });
-      }
+      await addItems({
+        buildingId: selectedBuildingId,
+        items,
+        replaceExisting,
+      });
       setPendingMap({});
       alert('장바구니에 담았습니다! 🛒');
-    } catch (e) {
-      alert(e.message || '장바구니 담기에 실패했습니다.');
-    } finally {
-      setAdding(false);
+    } catch (error) {
+      if (error.errorCode === 'CART_CHANGED') {
+        setPendingMap({});
+        alert(
+          '장바구니가 변경되어 상품을 담지 않았습니다. 최신 수량을 확인하고 다시 선택해 주세요.'
+        );
+      } else if (!error.status || error.status >= 500) {
+        setPendingMap({});
+        alert(
+          '요청 결과를 확인하지 못했습니다. 다시 담기 전에 장바구니 수량을 확인해 주세요.'
+        );
+      } else {
+        if (stockConflict(error)) {
+          setPendingMap({});
+          refetchProducts();
+        }
+        alert(error.message || '장바구니 담기에 실패했습니다.');
+      }
     }
   };
 
   const filtered = useMemo(() => {
-    const list = activeTab === 'all' ? products : products.filter((p) => p.code === activeTab);
+    const list =
+      activeTab === 'all'
+        ? products
+        : products.filter((p) => p.code === activeTab);
     if (selectedBuildingId == null) return list;
     // 재고 있는 상품 앞, 없는 상품 뒤로 정렬
     return [...list].sort((a, b) => {
-      const sa = a.buildingStocks?.[Number(selectedBuildingId)] ?? a.buildingStocks?.[selectedBuildingId] ?? -1;
-      const sb = b.buildingStocks?.[Number(selectedBuildingId)] ?? b.buildingStocks?.[selectedBuildingId] ?? -1;
+      const sa = buildingStock(a, selectedBuildingId) ?? -1;
+      const sb = buildingStock(b, selectedBuildingId) ?? -1;
       // 재고 있음(>0) > 품절(0) > 미판매(-1)
       if (sa > 0 && sb <= 0) return -1;
       if (sb > 0 && sa <= 0) return 1;
@@ -451,13 +441,6 @@ export default function ProductList({
     () => Object.values(pendingMap).reduce((s, v) => s + (v || 0), 0),
     [pendingMap]
   );
-  const cartItems = useMemo(() => cart?.items ?? [], [cart]);
-  const cartTotalQty = cart?.totalQuantity ?? 0;
-  const cartTotalAmt = cart?.totalAmount ?? 0;
-  const selectedBuilding = buildings.find(
-    (b) => b.buildingId === selectedBuildingId
-  );
-
   const summaryText = useMemo(() => {
     if (!cartItems.length) return null;
     const preview = cartItems
@@ -486,7 +469,14 @@ export default function ProductList({
           selectedId={selectedBuildingId}
           onSelect={handleSelectBuilding}
           loading={buildingLoading}
+          disabled={actionLoading}
         />
+        {cartError && (
+          <div className={styles.errMsg} role="alert">
+            {cartError}{' '}
+            <button onClick={refetchCart}>장바구니 다시 조회</button>
+          </div>
+        )}
         {!tenantLoading && !tenantContracts.length && (
           <p className={styles.errMsg}>
             {tenantError ||
@@ -513,32 +503,30 @@ export default function ProductList({
               <span className={styles.spin} />
             </div>
           )}
-          {prodError && <p className={styles.errMsg}>{prodError}</p>}
+          {prodError && (
+            <div className={styles.errMsg} role="alert">
+              {prodError}{' '}
+              <button onClick={refetchProducts}>상품 다시 조회</button>
+            </div>
+          )}
           {!prodLoading && !prodError && filtered.length === 0 && (
             <p className={styles.emptyMsg}>상품이 없습니다.</p>
           )}
           {filtered
             .slice((prodPage - 1) * PAGE_SIZE, prodPage * PAGE_SIZE)
             .map((p) => {
-              const stock =
-                selectedBuildingId != null && p.buildingStocks
-                  ? (p.buildingStocks[Number(selectedBuildingId)] ??
-                    p.buildingStocks[selectedBuildingId] ??
-                    null)
-                  : null;
-              const cartQty =
-                cartMap[`${p.prodId}_${selectedBuildingId}`]?.orderQuantity ??
-                0;
+              const stock = buildingStock(p, selectedBuildingId);
               return (
                 <ProductCard
                   key={p.prodId}
                   product={p}
                   codeLabel={codeValueMap[p.code] ?? null}
                   pendingQty={pendingMap[p.prodId] ?? 0}
-                  cartQty={cartQty}
+                  cartQty={cartQuantities[p.prodId] ?? 0}
                   stock={stock}
                   noBuilding={selectedBuildingId == null}
                   onSetPending={handleSetPending}
+                  disabled={disabled}
                 />
               );
             })}
@@ -581,7 +569,11 @@ export default function ProductList({
           <div className={styles.barSummary}>
             {summaryText ? (
               <>
-                <span className={styles.barText}>{summaryText}</span>
+                <span className={styles.barText}>
+                  {cartBuildingId !== selectedBuildingId &&
+                    `[${cartBuilding?.buildingNm ?? '다른 빌딩'}] `}
+                  {summaryText}
+                </span>
                 <span className={styles.barTotal}>{fmt(cartTotalAmt)}원</span>
               </>
             ) : (
@@ -593,19 +585,20 @@ export default function ProductList({
               className={`${styles.addCartBtn} ${pendingTotal === 0 ? styles.addCartBtnDim : ''}`}
               onClick={handleAddToCart}
               disabled={
-                adding ||
-                actionLoading ||
+                disabled ||
+                prodLoading ||
                 pendingTotal === 0 ||
                 !tenantContracts.length
               }
             >
-              {adding
+              {actionLoading
                 ? '담는 중…'
                 : `장바구니 담기${pendingTotal > 0 ? ` (${pendingTotal}개)` : ''}`}
             </button>
             {cartTotalQty > 0 && (
               <button
                 className={styles.goCartBtn}
+                disabled={disabled}
                 onClick={() => {
                   if (!tenantContracts.length) {
                     alert(
@@ -619,8 +612,8 @@ export default function ProductList({
                     return;
                   }
                   go('/commerce/cart', {
-                    selectedBuildingId,
-                    selectedBuildingNm: selectedBuilding?.buildingNm ?? '',
+                    selectedBuildingId: cartBuildingId,
+                    selectedBuildingNm: cartBuilding?.buildingNm ?? '',
                   });
                 }}
               >

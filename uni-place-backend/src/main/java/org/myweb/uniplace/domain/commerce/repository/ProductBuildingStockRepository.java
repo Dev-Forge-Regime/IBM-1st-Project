@@ -14,6 +14,8 @@ public interface ProductBuildingStockRepository extends JpaRepository<ProductBui
 
     List<ProductBuildingStock> findByProdId(Integer prodId);
 
+    List<ProductBuildingStock> findByBuildingIdAndProdIdIn(Integer buildingId, List<Integer> prodIds);
+
     Optional<ProductBuildingStock> findByProdIdAndBuildingId(Integer prodId, Integer buildingId);
 
     /** 재고 차감 시 비관적 락 */
