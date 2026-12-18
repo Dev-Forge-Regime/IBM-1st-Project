@@ -27,6 +27,7 @@ import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.response.PageResponse;
 import org.myweb.uniplace.global.security.AuthUser;
+import org.myweb.uniplace.global.security.CurrentAdministrator;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -46,6 +47,7 @@ public class BoardServiceImpl implements BoardService {
     private static final String DEFAULT_BOARD_CODE = "BOARD_FREE";
 
     private final BoardRepository boardRepository;
+    private final CurrentAdministrator administrators;
     private final ReplyRepository replyRepository;
     private final FileService fileService;
     private final BoardLikeRepository boardLikeRepository;
@@ -57,17 +59,13 @@ public class BoardServiceImpl implements BoardService {
     @Transactional(readOnly = true)
     public PageResponse<BoardResponse> getBoardList(String boardType, Pageable pageable) {
 
+        var viewer = CommunityViewer.current(administrators);
         String normalizedType = normalizeBoardCodeForFilter(boardType);
         if (normalizedType != null) {
             Pageable pageReq = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
             Page<Board> page = boardRepository.findByCodeOrderByBoardIdDesc(normalizedType, pageReq);
-            String me = tryCurrentUserId();
-            Page<BoardResponse> mapped = page.map(b -> {
-                long cnt = boardLikeRepository.countByIdBoardId(b.getBoardId());
-                boolean liked = (me != null) && boardLikeRepository.existsByIdUserIdAndIdBoardId(me, b.getBoardId());
-                org.myweb.uniplace.domain.user.domain.entity.User author = userRepository.findById(b.getUserId()).orElse(null);
-                return BoardResponse.fromEntity(b, cnt, liked, author);
-            });
+            Page<BoardResponse> mapped = page.map(b -> response(b, null,
+                    boardLikeRepository.countByIdBoardId(b.getBoardId()), viewer));
             return PageResponse.of(mapped);
         }
 
@@ -91,27 +89,14 @@ public class BoardServiceImpl implements BoardService {
         List<Integer> unionIds = new ArrayList<>(unionSet);
 
         Map<Integer, Long> likeCountMap = loadBoardLikeCounts(unionIds);
-        String me = tryCurrentUserId();
-
         List<BoardResponse> topResp = weeklyTop.stream()
-                .map(b -> {
-                    long cnt = likeCountMap.getOrDefault(b.getBoardId(), 0L);
-                    boolean liked = (me != null) && boardLikeRepository.existsByIdUserIdAndIdBoardId(me, b.getBoardId());
-                    org.myweb.uniplace.domain.user.domain.entity.User author = userRepository.findById(b.getUserId()).orElse(null);
-                    return BoardResponse.fromEntity(b, cnt, liked, author);
-                })
+                .map(b -> response(b, null, likeCountMap.getOrDefault(b.getBoardId(), 0L), viewer))
                 .toList();
 
         Set<Integer> topIdSet = new HashSet<>(topIds);
-
         List<BoardResponse> pageResp = page.getContent().stream()
                 .filter(b -> !topIdSet.contains(b.getBoardId()))
-                .map(b -> {
-                    long cnt = likeCountMap.getOrDefault(b.getBoardId(), 0L);
-                    boolean liked = (me != null) && boardLikeRepository.existsByIdUserIdAndIdBoardId(me, b.getBoardId());
-                    org.myweb.uniplace.domain.user.domain.entity.User author = userRepository.findById(b.getUserId()).orElse(null);
-                    return BoardResponse.fromEntity(b, cnt, liked, author);
-                })
+                .map(b -> response(b, null, likeCountMap.getOrDefault(b.getBoardId(), 0L), viewer))
                 .toList();
 
         List<BoardResponse> merged = new ArrayList<>();
@@ -140,13 +125,9 @@ public class BoardServiceImpl implements BoardService {
             page = boardRepository.findByUserIdOrderByBoardIdDesc(userId, pageReq);
         }
 
-        String me = userId;
-        org.myweb.uniplace.domain.user.domain.entity.User meUser = userRepository.findById(userId).orElse(null);
-        Page<BoardResponse> mapped = page.map(b -> {
-            long cnt = boardLikeRepository.countByIdBoardId(b.getBoardId());
-            boolean liked = boardLikeRepository.existsByIdUserIdAndIdBoardId(me, b.getBoardId());
-            return BoardResponse.fromEntity(b, cnt, liked, meUser);
-        });
+        var viewer = CommunityViewer.current(administrators);
+        Page<BoardResponse> mapped = page.map(b -> response(b, null,
+                boardLikeRepository.countByIdBoardId(b.getBoardId()), viewer));
         return PageResponse.of(mapped);
     }
 
@@ -166,11 +147,16 @@ public class BoardServiceImpl implements BoardService {
 
         long likeCount = boardLikeRepository.countByIdBoardId(boardId);
 
-        String me = tryCurrentUserId();
-        boolean liked = (me != null) && boardLikeRepository.existsByIdUserIdAndIdBoardId(me, boardId);
+        return response(board, files, likeCount, CommunityViewer.current(administrators));
+    }
 
-        org.myweb.uniplace.domain.user.domain.entity.User author = userRepository.findById(board.getUserId()).orElse(null);
-        return BoardResponse.fromEntity(board, files, likeCount, liked, author);
+    private BoardResponse response(Board board, List<FileResponse> files, long count, CommunityViewer viewer) {
+        boolean liked = viewer.userId() != null
+                && boardLikeRepository.existsByIdUserIdAndIdBoardId(viewer.userId(), board.getBoardId());
+        var author = board.isAnonymous() && !viewer.administrator() ? null
+                : userRepository.findById(board.getUserId()).orElse(null);
+        return BoardResponse.fromEntity(board, files, count, liked, author,
+                viewer.owns(board.getUserId()), viewer.administrator());
     }
 
     @Override
@@ -284,7 +270,7 @@ public class BoardServiceImpl implements BoardService {
     public PageResponse<BoardResponse> searchBoards(String boardType, String searchType, String keyword, Pageable pageable) {
         String normalizedCode = normalizeBoardCodeForFilter(boardType);
         Pageable pageReq = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
-        String me = tryCurrentUserId();
+        var viewer = CommunityViewer.current(administrators);
 
         Page<Board> page;
         if ("userId".equalsIgnoreCase(searchType)) {
@@ -296,12 +282,8 @@ public class BoardServiceImpl implements BoardService {
             page = boardRepository.searchByTitle(normalizedCode, keyword == null ? "" : keyword, pageReq);
         }
 
-        Page<BoardResponse> mapped = page.map(b -> {
-            long cnt = boardLikeRepository.countByIdBoardId(b.getBoardId());
-            boolean liked = (me != null) && boardLikeRepository.existsByIdUserIdAndIdBoardId(me, b.getBoardId());
-            org.myweb.uniplace.domain.user.domain.entity.User author = userRepository.findById(b.getUserId()).orElse(null);
-            return BoardResponse.fromEntity(b, cnt, liked, author);
-        });
+        Page<BoardResponse> mapped = page.map(b -> response(b, null,
+                boardLikeRepository.countByIdBoardId(b.getBoardId()), viewer));
         return PageResponse.of(mapped);
     }
 
@@ -318,11 +300,6 @@ public class BoardServiceImpl implements BoardService {
         return map;
     }
 
-    private String tryCurrentUserId() {
-        try { return requireCurrentUserId(); }
-        catch (Exception e) { return null; }
-    }
-
     private String requireCurrentUserId() {
         return requireCurrentAuthUser().getUserId();
     }
@@ -332,7 +309,7 @@ public class BoardServiceImpl implements BoardService {
         if (auth == null) throw new BusinessException(ErrorCode.UNAUTHORIZED);
 
         Object p = auth.getPrincipal();
-        if (p instanceof AuthUser au) return au;
+        if (p instanceof AuthUser au && !"guest".equalsIgnoreCase(au.getRole())) return au;
         throw new BusinessException(ErrorCode.UNAUTHORIZED);
     }
 
@@ -341,7 +318,7 @@ public class BoardServiceImpl implements BoardService {
         if (role == null) throw new BusinessException(ErrorCode.FORBIDDEN);
 
         String normalized = role.trim().toLowerCase(Locale.ROOT);
-        boolean isAdmin = "admin".equals(normalized);
+        boolean isAdmin = administrators.matches(authUser);
         boolean isTenant = "tenant".equals(normalized);
         boolean isUser = "user".equals(normalized);
 
@@ -361,12 +338,11 @@ public class BoardServiceImpl implements BoardService {
     }
 
     private boolean canModifyBoard(Board board, AuthUser authUser) {
-        String role = authUser.getRole();
         String userId = authUser.getUserId();
         String boardCode = String.valueOf(board.getCode());
 
         boolean isOwner = userId != null && userId.equals(board.getUserId());
-        boolean isAdmin = role != null && "admin".equalsIgnoreCase(role.trim());
+        boolean isAdmin = administrators.matches(authUser);
 
         // 자유게시판/질문게시판/후기게시판은 관리자 또는 작성자 본인 수정/삭제 허용
         if ("BOARD_FREE".equalsIgnoreCase(boardCode)

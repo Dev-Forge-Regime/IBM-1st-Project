@@ -90,7 +90,8 @@ public final class AiDataContract {
             + " building_usage, exist_elv, parking_capacity, building_lessor_nm, building_lessor_tel,"
             + " building_lessor_addr, created_at, updated_at, delete_yn FROM building",
         "room_reservation", PUBLIC_PROJECTIONS.get("room_reservation"),
-        "notification", "SELECT notification_id, receiver_id, code, sender_id,"
+        "notification", "SELECT notification_id, receiver_id, code,"
+            + " CASE WHEN code IN ('BRD_REPLY', 'BRD_REREPLY') THEN NULL ELSE sender_id END AS sender_id,"
             + " CASE WHEN target = 'tour' THEN NULL ELSE message END AS message,"
             + " created_at, is_read, is_read_at, target_id, target, url_path FROM notification"
     );

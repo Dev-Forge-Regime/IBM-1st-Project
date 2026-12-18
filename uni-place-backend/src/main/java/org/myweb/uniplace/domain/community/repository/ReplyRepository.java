@@ -16,6 +16,13 @@ public interface ReplyRepository extends JpaRepository<Reply, Integer> {
 
     List<Reply> findByBoardIdAndParentIdOrderByCreatedAtAscReplySeqAsc(Integer boardId, Integer parentId);
 
+    @Query("""
+        select r.userId from Reply r
+         where r.boardId = :boardId and upper(r.anonymity) = 'Y'
+         group by r.userId order by min(r.replyId)
+        """)
+    List<String> findAnonymousAuthors(@Param("boardId") Integer boardId);
+
     long countByBoardId(Integer boardId);
 
     // ✅ 관리자 삭제용: boardId에 속한 replyId들
