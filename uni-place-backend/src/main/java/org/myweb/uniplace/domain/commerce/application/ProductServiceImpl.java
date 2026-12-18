@@ -11,6 +11,7 @@ import org.myweb.uniplace.domain.commerce.domain.entity.ProductBuildingStock;
 import org.myweb.uniplace.domain.commerce.domain.enums.ProductStatus;
 import org.myweb.uniplace.domain.commerce.repository.ProductBuildingStockRepository;
 import org.myweb.uniplace.domain.commerce.repository.ProductRepository;
+import org.myweb.uniplace.domain.property.repository.BuildingRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.springframework.stereotype.Service;
@@ -26,75 +27,35 @@ public class ProductServiceImpl implements ProductService {
 
     private final ProductRepository productRepository;
     private final ProductBuildingStockRepository buildingStockRepository;
+    private final BuildingRepository buildingRepository;
 
     // ── 기본 상품 조회 ────────────────────────────────────────────────────────
 
     @Override
     @Transactional(readOnly = true)
     public List<Product> getAllOnSaleProducts() {
-        return productRepository.findAll()
-                .stream()
-                .filter(p -> p.getProdSt() == ProductStatus.on_sale)
-                .toList();
+        return productRepository.findByProdSt(ProductStatus.on_sale);
     }
 
-    /**
-     * 빌딩별 재고 포함 전체 상품 목록
-     * - 상품당 모든 빌딩의 재고를 Map<buildingId, stock>으로 묶어 반환
-     */
     @Override
     @Transactional(readOnly = true)
     public List<ProductWithBuildingStockResponse> getAllOnSaleProductsWithBuildingStocks() {
-        List<Product> products = getAllOnSaleProducts();
-        if (products.isEmpty()) return List.of();
-
-        List<Integer> prodIds = products.stream()
-                .map(Product::getProdId)
-                .toList();
-
-        List<ProductBuildingStock> allStocks = buildingStockRepository.findAll()
-                .stream()
-                .filter(s -> prodIds.contains(s.getProdId()))
-                .toList();
-
-        // prodId → [stocks] 그룹핑
-        Map<Integer, List<ProductBuildingStock>> stockMap = allStocks.stream()
-                .collect(Collectors.groupingBy(ProductBuildingStock::getProdId));
-
-        return products.stream()
-                .map(p -> new ProductWithBuildingStockResponse(
-                        p,
-                        stockMap.getOrDefault(p.getProdId(), List.of())
-                ))
-                .toList();
+        return withBuildingStock(getAllOnSaleProducts());
     }
 
-    /**
-     * 관리자용: 전체 상품(on_sale + sold_out) + 빌딩별 재고 포함
-     */
     @Override
     @Transactional(readOnly = true)
     public List<ProductWithBuildingStockResponse> getAllProductsWithBuildingStocks() {
-        List<Product> products = productRepository.findAll();
+        return withBuildingStock(productRepository.findAll());
+    }
+
+    private List<ProductWithBuildingStockResponse> withBuildingStock(List<Product> products) {
         if (products.isEmpty()) return List.of();
-
-        List<Integer> prodIds = products.stream()
-                .map(Product::getProdId)
-                .toList();
-
-        List<ProductBuildingStock> allStocks = buildingStockRepository.findAll()
-                .stream()
-                .filter(s -> prodIds.contains(s.getProdId()))
-                .toList();
-
-        Map<Integer, List<ProductBuildingStock>> stockMap = allStocks.stream()
-                .collect(Collectors.groupingBy(ProductBuildingStock::getProdId));
-
+        var ids = products.stream().map(Product::getProdId).toList();
+        Map<Integer, List<ProductBuildingStock>> stockMap = buildingStockRepository.findByProdIdIn(ids)
+                .stream().collect(Collectors.groupingBy(ProductBuildingStock::getProdId));
         return products.stream()
-                .map(p -> new ProductWithBuildingStockResponse(
-                        p,
-                        stockMap.getOrDefault(p.getProdId(), List.of())
-                ))
+                .map(p -> new ProductWithBuildingStockResponse(p, stockMap.getOrDefault(p.getProdId(), List.of())))
                 .toList();
     }
 
@@ -170,29 +131,25 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     @Transactional
-    public ProductBuildingStockResponse upsertBuildingStock(Integer prodId, Integer buildingId, Integer stock) {
-        // 상품 존재 검증
-        productRepository.findById(prodId)
+    public ProductBuildingStockResponse upsertBuildingStock(Integer prodId, Integer buildingId, int stock,
+                                                            Integer expectedStock, boolean expectMissing) {
+        if (stock < 0 || (expectedStock != null && (expectedStock < 0 || expectMissing))) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
+        // Match checkout's product-then-stock lock order, even for the first row in a building.
+        productRepository.findByIdWithLock(prodId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
+        buildingRepository.findByBuildingIdAndDeleteYn(buildingId, "N")
+                .orElseThrow(() -> new BusinessException(ErrorCode.BUILDING_NOT_FOUND));
+        var current = buildingStockRepository.findByProdIdAndBuildingIdWithLock(prodId, buildingId);
+        if ((expectMissing && current.isPresent())
+                || (expectedStock != null && !expectedStock.equals(current.map(ProductBuildingStock::getStock).orElse(null)))) {
+            throw new BusinessException(ErrorCode.STOCK_CHANGED);
+        }
 
-        ProductBuildingStock entity = buildingStockRepository
-                .findByProdIdAndBuildingId(prodId, buildingId)
-                .orElseGet(() -> ProductBuildingStock.builder()
-                        .prodId(prodId)
-                        .buildingId(buildingId)
-                        .stock(0)
-                        .build());
-
-        // 빌더 이후 stock 세팅은 reflection이 필요하므로 새 객체 생성
-        ProductBuildingStock updated = ProductBuildingStock.builder()
-                .stockId(entity.getStockId())
-                .prodId(prodId)
-                .buildingId(buildingId)
-                .stock(stock)
-                .updatedAt(java.time.LocalDateTime.now())
-                .build();
-
-        return new ProductBuildingStockResponse(buildingStockRepository.save(updated));
+        var row = current.orElseGet(() -> ProductBuildingStock.builder().prodId(prodId).buildingId(buildingId).build());
+        row.setStock(stock);
+        return new ProductBuildingStockResponse(buildingStockRepository.save(row));
     }
 
     @Override
