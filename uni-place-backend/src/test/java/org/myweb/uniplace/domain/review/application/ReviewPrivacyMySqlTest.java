@@ -171,6 +171,48 @@ class ReviewPrivacyMySqlTest {
     }
 
     @Test
+    void roomPickerOnlyIncludesMyStartedLeasesAndOwnReviewWithoutContractDetails() throws Exception {
+        String url = "/reviews/rooms/me";
+        mvc.perform(get(url)).andExpect(status().is4xxClientError());
+        mvc.perform(get(url).header("Authorization", token(author, "guest"))).andExpect(status().isForbidden());
+        var today = LocalDate.now(clock);
+        jdbc.update("""
+            insert into contract(user_id,room_id,contract_start,contract_end,rent_price,payment_day,
+                                 contract_st,lessor_nm,lessor_tel,lessor_addr,lessor_rrn)
+            values (?,?,?,?,100,1,'active','private-landlord','000','test','test')
+            """, author, id, today.plusDays(1), today.plusDays(30));
+        read(url, owner).andExpect(jsonPath("$.data").isEmpty());
+        String other = "private-reader" + id;
+        jdbc.update("""
+            insert into contract(user_id,room_id,contract_start,contract_end,rent_price,payment_day,
+                                 contract_st,lessor_nm,lessor_tel,lessor_addr,lessor_rrn)
+            values (?,?,?,?,100,1,'ended','private-landlord','000','test','test'),
+                   (?,?,?,?,100,1,'ended','private-landlord','000','test','test')
+            """, author, id, today.minusMonths(3), today.minusMonths(2),
+                 author, id, today.minusMonths(2), today.minusDays(1));
+        jdbc.update("insert into reviews(user_id,room_id,rating) values (?,?,5)", other, id);
+        read(url + "?userId=" + author, reader).andExpect(jsonPath("$.data").isEmpty());
+        read(url + "?roomId=1", owner).andExpect(jsonPath("$.data").isEmpty());
+        read(url, owner).andExpect(jsonPath("$.data.length()").value(1))
+            .andExpect(jsonPath("$.data[0].roomId").value(id))
+            .andExpect(jsonPath("$.data[0].roomNo").value(id - 900000))
+            .andExpect(jsonPath("$.data[0].buildingNm").isNotEmpty())
+            .andExpect(jsonPath("$.data[0].reviewId").doesNotExist())
+            .andExpect(content().string(not(containsString("private-"))))
+            .andExpect(content().string(not(containsString("contract"))))
+            .andExpect(content().string(not(containsString("rentPrice"))))
+            .andExpect(header().string("Cache-Control", containsString("no-store")));
+        assertThat(create(owner)).isEqualTo(200);
+        int ownReview = reviewId();
+        read(url + "?roomId=" + id, owner).andExpect(jsonPath("$.data[0].reviewId").value(ownReview));
+        mvc.perform(delete("/reviews/" + ownReview).header("Authorization", owner)).andExpect(status().isOk());
+        read(url, owner).andExpect(jsonPath("$.data[0].reviewId").doesNotExist());
+        jdbc.update("update rooms set delete_yn='Y' where room_id=?", id);
+        read(url, owner).andExpect(jsonPath("$.data").isEmpty());
+        assertThat(create(owner)).isEqualTo(404);
+    }
+
+    @Test
     void likesAreIdempotentAndCountedAcrossAllViews() throws Exception {
         review();
         assertThat(race(() -> mvc.perform(post(path + "/likes").header("Authorization", reader))
