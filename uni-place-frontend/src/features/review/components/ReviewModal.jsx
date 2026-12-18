@@ -1,26 +1,16 @@
 // features/review/components/ReviewModal.jsx
 // mode: 'detail' | 'write' | 'edit'
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { reviewApi } from '../api/reviewApi';
+import {
+  useReviewDetail,
+  useReviewLike,
+  reviewErrorMessage,
+} from '../hooks/useReviews';
+import { adminApi } from '../../admin/api/adminApi';
 import { toApiImageUrl } from '../../file/api/fileApi';
 import { useAuth } from '../../user/hooks/useAuth';
 import styles from './ReviewModal.module.css';
-
-// ── 조회수 중복 방지 (StrictMode 2회 실행 대응, 5초 이내 재조회 무시) ──
-const READ_COUNT_DEDUPE_MS = 5000;
-function shouldIncreaseReviewReadCount(reviewId) {
-  if (!reviewId) return false;
-  const key = `review-read:${reviewId}`;
-  const now = Date.now();
-  try {
-    const prev = Number(sessionStorage.getItem(key) || 0);
-    if (now - prev < READ_COUNT_DEDUPE_MS) return false;
-    sessionStorage.setItem(key, String(now));
-    return true;
-  } catch {
-    return true;
-  }
-}
 
 /* ── 별점 표시 ── */
 function StarRating({ value = 0, size = 'md' }) {
@@ -142,30 +132,41 @@ function Lightbox({ images, index, onClose }) {
  *  onClose: () => void
  *  onSaved: () => void   작성/수정/삭제 성공 후 콜백
  */
-export default function ReviewModal({
+export default function ReviewModal(props) {
+  const { user, loading } = useAuth();
+  if (loading) return null;
+  const key = JSON.stringify([
+    user?.userId,
+    user?.userRole,
+    props.mode,
+    props.roomId,
+    props.reviewId,
+  ]);
+  return <ReviewPanel key={key} {...props} user={user} />;
+}
+
+function ReviewPanel({
   mode: initialMode,
-  reviewId: initReviewId,
+  reviewId,
   roomId,
+  user,
   onClose,
   onSaved,
+  onLiked,
   noOverlay = false,
 }) {
-  const { user } = useAuth();
-  const isAdmin = String(user?.userRole ?? '').toLowerCase() === 'admin';
-  // 계약 종료 후 ROLE_USER로 롤백된 사람도 본인 리뷰 수정/삭제 가능하도록 isTenant 체크 제거
-  const isLoggedIn = !!user;
-
   const [mode, setMode] = useState(initialMode);
-  const reviewId = initReviewId;
-
-  // 상세 데이터
-  const [review, setReview] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const { review, loading, error } = useReviewDetail(
+    initialMode === 'write' ? null : reviewId,
+    { countView: initialMode === 'detail' }
+  );
+  const isOwner = !!user && review?.mine === true;
+  const canModerate =
+    String(user?.userRole ?? '').toLowerCase() === 'admin' &&
+    !!review?.realUserId;
   const [lightbox, setLightbox] = useState(null);
-
-  // 좋아요
-  const [liked, setLiked] = useState(false);
-  const [likeCount, setLikeCount] = useState(0);
+  const { liked, likeCount, likePending, likeError, handleLike } =
+    useReviewLike(review, user, onLiked);
 
   // 작성/수정 폼
   const [rating, setRating] = useState(0);
@@ -178,58 +179,35 @@ export default function ReviewModal({
   const [formErr, setFormErr] = useState('');
   const fileInputRef = useRef();
 
-  // 상세 로드
-  const loadDetail = useCallback(
-    async (id) => {
-      if (!id) return;
-      setLoading(true);
-      try {
-        // edit 모드는 조회수 증가 없이 로드, detail 모드는 중복 방지 후 증가
-        const increaseReadCount =
-          mode === 'edit' ? false : shouldIncreaseReviewReadCount(id);
-        const data = await reviewApi.getDetail(id, { increaseReadCount });
-        setReview(data);
-        setLiked(data?.likedByMe ?? false);
-        setLikeCount(data?.likeCount ?? 0);
-        if (mode === 'edit') {
-          setRating(data.rating ?? 0);
-          setReviewTitle(data.reviewTitle ?? '');
-          setReviewCtnt(data.reviewCtnt ?? '');
-        }
-      } catch (e) {
-        setFormErr(e.message || '불러오지 못했습니다.');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [mode]
-  );
-
   useEffect(() => {
-    if ((mode === 'detail' || mode === 'edit') && reviewId)
-      loadDetail(reviewId);
-  }, [mode, reviewId, loadDetail]);
-
-  const [likePending, setLikePending] = useState(false);
-  const handleLike = useCallback(async () => {
-    if (!user || likePending) return;
-    setLikePending(true);
-    try {
-      if (liked) {
-        await reviewApi.unlikeReview(reviewId);
-        setLiked(false);
-        setLikeCount((c) => Math.max(0, c - 1));
-      } else {
-        await reviewApi.likeReview(reviewId);
-        setLiked(true);
-        setLikeCount((c) => c + 1);
-      }
-    } catch (e) {
-      console.warn('review like error:', e?.message);
-    } finally {
-      setLikePending(false);
+    if (mode === 'edit' && isOwner) {
+      setRating(review.rating ?? 0);
+      setReviewTitle(review.reviewTitle ?? '');
+      setReviewCtnt(review.reviewCtnt ?? '');
     }
-  }, [liked, likePending, reviewId, user]);
+  }, [mode, isOwner, review]);
+
+  const mounted = useRef(false);
+  const urls = useRef(new Set());
+  useEffect(() => {
+    mounted.current = true;
+    const activeUrls = urls.current;
+    return () => {
+      mounted.current = false;
+      activeUrls.forEach((url) => URL.revokeObjectURL(url));
+      activeUrls.clear();
+    };
+  }, []);
+
+  const cancelEdit = () => {
+    previews.forEach((url) => URL.revokeObjectURL(url));
+    urls.current.clear();
+    setPreviews([]);
+    setNewFiles([]);
+    setDeleteFiles(false);
+    setFormErr('');
+    setMode('detail');
+  };
 
   // 파일 추가
   const handleAddFiles = (e) => {
@@ -237,23 +215,22 @@ export default function ReviewModal({
     const remaining = 5 - newFiles.length;
     const toAdd = files.slice(0, remaining);
     setNewFiles((prev) => [...prev, ...toAdd]);
-    setPreviews((prev) => [
-      ...prev,
-      ...toAdd.map((f) => URL.createObjectURL(f)),
-    ]);
+    const added = toAdd.map((file) => URL.createObjectURL(file));
+    added.forEach((url) => urls.current.add(url));
+    setPreviews((prev) => [...prev, ...added]);
     e.target.value = '';
   };
   const removeNewFile = (idx) => {
+    URL.revokeObjectURL(previews[idx]);
+    urls.current.delete(previews[idx]);
     setNewFiles((prev) => prev.filter((_, i) => i !== idx));
-    setPreviews((prev) => {
-      URL.revokeObjectURL(prev[idx]);
-      return prev.filter((_, i) => i !== idx);
-    });
+    setPreviews((prev) => prev.filter((_, i) => i !== idx));
   };
 
   // 제출
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting || !user || (mode === 'edit' && !isOwner)) return;
     setFormErr('');
     if (rating === 0) {
       setFormErr('별점을 선택해 주세요.');
@@ -280,28 +257,33 @@ export default function ReviewModal({
           newFiles
         );
       }
+      if (!mounted.current) return;
       onSaved?.();
       onClose();
     } catch (err) {
-      const code = err?.errorCode || '';
-      const MAP = {
-        REVIEW_409: '이미 이 방에 리뷰를 작성하셨습니다.',
-        REVIEW_403_1: '입주자만 리뷰를 작성·수정할 수 있습니다.',
-        REVIEW_403_2:
-          '해당 방의 계약이 활성 중이거나 종료된 이력이 있는 경우에만 리뷰를 작성할 수 있습니다.',
-      };
-      setFormErr(MAP[code] || err?.message || '저장에 실패했습니다.');
+      setFormErr(reviewErrorMessage(err, '저장에 실패했습니다.'));
     } finally {
       setSubmitting(false);
     }
   };
 
   // 삭제
-  const handleDelete = async () => {
-    if (!window.confirm('리뷰를 삭제할까요?')) return;
+  const handleDelete = async (moderating) => {
+    if (submitting || (moderating ? !canModerate : !isOwner)) return;
+    if (
+      !window.confirm(
+        moderating
+          ? '관리자 권한으로 이 리뷰를 삭제할까요?'
+          : '리뷰를 삭제할까요?'
+      )
+    )
+      return;
     setSubmitting(true);
+    setFormErr('');
     try {
-      await reviewApi.remove(reviewId);
+      if (moderating) await adminApi.adminDeleteReview(reviewId);
+      else await reviewApi.remove(reviewId);
+      if (!mounted.current) return;
       onSaved?.();
       onClose();
     } catch (e) {
@@ -315,7 +297,7 @@ export default function ReviewModal({
   const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
   const imageFiles = (review?.files ?? []).filter((f) => {
     const t = (f.fileType || '').toLowerCase();
-    return IMAGE_EXTS.includes(t) || t.startsWith('image/');
+    return IMAGE_EXTS.includes(t) || t === 'image' || t.startsWith('image/');
   });
   const imageUrls = imageFiles.map((f) => toApiImageUrl(f.viewUrl));
 
@@ -345,7 +327,7 @@ export default function ReviewModal({
       <div className={styles.detailMeta}>
         <StarRating value={review.rating} size="lg" />
         <span className={styles.ratingNum}>{review.rating}.0</span>
-        <span className={styles.authorName}>{review.userId ?? '-'}</span>
+        <span className={styles.authorName}>{review.userId || '입주자'}</span>
         <span className={styles.detailDate}>
           {review.createdAt
             ? new Date(review.createdAt).toLocaleDateString('ko-KR')
@@ -390,6 +372,9 @@ export default function ReviewModal({
           <button
             type="button"
             onClick={handleLike}
+            disabled={likePending}
+            aria-pressed={liked}
+            aria-label={`좋아요 ${likeCount}`}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -413,9 +398,14 @@ export default function ReviewModal({
         )}
       </div>
 
+      {(formErr || likeError) && (
+        <p role="alert" className={styles.formErr}>
+          {formErr || likeError}
+        </p>
+      )}
       {/* 본인 또는 어드민 액션 */}
       <div className={styles.detailActions}>
-        {isLoggedIn && user?.userId === review.realUserId && (
+        {isOwner && (
           <>
             <button
               type="button"
@@ -429,18 +419,18 @@ export default function ReviewModal({
             <button
               type="button"
               className={styles.deleteBtn}
-              onClick={handleDelete}
+              onClick={() => handleDelete(false)}
               disabled={submitting}
             >
               삭제
             </button>
           </>
         )}
-        {isAdmin && (
+        {canModerate && (
           <button
             type="button"
             className={styles.adminDeleteBtn}
-            onClick={handleDelete}
+            onClick={() => handleDelete(true)}
             disabled={submitting}
           >
             🗑 관리자 삭제
@@ -536,7 +526,11 @@ export default function ReviewModal({
           onChange={handleAddFiles}
         />
       </div>
-      {formErr && <p className={styles.formErr}>{formErr}</p>}
+      {formErr && (
+        <p role="alert" className={styles.formErr}>
+          {formErr}
+        </p>
+      )}
       <button type="submit" className={styles.submitBtn} disabled={submitting}>
         {submitting
           ? '저장 중...'
@@ -568,22 +562,32 @@ export default function ReviewModal({
       )}
 
       {/* 모달 패널 */}
-      <div className={noOverlay ? styles.modalInline : styles.modal} role="dialog" aria-modal="true">
+      <div
+        className={noOverlay ? styles.modalInline : styles.modal}
+        role="dialog"
+        aria-modal={!noOverlay}
+        aria-label={titleMap[mode]}
+      >
         {/* 헤더 */}
         <div className={styles.modalHeader}>
-          {mode === 'edit' && (
+          {mode === 'edit' && isOwner && (
             <button
               type="button"
               className={styles.backInModal}
-              onClick={() => {
-                setMode('detail');
-              }}
+              onClick={cancelEdit}
+              disabled={submitting}
+              aria-label="상세로 돌아가기"
             >
               ←
             </button>
           )}
           <h2 className={styles.modalTitle}>{titleMap[mode]}</h2>
-          <button type="button" className={styles.closeBtn} onClick={onClose}>
+          <button
+            type="button"
+            className={styles.closeBtn}
+            aria-label="리뷰 닫기"
+            onClick={onClose}
+          >
             ×
           </button>
         </div>
@@ -594,13 +598,21 @@ export default function ReviewModal({
             <div className={styles.centerBox}>
               <span className={styles.spinner} />
             </div>
-          ) : mode === 'detail' && review ? (
+          ) : error || (mode !== 'write' && !review) ? (
+            <p className={styles.formErr} role="alert">
+              {error || '리뷰를 찾을 수 없습니다.'}
+            </p>
+          ) : mode === 'detail' ? (
             renderDetail()
-          ) : mode === 'write' || mode === 'edit' ? (
+          ) : !user || (mode === 'edit' && !isOwner) ? (
+            <p className={styles.formErr} role="alert">
+              {user
+                ? '본인이 작성한 리뷰만 수정할 수 있습니다.'
+                : '로그인이 필요합니다.'}
+            </p>
+          ) : (
             renderForm()
-          ) : formErr ? (
-            <p className={styles.formErr}>{formErr}</p>
-          ) : null}
+          )}
         </div>
       </div>
     </div>

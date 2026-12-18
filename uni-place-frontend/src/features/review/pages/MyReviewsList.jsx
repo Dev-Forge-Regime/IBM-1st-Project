@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMyReviews, useReviewActions } from '../hooks/useReviews';
+import { useAuth } from '../../user/hooks/useAuth';
 import ReviewModal from '../components/ReviewModal';
 import styles from './ReviewList.module.css';
 import { toApiImageUrl } from '../../file/api/fileApi';
@@ -25,7 +26,11 @@ function ReviewCard({ review, onView, onEdit, onDelete }) {
       onClick={() => onView(review.reviewId)}
       role="button"
       tabIndex={0}
-      onKeyDown={(e) => e.key === 'Enter' && onView(review.reviewId)}
+      onKeyDown={(e) =>
+        e.target === e.currentTarget &&
+        e.key === 'Enter' &&
+        onView(review.reviewId)
+      }
     >
       <div className={styles.cardTop}>
         <div className={styles.roomInfo}>
@@ -61,27 +66,31 @@ function ReviewCard({ review, onView, onEdit, onDelete }) {
             : ''}
         </span>
         <span className={styles.readCount}>👁 {review.readCount ?? 0}</span>
-        <span className={styles.readCount}>🤍 {review.likeCount ?? 0}</span>
-        <div
-          className={styles.actions}
-          onClick={(e) => e.stopPropagation()}
-          role="presentation"
-        >
-          <button
-            className={styles.editBtn}
-            type="button"
-            onClick={() => onEdit(review.reviewId)}
+        <span className={styles.readCount}>
+          {review.likedByMe ? '❤️' : '🤍'} {review.likeCount ?? 0}
+        </span>
+        {review.mine === true && (
+          <div
+            className={styles.actions}
+            onClick={(e) => e.stopPropagation()}
+            role="presentation"
           >
-            수정
-          </button>
-          <button
-            className={styles.deleteBtn}
-            type="button"
-            onClick={() => onDelete(review.reviewId)}
-          >
-            삭제
-          </button>
-        </div>
+            <button
+              className={styles.editBtn}
+              type="button"
+              onClick={() => onEdit(review.reviewId)}
+            >
+              수정
+            </button>
+            <button
+              className={styles.deleteBtn}
+              type="button"
+              onClick={() => onDelete(review.reviewId)}
+            >
+              삭제
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -116,10 +125,17 @@ function Pagination({ pagination, onPage }) {
 }
 
 export default function MyReviewsList() {
+  const { user, loading } = useAuth();
+  if (loading) return null;
+  if (!user) return <p role="alert">로그인이 필요합니다.</p>;
+  return <MyReviews key={JSON.stringify([user.userId, user.userRole])} />;
+}
+
+function MyReviews() {
   const navigate = useNavigate();
   const { reviews, pagination, loading, error, goToPage, refetch } =
     useMyReviews();
-  const { remove, submitting } = useReviewActions();
+  const { remove, submitting, error: removeError } = useReviewActions();
   const [reviewModal, setReviewModal] = useState(null); // { mode, reviewId }
 
   // 다른 페이지(상세 등) 다녀온 뒤 탭이 다시 활성화되면 즉시 refetch → readCount 즉시 반영
@@ -132,9 +148,11 @@ export default function MyReviewsList() {
   }, [refetch]);
 
   const handleDelete = async (reviewId) => {
-    if (!window.confirm('리뷰를 삭제할까요?')) return;
+    if (submitting || !window.confirm('리뷰를 삭제할까요?')) return;
     const ok = await remove(reviewId);
-    if (ok) refetch();
+    if (ok && reviews.length === 1 && pagination.page > 0)
+      goToPage(pagination.page - 1);
+    else if (ok) refetch();
   };
 
   return (
@@ -157,7 +175,11 @@ export default function MyReviewsList() {
         </button>
       </div>
 
-      {error && <p className={styles.errorMsg}>{error}</p>}
+      {(error || removeError) && (
+        <p className={styles.errorMsg} role="alert">
+          {error || removeError}
+        </p>
+      )}
 
       {loading ? (
         <div className={styles.loadingWrap}>

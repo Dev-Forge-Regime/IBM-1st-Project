@@ -97,15 +97,12 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/products/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/banners").permitAll()
                 .requestMatchers(HttpMethod.GET, "/banners/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/reviews/my").hasAnyRole("USER", "TENANT", "ADMIN")
                 .requestMatchers(HttpMethod.GET, "/reviews").permitAll()
                 .requestMatchers(HttpMethod.GET, "/reviews/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/boards").permitAll()
                 .requestMatchers(HttpMethod.GET, "/boards/**").permitAll()
-                .requestMatchers(HttpMethod.POST, "/reviews/*/likes").authenticated()
-                .requestMatchers(HttpMethod.DELETE, "/reviews/*/likes").authenticated()
-                .requestMatchers(HttpMethod.POST, "/reviews").authenticated()
-                .requestMatchers(HttpMethod.PUT, "/reviews/**").authenticated()
-                .requestMatchers(HttpMethod.DELETE, "/reviews/**").authenticated()
+                .requestMatchers("/reviews", "/reviews/**").hasAnyRole("USER", "TENANT", "ADMIN")
                 .requestMatchers(HttpMethod.GET, "/notices").permitAll()
                 .requestMatchers(HttpMethod.GET, "/notices/**").permitAll()
                 .requestMatchers(HttpMethod.POST, "/notices").hasRole("ADMIN")
@@ -156,7 +153,7 @@ public class SecurityConfig {
                 .requestMatchers("/contracts/**", "/building-access/**").hasAnyRole("USER", "TENANT", "ADMIN")
                 .requestMatchers("/admin/inspections/**", "/admin/contracts/**", "/admin/residents/**",
                         "/admin/monthly-charges/**", "/admin/payments/**", "/admin/refunds/**",
-                        "/admin/boards/**", "/admin/replies/**",
+                        "/admin/boards/**", "/admin/replies/**", "/admin/reviews/**",
                         "/admin/room-services/**", "/admin/orders/**", "/admin/products/**",
                         "/admin/buildings/**", "/admin/rooms/**", "/admin/spaces/**", "/admin/property/**")
                         .access((authentication, context) ->

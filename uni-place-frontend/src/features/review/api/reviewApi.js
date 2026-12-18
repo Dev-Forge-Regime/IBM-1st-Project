@@ -12,7 +12,7 @@
 //   DELETE /reviews/{reviewId}/likes         → 좋아요 취소 (auth)
 //
 // [ReviewResponse 필드]
-//   reviewId, userId, roomId, rating(1~5),
+//   reviewId, userId(표시명), mine, realUserId(관리자 전용), roomId, rating(1~5),
 //   reviewTitle, reviewCtnt, code, fileCk, replyCk,
 //   readCount, likeCount, likedByMe, createdAt, updatedAt, files[], thumbnailUrl,
 //   buildingId, buildingNm, roomNo
