@@ -398,6 +398,32 @@ charge sheets. Older responses without this field keep their previous status lab
 (cd uni-place-frontend && CHROMIUM_PATH=/usr/bin/chromium bash e2e/run-booking-conflict.sh --contracts)
 ```
 
+## Anonymous community posts and replies
+
+Deploy Spring and the web client together. Replace all older Spring instances
+and expire cached board lists and searches before relying on anonymous display.
+Older clients used author IDs to show edit controls. The new client uses
+`mine`, and uses `anonymousNumber` for anonymous replies within a thread.
+Numbers reflect the first remaining anonymous reply by each author and can
+change after moderation. They are display labels, never account identifiers.
+
+Only current administrators receive the account fields used for moderation.
+Identity searches exclude anonymous posts. Reply notifications omit the sender
+for both named and anonymous replies because a reply can become anonymous after
+the original notification. Existing notification records are unchanged.
+
+The web client filters board HTML before rendering. Inline images use the
+application file routes. Unknown external images in older posts are hidden.
+Other consumers of the board API must also treat the stored HTML as untrusted.
+
+```bash
+# From uni-place-backend with Docker available
+bash gradlew test --tests '*AnonymousCommunityMySqlTest' --tests '*AiSqlRewriterTest'
+# From uni-place-frontend
+npm test -- --maxWorkers=2 src/features/community
+CHROMIUM_PATH=/usr/bin/chromium bash e2e/run-booking-conflict.sh --contracts
+```
+
 ## Room service checkout and recommendations
 
 Apply V32 and V33 and update all Spring instances before publishing the new

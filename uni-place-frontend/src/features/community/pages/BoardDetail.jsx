@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
@@ -7,7 +13,8 @@ import { adminApi } from '../../admin/api/adminApi';
 import { useAuth } from '../../user/hooks/useAuth';
 import UserStatusModal from '../../user/components/UserStatusModal';
 import styles from './BoardDetail.module.css';
-import { toApiImageUrl } from '../../file/api/fileApi';
+import { boardAuthor, replyAuthor } from '../utils/communityAuthors';
+import { boardFileUrl, sanitizeBoardHtml } from '../utils/boardHtml';
 
 const READ_COUNT_DEDUPE_MS = 1500;
 
@@ -41,38 +48,6 @@ function typeLabel(code) {
   if (k.includes('REVIEW')) return '후기';
   if (k.includes('NOTICE')) return '공지';
   return code ?? '';
-}
-
-/* ── 익명 번호 매핑 ──────────────────────────────────────────
- * 백엔드 ReplyResponse:
- *   userId     = 비익명이면 닉네임, 익명이면 null
- *   realUserId = 항상 실제 userId (본인 여부 판단용)
- */
-function buildAnonMap(boardRealAuthorId, allReplies) {
-  const map = {};
-  // 게시글 작성자: 익명 댓글 작성 시 '익명(글쓴이)'로 표시
-  if (boardRealAuthorId) map[boardRealAuthorId] = '익명(글쓴이)';
-  let counter = 1;
-  for (const r of allReplies) {
-    // 익명 댓글만 번호 부여
-    const isAnon = String(r?.anonymity ?? 'N').toUpperCase() === 'Y';
-    if (!isAnon) continue;
-    const uid = r.realUserId ?? r.userId;
-    if (!uid || map[uid]) continue;
-    map[uid] = `익명${counter++}`;
-  }
-  return map;
-}
-
-function displayName(item, anonMap, { isAdmin = false } = {}) {
-  const isAnon = String(item?.anonymity ?? 'N').toUpperCase() === 'Y';
-  // 비익명: 백엔드가 userId 필드에 닉네임을 담아서 내려줌
-  if (!isAnon) return item?.userId ?? '-';
-  // 익명 + 관리자: 닉네임(userId) 그대로 표시, 없으면 realUserId
-  if (isAdmin) return item?.userId ?? item?.realUserId ?? '익명';
-  // 익명 + 일반: anonMap으로 번호 매핑
-  const realId = item?.realUserId;
-  return anonMap[realId] ?? '익명';
 }
 
 /* ── 대댓글 작성 박스 ───────────────────────────────────── */
@@ -159,80 +134,71 @@ function ChildWriteBox({ boardId, parentId, onCreated, onCancel, disabled }) {
 
 /* ── 댓글 아이템 ────────────────────────────────────────── */
 function ReplyItem({
-  reply: initialReply,
+  reply,
   boardId,
-  myUserId,
-  anonMap,
+  isLoggedIn,
   onRefresh,
   isChild = false,
   isAdmin = false,
   disabledWrite = false,
   onAdminUserClick,
 }) {
-  const [reply, setReply] = useState(initialReply);
+  const [like, setLike] = useState(null);
+  const { likedByMe, likeCount } = like?.reply === reply ? like : reply;
   const [showChildWrite, setShowChildWrite] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [editText, setEditText] = useState(initialReply.replyCtnt ?? '');
+  const [editText, setEditText] = useState(reply.replyCtnt ?? '');
   const [editAnon, setEditAnon] = useState(
-    String(initialReply.anonymity ?? 'N').toUpperCase() === 'Y'
+    String(reply.anonymity ?? 'N').toUpperCase() === 'Y'
   );
 
-  // props(initialReply)가 바뀌면(부모 loadReplies 후) 내부 state 동기화
-  useEffect(() => {
-    setReply(initialReply);
-    if (!editing) {
-      setEditText(initialReply.replyCtnt ?? '');
-      setEditAnon(String(initialReply.anonymity ?? 'N').toUpperCase() === 'Y');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialReply.replyId, initialReply.anonymity, initialReply.replyCtnt]);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
   const [children, setChildren] = useState([]);
   const [childLoading, setChildLoading] = useState(false);
 
-  // 본인 여부: realUserId 기준 (익명 댓글도 수정/삭제 가능해야 함)
-  const isMine =
-    myUserId && String(reply.realUserId ?? reply.userId) === String(myUserId);
-  const authorName = displayName(reply, anonMap, { isAdmin });
-  const isAuthorStyle = authorName === '익명(글쓴이)';
+  const isMine = isLoggedIn && reply.mine === true;
+  const authorName = replyAuthor(reply, isAdmin);
 
+  // Aliases are assigned across the entire thread. Refresh children together
+  // with the roots after an edit, deletion or change in anonymity.
   useEffect(() => {
     if (isChild) return;
-    loadChildren();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reply.replyId]);
-
-  const loadChildren = useCallback(async () => {
+    let active = true;
     setChildLoading(true);
-    try {
-      const data = await communityApi.getChildReplies(boardId, reply.replyId);
-      setChildren(Array.isArray(data) ? data : []);
-    } catch {
-      setChildren([]);
-    } finally {
-      setChildLoading(false);
-    }
-  }, [boardId, reply.replyId]);
+    communityApi
+      .getChildReplies(boardId, reply.replyId, { auth: isLoggedIn })
+      .then((data) => {
+        if (active) setChildren(Array.isArray(data) ? data : []);
+      })
+      .catch(() => {
+        if (active) setChildren([]);
+      })
+      .finally(() => {
+        if (active) setChildLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [boardId, isChild, isLoggedIn, reply]);
 
-  const handleChildCreated = async () => {
+  const handleChildCreated = () => {
     setShowChildWrite(false);
-    await loadChildren();
-    onRefresh?.();
+    onRefresh();
   };
 
   const [likePending, setLikePending] = useState(false);
   const handleLike = async () => {
-    if (likePending) return;
+    if (!isLoggedIn || likePending) return;
     setLikePending(true);
     try {
-      if (reply.likedByMe) await communityApi.unlikeReply(reply.replyId);
+      if (likedByMe) await communityApi.unlikeReply(reply.replyId);
       else await communityApi.likeReply(reply.replyId);
-      setReply((prev) => ({
-        ...prev,
-        likedByMe: !prev.likedByMe,
-        likeCount: (prev.likeCount ?? 0) + (prev.likedByMe ? -1 : 1),
-      }));
+      setLike({
+        reply,
+        likedByMe: !likedByMe,
+        likeCount: (likeCount ?? 0) + (likedByMe ? -1 : 1),
+      });
     } catch (e) {
       console.warn('reply like error:', e?.message);
     } finally {
@@ -253,7 +219,7 @@ function ReplyItem({
         replyCtnt: v,
         anonymity: editAnon ? 'Y' : 'N',
       });
-      await onRefresh(); // 댓글 목록 전체 재로드 → anonMap 재계산
+      await onRefresh();
       setEditing(false);
     } catch (e) {
       setErr(e?.message || '수정 실패');
@@ -288,29 +254,23 @@ function ReplyItem({
 
       <div className={styles.replyHeader}>
         <div className={styles.replyMeta}>
-          {isAdmin && (reply?.realUserId || reply?.userId) ? (
+          {isAdmin && reply?.realUserId ? (
             <button
               type="button"
-              className={`${styles.replyAuthor} ${isAuthorStyle ? styles.replyAuthorOwner : ''}`}
+              className={styles.replyAuthor}
               style={{
                 background: 'transparent',
                 border: 0,
                 padding: 0,
                 cursor: 'pointer',
               }}
-              onClick={() =>
-                onAdminUserClick?.(reply.realUserId ?? reply.userId)
-              }
+              onClick={() => onAdminUserClick?.(reply.realUserId)}
               title="회원 정보/상태 변경"
             >
               {authorName}
             </button>
           ) : (
-            <span
-              className={`${styles.replyAuthor} ${isAuthorStyle ? styles.replyAuthorOwner : ''}`}
-            >
-              {authorName}
-            </span>
+            <span className={styles.replyAuthor}>{authorName}</span>
           )}
           <span className={styles.replyDate}>
             {formatDateTime(reply.createdAt)}
@@ -319,12 +279,13 @@ function ReplyItem({
         <div className={styles.replyActions}>
           <button
             type="button"
-            className={`${styles.replyLikeBtn} ${reply.likedByMe ? styles.replyLikeBtnActive : ''}`}
+            className={`${styles.replyLikeBtn} ${likedByMe ? styles.replyLikeBtnActive : ''}`}
             onClick={handleLike}
+            disabled={!isLoggedIn || likePending}
           >
-            {reply.likedByMe ? '❤️' : '🤍'} {reply.likeCount ?? 0}
+            {likedByMe ? '❤️' : '🤍'} {likeCount ?? 0}
           </button>
-          {!isChild && (
+          {isLoggedIn && !isChild && (
             <button
               type="button"
               className={styles.replyMetaBtn}
@@ -383,7 +344,7 @@ function ReplyItem({
         </div>
       </div>
 
-      {editing ? (
+      {isMine && editing ? (
         <div className={styles.editArea}>
           <textarea
             className={styles.replyTextarea}
@@ -446,19 +407,15 @@ function ReplyItem({
           {childLoading && (
             <div className={styles.childLoading}>답글 불러오는 중…</div>
           )}
-          {children.length > 0 && (
+          {!childLoading && children.length > 0 && (
             <div className={styles.childrenList}>
               {children.map((child) => (
                 <ReplyItem
                   key={child.replyId}
                   reply={child}
                   boardId={boardId}
-                  myUserId={myUserId}
-                  anonMap={anonMap}
-                  onRefresh={async () => {
-                    await loadChildren();
-                    onRefresh?.();
-                  }}
+                  isLoggedIn={isLoggedIn}
+                  onRefresh={onRefresh}
                   isChild
                   isAdmin={isAdmin}
                   disabledWrite={disabledWrite}
@@ -476,9 +433,21 @@ function ReplyItem({
 /* ── 메인 페이지 ─────────────────────────────────────────── */
 export default function BoardDetail() {
   const { boardId } = useParams();
+  const { user, loading } = useAuth();
+  if (loading) return <div className={styles.state}>불러오는 중…</div>;
+  // Never reuse another viewer's ownership flags, editor or moderation modal.
+  return (
+    <BoardThread
+      key={JSON.stringify([boardId, user?.userId, user?.userRole])}
+      boardId={boardId}
+      user={user}
+    />
+  );
+}
+
+function BoardThread({ boardId, user }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { user } = useAuth();
 
   // 글 상세에서 뒤로가기 시 검색 필터(tab, searchType, keyword) 전체 유지
   const communityListUrl = (() => {
@@ -524,17 +493,12 @@ export default function BoardDetail() {
 
   const [userStatusModalId, setUserStatusModalId] = useState(null);
 
-  // board.userId는 익명이면 "익명"으로 마스킹됨 → realAuthorId는 별도 보존
-  const [realAuthorId, setRealAuthorId] = useState('');
-  const [boardMineViaMe, setBoardMineViaMe] = useState(false);
-  const isBoardMine =
-    !!myUserId &&
-    ((!!realAuthorId && myUserId === realAuthorId) ||
-      (!realAuthorId && boardMineViaMe));
-
-  // 익명 번호 맵: 루트 댓글 기준으로 계산
-  const anonMap = buildAnonMap(realAuthorId, replies);
-
+  const showBoardActions = isLoggedIn && board?.mine === true;
+  const body = useMemo(
+    () => sanitizeBoardHtml(board?.boardCtnt, board?.files),
+    [board]
+  );
+  const repliesRequest = useRef(null);
   const fetchCount = useRef(0);
 
   const reloadBoard = useCallback(async () => {
@@ -542,32 +506,29 @@ export default function BoardDetail() {
     try {
       const data = await communityApi.getBoard(boardId, {
         increaseReadCount: false,
+        auth: isLoggedIn,
       });
       setBoard(data);
       setLiked(data?.likedByMe ?? false);
       likedRef.current = data?.likedByMe ?? false;
       setLikeCount(data?.likeCount ?? 0);
-      setBoardMineViaMe(false);
-      const nextRealAuthorId =
-        data?.realUserId ??
-        (String(data?.anonymity ?? 'N').toUpperCase() === 'Y'
-          ? ''
-          : (data?.userId ?? ''));
-      setRealAuthorId(nextRealAuthorId);
     } catch {
-      // ignore
+      // Leave the current article visible when a refresh fails.
     }
-  }, [boardId]);
+  }, [boardId, isLoggedIn]);
 
   const loadReplies = useCallback(async () => {
     if (!boardId) return;
+    const request = Symbol();
+    repliesRequest.current = request;
     try {
-      const data = await communityApi.getReplies(boardId);
-      setReplies(Array.isArray(data) ? data : []);
+      const data = await communityApi.getReplies(boardId, { auth: isLoggedIn });
+      if (repliesRequest.current === request)
+        setReplies(Array.isArray(data) ? data : []);
     } catch {
-      setReplies([]);
+      if (repliesRequest.current === request) setReplies([]);
     }
-  }, [boardId]);
+  }, [boardId, isLoggedIn]);
 
   useEffect(() => {
     if (!boardId) {
@@ -584,22 +545,13 @@ export default function BoardDetail() {
     const increaseReadCount = shouldIncreaseBoardReadCount(boardId);
 
     communityApi
-      .getBoard(boardId, { increaseReadCount })
+      .getBoard(boardId, { increaseReadCount, auth: isLoggedIn })
       .then((data) => {
         if (fetchCount.current !== thisCount) return;
         setBoard(data);
         setLiked(data?.likedByMe ?? false);
         likedRef.current = data?.likedByMe ?? false;
         setLikeCount(data?.likeCount ?? 0);
-        // ✅ admin이면 백엔드에서 realUserId(userId) 내려올 수 있음
-        // ✅ 익명 게시글인데 realUserId를 못 받는 경우, /boards/me 목록으로 본인 여부 판별
-        setBoardMineViaMe(false);
-        const nextRealAuthorId =
-          data?.realUserId ??
-          (String(data?.anonymity ?? 'N').toUpperCase() === 'Y'
-            ? ''
-            : (data?.userId ?? ''));
-        setRealAuthorId(nextRealAuthorId);
         return loadReplies();
       })
       .catch((e) => {
@@ -610,60 +562,11 @@ export default function BoardDetail() {
         if (fetchCount.current !== thisCount) return;
         setLoading(false);
       });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [boardId, loadReplies]);
-
-  // ✅ 익명 게시글인데 realUserId를 못 받은 경우: 내 작성글 목록(/boards/me)에서 boardId가 있는지로 본인 여부 추정
-  useEffect(() => {
-    if (!isLoggedIn) return;
-    if (!boardId) return;
-    if (String(board?.anonymity ?? 'N').toUpperCase() !== 'Y') return;
-    if (realAuthorId) return;
-
-    let mounted = true;
-    (async () => {
-      try {
-        let p = 1;
-        let total = 1;
-        const size = 50;
-        const limitPages = 10;
-
-        while (p <= total && p <= limitPages) {
-          const pageRes = await communityApi.myBoards({
-            page: p,
-            size,
-            boardType: 'ALL',
-          });
-          const content = Array.isArray(pageRes?.content)
-            ? pageRes.content
-            : [];
-          total = Math.max(1, Number(pageRes?.totalPages ?? 1));
-          const found = content.some(
-            (it) => String(it?.boardId ?? it?.id) === String(boardId)
-          );
-          if (found) {
-            if (mounted) setBoardMineViaMe(true);
-            return;
-          }
-          p += 1;
-        }
-        if (mounted) setBoardMineViaMe(false);
-      } catch {
-        if (mounted) setBoardMineViaMe(false);
-      }
-    })();
-
-    return () => {
-      mounted = false;
-    };
-  }, [isLoggedIn, boardId, board?.anonymity, realAuthorId]);
-
-  // ✅ 내가 작성한 글이면(익명 포함) 상세에서 수정/삭제 표시
-  const showBoardActions = isBoardMine;
+  }, [boardId, isLoggedIn, loadReplies]);
 
   const startBoardEdit = () => {
     setEditTitle(board?.boardTitle ?? '');
-    setEditContent(board?.boardCtnt ?? '');
+    setEditContent(body);
     setEditBoardAnon(String(board?.anonymity ?? 'N').toUpperCase() === 'Y');
     setBoardEditErr('');
     setBoardEditing(true);
@@ -679,7 +582,7 @@ export default function BoardDetail() {
     try {
       await communityApi.updateBoard(boardId, {
         boardTitle: editTitle.trim(),
-        boardCtnt: editContent,
+        boardCtnt: sanitizeBoardHtml(editContent, board?.files),
         anonymity: editBoardAnon ? 'Y' : 'N',
       });
       await reloadBoard();
@@ -760,13 +663,7 @@ export default function BoardDetail() {
     }
   };
 
-  /* 게시글 작성자 표시
-   * userId          = 익명이면 "익명(글쓴이)", 비익명이면 닉네임
-   * realUserNickname = 항상 실제 닉네임 (어드민용)
-   */
-  const boardAuthorLabel = isAdmin
-    ? (board?.realUserNickname ?? board?.realUserId ?? '-') // 어드민: 항상 실제 닉네임
-    : (board?.userId ?? '-'); // 일반: userId가 이미 올바른 표시명
+  const boardAuthorLabel = boardAuthor(board, isAdmin);
 
   return (
     <div className={styles.page}>
@@ -796,7 +693,7 @@ export default function BoardDetail() {
                 <div className={styles.articleInfo}>
                   <span className={styles.infoItem}>
                     ✍{' '}
-                    {isAdmin && (realAuthorId || board?.userId) ? (
+                    {isAdmin && board?.realUserId ? (
                       <button
                         type="button"
                         className={styles.replyAuthor}
@@ -806,9 +703,7 @@ export default function BoardDetail() {
                           padding: 0,
                           cursor: 'pointer',
                         }}
-                        onClick={() =>
-                          setUserStatusModalId(realAuthorId || board.userId)
-                        }
+                        onClick={() => setUserStatusModalId(board.realUserId)}
                         title="회원 정보/상태 변경"
                       >
                         {boardAuthorLabel}
@@ -869,7 +764,7 @@ export default function BoardDetail() {
                 </div>
               </div>
 
-              {boardEditing ? (
+              {showBoardActions && boardEditing ? (
                 <div className={styles.boardEditForm}>
                   <input
                     className={styles.boardEditTitle}
@@ -925,7 +820,7 @@ export default function BoardDetail() {
               ) : (
                 <div
                   className={styles.articleBody}
-                  dangerouslySetInnerHTML={{ __html: board?.boardCtnt ?? '' }}
+                  dangerouslySetInnerHTML={{ __html: body }}
                 />
               )}
 
@@ -939,17 +834,19 @@ export default function BoardDetail() {
                       /\.(jpg|jpeg|png|gif|webp|bmp)$/i.test(
                         f.originFilename ?? f.renameFilename ?? ''
                       );
+                    const url = boardFileUrl(f, isImage ? 'view' : 'download');
+                    if (!url) return null;
                     return (
                       <div key={f.fileId} className={styles.fileItem}>
                         {isImage ? (
                           <img
-                            src={toApiImageUrl(f.viewUrl)}
+                            src={url}
                             alt={f.originFilename || 'image'}
                             className={styles.attachedImage}
                           />
                         ) : (
                           <a
-                            href={toApiImageUrl(f.downloadUrl)}
+                            href={url}
                             target="_blank"
                             rel="noreferrer"
                             className={styles.fileLink}
@@ -1041,8 +938,7 @@ export default function BoardDetail() {
                       key={r.replyId}
                       reply={r}
                       boardId={Number(boardId)}
-                      myUserId={myUserId}
-                      anonMap={anonMap}
+                      isLoggedIn={isLoggedIn}
                       onRefresh={loadReplies}
                       isAdmin={isAdmin}
                       disabledWrite={isBanned}

@@ -15,7 +15,9 @@ import UserStatusModal from '../../user/components/UserStatusModal';
 import styles from './CommunityHome.module.css';
 import { reviewApi } from '../../review/api/reviewApi';
 import ReviewModal from '../../review/components/ReviewModal';
-import { fileApi, toApiImageUrl } from '../../file/api/fileApi';
+import { fileApi } from '../../file/api/fileApi';
+import { boardAuthor } from '../utils/communityAuthors';
+import { sanitizeBoardHtml } from '../utils/boardHtml';
 
 function normalizeTab(value) {
   const k = String(value ?? '').toUpperCase();
@@ -232,6 +234,13 @@ function RichEditor({ onChange, disabled }) {
         ref={ref}
         className={styles.editorArea}
         contentEditable={!disabled}
+        onPaste={(event) => {
+          const html = event.clipboardData.getData('text/html');
+          if (!html) return;
+          event.preventDefault();
+          document.execCommand('insertHTML', false, sanitizeBoardHtml(html));
+          onChange(ref.current?.innerHTML ?? '');
+        }}
         onInput={() => onChange(ref.current?.innerHTML ?? '')}
         suppressContentEditableWarning
         data-placeholder="내용을 입력하세요"
@@ -274,9 +283,19 @@ function InlineImageBtn({ onInsert, disabled }) {
 
 // ── 메인 컴포넌트 ───────────────────────────────────────────────
 export default function CommunityHome() {
+  const { user, loading } = useAuth();
+  if (loading) return <div role="status">불러오는 중…</div>;
+  return (
+    <CommunityList
+      key={JSON.stringify([user?.userId, user?.userRole])}
+      user={user}
+    />
+  );
+}
+
+function CommunityList({ user }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user } = useAuth();
 
   const [activeTab, setActiveTab] = useState(() =>
     normalizeTab(searchParams.get('tab'))
@@ -410,6 +429,7 @@ export default function CommunityHome() {
           page,
           size: 10,
           boardType: activeTab,
+          auth: isLoggedIn,
           searchType: activeSearch.type || 'title',
           keyword: activeSearch.keyword.trim(),
         });
@@ -418,6 +438,7 @@ export default function CommunityHome() {
           page,
           size: 10,
           boardType: activeTab,
+          auth: isLoggedIn,
         });
       }
       const content = Array.isArray(data?.content)
@@ -444,7 +465,7 @@ export default function CommunityHome() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, page, isAdmin, activeSearch]);
+  }, [activeTab, page, isLoggedIn, activeSearch]);
 
   useEffect(() => {
     load();
@@ -512,7 +533,6 @@ export default function CommunityHome() {
       editorEl.focus();
       const img = document.createElement('img');
       img.src = blobUrl;
-      img.setAttribute('data-pending-img', '1'); // 저장 시 서버 URL로 교체할 마커
       img.style.cssText =
         'max-width:100%;border-radius:8px;margin:8px 0;display:block;';
       const sel = window.getSelection();
@@ -542,7 +562,8 @@ export default function CommunityHome() {
       return;
     }
     const title = writeTitle.trim();
-    const contentText = (writeContent ?? '').replace(/<[^>]*>/g, '').trim();
+    const cleanContent = sanitizeBoardHtml(writeContent);
+    const contentText = cleanContent.replace(/<[^>]*>/g, '').trim();
     if (!title) {
       setError('제목을 입력해주세요.');
       return;
@@ -554,10 +575,10 @@ export default function CommunityHome() {
     setSubmitting(true);
     setError('');
     try {
-      // 1. 게시글 먼저 생성 (boardCtnt는 blob URL 포함 상태로 임시 저장)
+      // 첨부파일 업로드 전에는 임시 blob URL을 저장하지 않습니다.
       const created = await communityApi.createBoard({
         boardTitle: title,
-        boardCtnt: writeContent,
+        boardCtnt: cleanContent,
         code: effectiveCode,
         anonymity: anonymous ? 'Y' : 'N',
       });
@@ -570,20 +591,11 @@ export default function CommunityHome() {
         const uploadResult = await fileApi.upload('BOARD', boardId, files);
         const uploaded = uploadResult?.files ?? uploadResult ?? [];
 
-        // DOM 파서로 blob URL을 서버 URL로 교체
-        const parser = new DOMParser();
-        const doc = parser.parseFromString(writeContent, 'text/html');
-        const imgs = doc.querySelectorAll('img[data-pending-img]');
-        imgs.forEach((img, i) => {
-          const file = uploaded[i];
-          if (file) {
-            // blob URL 해제
-            URL.revokeObjectURL(img.src);
-            img.src = toApiImageUrl(file.viewUrl);
-            img.removeAttribute('data-pending-img');
-          }
-        });
-        const finalHtml = doc.body.innerHTML;
+        const finalHtml = sanitizeBoardHtml(
+          writeContent,
+          uploaded,
+          pendingImages
+        );
 
         // 3. 교체된 HTML로 업데이트
         await communityApi.updateBoard(boardId, {
@@ -983,10 +995,10 @@ export default function CommunityHome() {
                             }
                             title="회원 정보/상태 변경"
                           >
-                            {item.realUserNickname ?? item.realUserId}
+                            {boardAuthor(item, isAdmin)}
                           </button>
                         ) : (
-                          <span>{item?.userId ?? '-'}</span>
+                          <span>{boardAuthor(item, isAdmin)}</span>
                         )}
                       </td>
                       <td className={styles.dateCell}>
