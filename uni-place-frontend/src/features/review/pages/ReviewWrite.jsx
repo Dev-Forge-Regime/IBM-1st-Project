@@ -7,7 +7,8 @@ import { useReviewActions, useReviewDetail } from '../hooks/useReviews';
 import FileUploader from '../../file/components/FileUploader';
 import useFileUpload from '../../file/hooks/useFileUpload';
 import styles from './ReviewWrite.module.css';
-import { validateTitle } from '../../../shared/utils/validators';
+import { useAuth } from '../../user/hooks/useAuth';
+import { useReviewRooms } from '../hooks/useReviewRooms';
 
 const MAX_TITLE = 100;
 const MAX_CTNT = 3000;
@@ -34,16 +35,41 @@ function StarPicker({ value, onChange }) {
 }
 
 export default function ReviewWrite() {
-  const navigate = useNavigate();
   const { reviewId } = useParams();
   const [searchParams] = useSearchParams();
-  const roomId = searchParams.get('roomId');
-
-  const isEdit = Boolean(reviewId);
-
-  const { review: existing, loading: loadingExisting } = useReviewDetail(
-    isEdit ? Number(reviewId) : null
+  const requestedRoom = searchParams.get('roomId');
+  const { user, loading } = useAuth();
+  if (loading) return null;
+  if (!user) return <p role="alert">로그인이 필요합니다.</p>;
+  return (
+    <ReviewForm
+      key={JSON.stringify([
+        reviewId,
+        requestedRoom,
+        user.userId,
+        user.userRole,
+      ])}
+      reviewId={reviewId}
+      requestedRoom={requestedRoom}
+    />
   );
+}
+
+function ReviewForm({ reviewId, requestedRoom }) {
+  const navigate = useNavigate();
+  const isEdit = Boolean(reviewId);
+  const {
+    rooms,
+    loading: loadingRooms,
+    error: roomsError,
+  } = useReviewRooms(!isEdit);
+  const [roomId, setRoomId] = useState(requestedRoom ?? '');
+  const eligible = rooms.some((room) => String(room.roomId) === roomId);
+  const {
+    review: existing,
+    loading: loadingExisting,
+    error: loadError,
+  } = useReviewDetail(isEdit ? Number(reviewId) : null, { countView: false });
   const { create, update, submitting, error } = useReviewActions();
 
   const [rating, setRating] = useState(0);
@@ -54,7 +80,7 @@ export default function ReviewWrite() {
   const fu = useFileUpload({ maxCount: 5 });
 
   useEffect(() => {
-    if (isEdit && existing) {
+    if (isEdit && existing?.mine === true) {
       setRating(existing.rating ?? 0);
       setReviewTitle(existing.reviewTitle ?? '');
       setReviewCtnt(existing.reviewCtnt ?? '');
@@ -63,6 +89,7 @@ export default function ReviewWrite() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting || (isEdit ? existing?.mine !== true : !eligible)) return;
     setValidErr('');
 
     if (rating === 0) {
@@ -93,10 +120,6 @@ export default function ReviewWrite() {
       );
       if (ok) navigate(`/reviews/${reviewId}`, { replace: true });
     } else {
-      if (!roomId) {
-        setValidErr('roomId가 없습니다.');
-        return;
-      }
       const ok = await create(
         { roomId: Number(roomId), rating, reviewTitle, reviewCtnt },
         fu.newFiles
@@ -105,7 +128,7 @@ export default function ReviewWrite() {
     }
   };
 
-  if (isEdit && loadingExisting) {
+  if (loadingExisting || loadingRooms) {
     return (
       <div className={styles.container}>
         <div className={styles.loadingWrap}>
@@ -115,6 +138,21 @@ export default function ReviewWrite() {
     );
   }
 
+  if (isEdit && existing?.mine !== true) {
+    return (
+      <p role="alert">
+        {loadError || '본인이 작성한 리뷰만 수정할 수 있습니다.'}
+      </p>
+    );
+  }
+  if (!isEdit && (!rooms.length || (requestedRoom && !eligible))) {
+    return (
+      <p role="alert">
+        {roomsError ||
+          '입주를 시작했거나 거주한 적이 있는 방에만 리뷰를 작성할 수 있습니다.'}
+      </p>
+    );
+  }
   return (
     <div className={styles.container}>
       <div className={styles.header}>
@@ -129,6 +167,31 @@ export default function ReviewWrite() {
       </div>
 
       <form className={styles.form} onSubmit={handleSubmit}>
+        {!isEdit && (
+          <div className={styles.fieldGroup}>
+            <label className={styles.label} htmlFor="reviewRoom">
+              리뷰 작성할 방
+            </label>
+            <select
+              id="reviewRoom"
+              className={styles.input}
+              value={roomId}
+              onChange={(event) => setRoomId(event.target.value)}
+              disabled={!!requestedRoom || submitting}
+              required
+            >
+              <option value="">방을 선택해 주세요</option>
+              {rooms.map((room) => (
+                <option key={room.roomId} value={room.roomId}>
+                  {room.buildingNm ?? '건물'} ·{' '}
+                  {room.roomNo == null
+                    ? `방 #${room.roomId}`
+                    : `${room.roomNo}호`}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         {/* 별점 */}
         <div className={styles.fieldGroup}>
           <span className={styles.label}>
@@ -222,7 +285,7 @@ export default function ReviewWrite() {
         <button
           className={styles.submitBtn}
           type="submit"
-          disabled={submitting}
+          disabled={submitting || (!isEdit && !eligible)}
         >
           {submitting ? '저장 중...' : isEdit ? '수정 완료' : '리뷰 등록'}
         </button>

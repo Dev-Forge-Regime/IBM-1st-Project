@@ -1,7 +1,7 @@
 // 경로: org/myweb/uniplace/domain/review/repository/ReviewRepository.java
 package org.myweb.uniplace.domain.review.repository;
 
-import java.util.List;
+import java.util.Optional;
 
 import org.myweb.uniplace.domain.review.domain.entity.Review;
 import org.springframework.data.domain.Page;
@@ -37,26 +37,7 @@ public interface ReviewRepository extends JpaRepository<Review, Integer> {
     @Query("update Review r set r.readCount = r.readCount + 1 where r.reviewId = :reviewId")
     void incrementReadCount(@Param("reviewId") int reviewId);
 
-    /**
-     * AI 챗봇용 필터 + 정렬 검색.
-     * - roomId, buildingNm, minRating, maxRating 조건 지원
-     * - Pageable 로 sort_by / sort_order / limit 제어
-     */
-    @Query("""
-        select r from Review r
-         join Room rm on rm.roomId = r.roomId
-         join rm.building b
-         where (:roomId     is null or r.roomId  = :roomId)
-           and (:minRating  is null or r.rating >= :minRating)
-           and (:maxRating  is null or r.rating <= :maxRating)
-           and (:buildingNm is null or :buildingNm = ''
-                or lower(b.buildingNm) like lower(concat('%', :buildingNm, '%')))
-    """)
-    Page<Review> searchWithFilters(
-            @Param("roomId")     Integer roomId,
-            @Param("minRating")  Integer minRating,
-            @Param("maxRating")  Integer maxRating,
-            @Param("buildingNm") String  buildingNm,
-            Pageable pageable
-    );
+    @Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from Review r where r.reviewId = :id")
+    Optional<Review> findForUpdate(@Param("id") int id);
 }

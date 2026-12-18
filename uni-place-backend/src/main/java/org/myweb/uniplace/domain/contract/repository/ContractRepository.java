@@ -215,11 +215,13 @@ public interface ContractRepository extends JpaRepository<Contract, Integer> {
           from Contract c
          where c.user.userId = :userId
            and c.room.roomId = :roomId
+           and c.contractStart <= :onDate
            and c.contractSt in :statuses
     """)
-    boolean existsByUserIdAndRoomIdAndStatusIn(
+    boolean hasStartedContract(
             @Param("userId") String userId,
             @Param("roomId") Integer roomId,
+            @Param("onDate") LocalDate onDate,
             @Param("statuses") Collection<ContractStatus> statuses
     );
 }
