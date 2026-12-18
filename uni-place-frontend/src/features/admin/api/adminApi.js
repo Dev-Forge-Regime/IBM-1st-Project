@@ -564,10 +564,10 @@ export const adminApi = {
     }),
   getProductBuildingStocks: (prodId) =>
     request(`/admin/products/${prodId}/building-stocks`, { auth: true }),
-  upsertProductBuildingStock: (prodId, buildingId, stock) =>
+  upsertProductBuildingStock: (prodId, buildingId, body) =>
     request(`/admin/products/${prodId}/building-stocks/${buildingId}`, {
       method: 'PUT',
-      body: { stock },
+      body,
       auth: true,
     }),
 

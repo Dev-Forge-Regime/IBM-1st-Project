@@ -106,6 +106,69 @@ class RoomCheckoutMySqlTest {
     }
 
     @Test
+    void staleAdminStockEditsCannotUndoAnOrderOrItsCancellation() throws Exception {
+        int order = create();
+        editStock(admin, 1, "{\"stock\":15,\"expectedStock\":10}").andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("STOCK_CHANGED"));
+        assertThat(stock()).isEqualTo(8);
+        mvc.perform(patch("/orders/{id}/cancel", order).header("Authorization", owner)).andExpect(status().isOk());
+        editStock(admin, 1, "{\"stock\":0,\"expectedStock\":8}").andExpect(status().isConflict());
+        assertThat(stock()).isEqualTo(10);
+        editStock(admin, 1, "{\"stock\":0,\"expectedStock\":10}").andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.stock").value(0));
+        editStock(admin, 1, "{\"stock\":1,\"expectMissing\":true}").andExpect(status().isConflict());
+        editStock(admin, 1, "{\"stock\":5,\"expectedStock\":0}").andExpect(status().isOk());
+        assertThat(stock()).isEqualTo(5);
+    }
+
+    @Test
+    void stockEditsRequireCurrentAdminRightsAndExactNonNegativeIntegers() throws Exception {
+        String revoked = bearer(user, "admin");
+        for (String token : List.of(owner, revoked)) {
+            editStock(token, 1, "{\"stock\":0}").andExpect(status().isForbidden());
+            mvc.perform(get("/admin/products").header("Authorization", token)).andExpect(status().isForbidden());
+        }
+        for (String body : List.of("{\"stock\":-1}", "{\"stock\":1.5}", "{\"stock\":2147483648}",
+                "{\"stock\":0,\"expectedStock\":-1}", "{\"stock\":0,\"expectedStock\":10.5}",
+                "{\"stock\":0,\"expectedStock\":10,\"expectMissing\":true}")) {
+            editStock(admin, 1, body).andExpect(status().isBadRequest());
+        }
+        editStock(admin, 2147483647, "{\"stock\":1,\"expectMissing\":true}").andExpect(status().isNotFound());
+        assertThat(stock()).isEqualTo(10);
+        editStock(admin, 1, "{\"stock\":11}").andExpect(status().isOk());
+        assertThat(stock()).isEqualTo(11);
+        mvc.perform(get("/products")).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")));
+    }
+
+    @Test
+    void concurrentFirstStockEntriesCreateOneBuildingRowAndReportAConflict() throws Exception {
+        editStock(admin, 2, "{\"stock\":4,\"expectedStock\":0}").andExpect(status().isConflict());
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(() -> {
+                start.await();
+                return httpStatus(editStock(admin, 2, "{\"stock\":4,\"expectMissing\":true}"));
+            });
+            var second = pool.submit(() -> {
+                start.await();
+                return httpStatus(editStock(admin, 2, "{\"stock\":7,\"expectMissing\":true}"));
+            });
+            start.countDown();
+            assertThat(List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)))
+                .containsExactlyInAnyOrder(200, 409);
+        }
+        assertThat(jdbc.queryForObject("select stock from product_building_stock where prod_id=? and building_id=2",
+            Integer.class, id)).isIn(4, 7);
+        assertThat(stock()).isEqualTo(10);
+    }
+
+    private ResultActions editStock(String token, int building, String body) throws Exception {
+        return mvc.perform(put("/admin/products/{product}/building-stocks/{building}", id, building)
+            .header("Authorization", token).contentType("application/json").content(body));
+    }
+
+    @Test
     void cartRefusesInvalidQuantitiesMissingStockAndUnavailableProducts() throws Exception {
         single(1, 0).andExpect(status().isBadRequest());
         single(1, -2).andExpect(status().isBadRequest());

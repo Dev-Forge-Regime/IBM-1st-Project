@@ -43,6 +43,11 @@ public class ProductBuildingStock {
         this.updatedAt = LocalDateTime.now();
     }
 
+    public void setStock(int quantity) {
+        if (quantity < 0) throw new BusinessException(ErrorCode.BAD_REQUEST);
+        this.stock = quantity;
+    }
+
     public void decreaseStock(int qty) {
         if (this.stock < qty) {
             throw new BusinessException(ErrorCode.PRODUCT_OUT_OF_STOCK);
