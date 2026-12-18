@@ -423,6 +423,13 @@ export default function ChatBot({ user }) {
     [messages, open]
   );
 
+  // Focus once when the panel mounts, before the user can move to booking fields.
+  React.useLayoutEffect(() => {
+    if (!open) return;
+    textareaRef.current?.focus();
+    bottomRef.current?.scrollIntoView?.({ behavior: 'auto' });
+  }, [open, bottomRef]);
+
   // ── 건물 상세에서 "AI에게 물어보기" 이벤트 수신 ──────────────
   React.useEffect(
     function () {
@@ -430,13 +437,8 @@ export default function ChatBot({ user }) {
         var detail = e.detail || {};
         setOpen(true);
         setHasUnread(false);
-        setTimeout(function () {
-          if (textareaRef.current) textareaRef.current.focus();
-          var nm = detail.buildingNm || '';
-          if (nm) {
-            setInput(nm + ' 건물에 대해 알려줘');
-          }
-        }, 100);
+        if (detail.buildingNm) setInput(detail.buildingNm + ' 건물에 대해 알려줘');
+        textareaRef.current?.focus();
       }
       window.addEventListener('open-chatbot', handleOpenChatbot);
       return function () {
@@ -449,11 +451,6 @@ export default function ChatBot({ user }) {
   function onOpen() {
     setOpen(true);
     setHasUnread(false);
-    setTimeout(function () {
-      if (textareaRef.current) textareaRef.current.focus();
-      if (bottomRef.current)
-        bottomRef.current.scrollIntoView({ behavior: 'auto' });
-    }, 80);
   }
 
   function onClose() {
