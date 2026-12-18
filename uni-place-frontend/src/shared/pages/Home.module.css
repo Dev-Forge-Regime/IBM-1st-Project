@@ -1107,6 +1107,8 @@
 /* 카드 — 직사각형 + shimmer */
 /* ── 공지·인기 카드 — 에디토리얼 스타일 ── */
 .eventCard {
+  color: inherit;
+  text-decoration: none;
   background: rgba(255, 255, 255, 0.9);
   border: none;
   border-left: 2px solid transparent;
@@ -1123,6 +1125,11 @@
 
 .eventCard::after {
   content: none;
+}
+
+.eventCard:focus-visible {
+  outline: 2px solid var(--primary, #b8945a);
+  outline-offset: 2px;
 }
 
 .eventCard:hover {
