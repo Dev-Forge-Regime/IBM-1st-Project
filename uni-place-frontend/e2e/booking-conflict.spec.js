@@ -1363,6 +1363,54 @@ test('recommendations follow the authenticated buyer, net purchases and current 
   }
 });
 
+test('admin sees a concurrent purchase before changing building stock @contracts', async ({ page, browser }) => {
+  const buyer = await browser.newPage();
+  try {
+    const [, token] = await Promise.all([login(page, 'booking-admin'), login(buyer, 'booking-b')]);
+    const headers = { Authorization: 'Bearer ' + token };
+    await page.goto(origin + '/admin/roomservice/room_products');
+    await page.getByPlaceholder('ID / 상품명 / 설명 / 제휴사').fill('Room checkout fixture');
+    const product = page.getByRole('row').filter({ hasText: 'Room checkout fixture' });
+    await product.getByRole('button', { name: '재고편집' }).click();
+    const first = page.getByRole('group', { name: 'Uniplace A', exact: true });
+    const other = page.getByRole('group', { name: 'Uniplace B', exact: true });
+    await expect(first.getByRole('spinbutton')).toHaveValue('10');
+    await first.getByRole('spinbutton').fill('12');
+    await expect(other.getByText('미등록')).toBeVisible();
+    await other.getByRole('spinbutton').fill('0');
+
+    const purchase = await buyer.request.post(origin + '/api/orders', { headers, data: {
+      buildingId: 1, items: [{ prodId: 976890, orderQuantity: 2 }],
+      expectedTotalPrice: 7000, idempotencyKey: 'admin-stock-edit-fixture',
+    } });
+    expect(purchase.status()).toBe(200);
+    const { orderId } = (await purchase.json()).data;
+    const save = async (row, building) => {
+      const reply = page.waitForResponse(r => r.request().method() === 'PUT'
+        && r.url().endsWith('/admin/products/976890/building-stocks/' + building));
+      await row.getByRole('button', { name: '저장' }).click();
+      return reply;
+    };
+    const conflict = await save(first, 1);
+    expect(conflict.request().postDataJSON()).toEqual({ stock: 12, expectedStock: 10 });
+    expect(conflict.status()).toBe(409);
+    await expect(first.getByRole('alert')).toContainText('재고가 변경되었습니다');
+    await expect(first.getByRole('spinbutton')).toHaveValue('8');
+    await expect(product).toContainText('합계 8');
+    await expect(other.getByRole('spinbutton')).toHaveValue('0');
+    const insert = await save(other, 2);
+    expect(insert.request().postDataJSON()).toEqual({ stock: 0, expectMissing: true });
+    expect(insert.status()).toBe(200);
+    await expect(other.getByRole('status')).toContainText('저장 완료');
+    const cancel = await buyer.request.patch(origin + '/api/orders/' + orderId + '/cancel', { headers });
+    expect(cancel.status()).toBe(200);
+    const final = await buyer.request.get(origin + '/api/products/976890/building-stocks/1');
+    expect((await final.json()).data.stock).toBe(10);
+  } finally {
+    await buyer.close();
+  }
+});
+
 test('adds two products together and keeps edits made during payment preparation @contracts', async ({ page }) => {
   const token = await login(page, 'booking-b');
   const headers = { Authorization: 'Bearer ' + token };

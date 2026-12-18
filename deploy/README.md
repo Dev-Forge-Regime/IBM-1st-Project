@@ -447,6 +447,19 @@ Use `--contracts` for multi-item selection, cart edits during payment preparatio
 checkout retry and administrator link checks without FastAPI. Payment redirects
 are simulated within the test browser.
 
+### Building inventory edits
+
+Update Spring before the admin screen. The stock editor sends the last displayed
+quantity as `expectedStock` to `PUT /admin/products/{prodId}/building-stocks/{buildingId}`.
+Use `expectMissing: true` to create a row. A registered quantity of zero is a
+real value. On HTTP 409 (`STOCK_CHANGED`), reload the affected building and
+confirm the new count before submitting again. Older integrations sending only
+`stock` still set an absolute quantity and cannot detect a stale screen.
+
+The `--contracts` browser check opens a stock editor, places a separate tenant
+order, verifies that the stale save fails, registers zero for another building,
+and cancels the order to confirm stock recovery.
+
 ## Kakao refund recovery
 
 Flyway V25 adds two nullable refund columns. Move refund traffic to the release that reads these columns
