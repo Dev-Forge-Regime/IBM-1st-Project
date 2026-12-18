@@ -21,7 +21,6 @@ public class ApiListCacheControlInterceptor implements HandlerInterceptor {
             "/spaces",
             "/banners",
             "/banners/active",
-            "/reviews",
             "/notices",
             "/faqs",
             "/tour-reservations/rooms",

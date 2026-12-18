@@ -1,5 +1,5 @@
 // features/community/pages/MyPosts.jsx
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { communityApi } from '../api/communityApi';
 import { useAuth } from '../../user/hooks/useAuth';
@@ -17,7 +17,7 @@ const BOARD_CATEGORIES = [
 export default function MyPosts() {
   const { user, loading } = useAuth();
   if (loading || !user?.userId) return null;
-  return <AuthorHistory key={user.userId} />;
+  return <AuthorHistory key={JSON.stringify([user.userId, user.userRole])} />;
 }
 
 function AuthorHistory() {
@@ -39,7 +39,10 @@ function AuthorHistory() {
   const [reviewModal, setReviewModal] = useState(null); // { mode, reviewId }
   const [openReviewId, setOpenReviewId] = useState(null);
 
+  const latest = useRef(null);
   const load = useCallback(async (t, cat, pg) => {
+    const request = Symbol();
+    latest.current = request;
     setLoading(true);
     setError('');
     try {
@@ -55,11 +58,11 @@ function AuthorHistory() {
       } else if (t === 'reviews') {
         result = await reviewApi.getMyList({ page: pg - 1, size: 10 });
       }
-      setData(result);
+      if (request === latest.current) setData(result);
     } catch (e) {
-      setError(e?.message || '조회에 실패했습니다.');
+      if (request === latest.current) setError(e?.message || '조회에 실패했습니다.');
     } finally {
-      setLoading(false);
+      if (request === latest.current) setLoading(false);
     }
   }, []);
 

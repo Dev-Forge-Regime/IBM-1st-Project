@@ -21,6 +21,7 @@ import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.security.AuthUser;
 import org.myweb.uniplace.global.security.CurrentAdministrator;
+import org.myweb.uniplace.global.security.CurrentViewer;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -53,7 +54,7 @@ public class ReplyServiceImpl implements ReplyService {
         Pageable pageReq = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
         Page<Reply> page = replyRepository.findByUserIdOrderByReplyIdDesc(userId, pageReq);
 
-        var viewer = CommunityViewer.current(administrators);
+        var viewer = CurrentViewer.current(administrators);
         User author = userRepository.findById(userId).orElse(null);
         Page<ReplyResponse> mapped = page.map(r -> {
             long cnt = replyLikeRepository.countByIdReplyId(r.getReplyId());
@@ -77,7 +78,7 @@ public class ReplyServiceImpl implements ReplyService {
 
     private List<ReplyResponse> responses(int boardId, List<Reply> replies) {
         if (replies.isEmpty()) return List.of();
-        var viewer = CommunityViewer.current(administrators);
+        var viewer = CurrentViewer.current(administrators);
         var counts = loadReplyLikeCounts(replies);
         // Use the same first-appearance order for roots and separately fetched children.
         Map<String, Integer> numbers = new HashMap<>();

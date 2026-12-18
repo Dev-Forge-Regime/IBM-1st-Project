@@ -360,8 +360,10 @@ class AiWireContractTest {
         assertThat(gateway.execute(request(BUILDING_LIST, Map.of("items", List.of(
             Map.of("building_nm", "합성 건물 A"), Map.of("building_nm", "합성 건물 B")
         )))).getAnswer()).contains("합성 건물 A", "합성 건물 B");
-        assertThat(gateway.execute(request(REVIEW_INFO, Map.of("items", List.of(Map.of("title", "합성 후기")))))
-            .getAnswer()).contains("합성 후기");
+        assertThat(gateway.execute(request(REVIEW_INFO, Map.of("sort_by", "like_count", "items", List.of(
+            Map.of("title", "합성 후기", "building_nm", "한빛관", "room_no", 305, "rating", 4,
+                "like_count", 2, "read_count", 0, "user_id", "hidden-author")
+        )))).getAnswer()).contains("합성 후기", "한빛관 305호", "조회수: 0", "좋아요: 2").doesNotContain("hidden-author");
         assertThat(gateway.execute(request(TOUR_INFO, Map.of("items", List.of(
             Map.of("date", "2040-01-03", "start_time", "2040-01-03T10:00", "available", true)
         )))).getAnswer()).contains("2040-01-03 10:00 예약 가능");

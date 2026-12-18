@@ -102,7 +102,7 @@ public class ReviewController {
     @PutMapping("/{reviewId}")
     public ResponseEntity<ApiResponse<Void>> reviewUpdate(
             @PathVariable("reviewId") int reviewId,
-            @ModelAttribute ReviewUpdateRequest request,
+            @Valid @ModelAttribute ReviewUpdateRequest request,
             @RequestParam(name = "deleteFiles", defaultValue = "false") boolean deleteFiles,
             @RequestParam(name = "ofiles", required = false) List<MultipartFile> files
     ) {

@@ -38,9 +38,17 @@ public final class AiDataContract {
 
     /** Public listings without personal columns, read as stored by public and signed-in queries. */
     static final Set<String> OPEN_TABLES = Set.of(
-        "rooms", "reviews", "common_space", "notice", "faq", "company_info", "product_building_stock",
+        "rooms", "common_space", "notice", "faq", "company_info", "product_building_stock",
         "service_goods", "product", "banner", "affiliate"
     );
+
+    // Keep generated SQL and the structured review lookup on the same public fields and live counts.
+    public static final String PUBLIC_REVIEWS = """
+        SELECT r.review_id, r.room_id, r.rating, r.review_title, r.review_ctnt, r.created_at, r.updated_at,
+               r.code, r.file_ck, r.reply_ck, r.read_count,
+               (SELECT COUNT(*) FROM review_likes l WHERE l.review_id = r.review_id) AS like_count
+          FROM reviews r
+        """;
 
     /** Tables public and signed-in queries read without their personal or secret columns. */
     static final Map<String, String> PUBLIC_PROJECTIONS = Map.of(
@@ -50,6 +58,7 @@ public final class AiDataContract {
             + " updated_at FROM room_reservation",
         "space_reservations", "SELECT reservation_id, building_id, space_id, sr_start_at, sr_end_at, sr_st"
             + " FROM space_reservations",
+        "reviews", PUBLIC_REVIEWS,
         "board", "SELECT board_id, board_title, CASE WHEN anonymity = 'Y' THEN NULL ELSE user_id END AS user_id,"
             + " board_ctnt, created_at, updated_at, read_count, code, anonymity, importance, imp_end_at, file_ck,"
             + " reply_ck FROM board",
