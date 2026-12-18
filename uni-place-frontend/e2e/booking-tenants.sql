@@ -24,6 +24,12 @@ VALUES ('booking-admin', 'Booking admin', 'booking-admin@example.invalid',
 -- Synthetic identifier for comparing public and administrator property responses.
 UPDATE building SET building_lessor_rrn = '000000-1234567' WHERE building_id = 1;
 
+INSERT INTO board(board_id, board_title, user_id, board_ctnt, code, anonymity, read_count, reply_ck)
+VALUES (976811, 'Private community fixture', 'booking-a', '<strong>Anonymous post</strong>',
+        'BOARD_FREE', 'Y', 99001, 'Y');
+INSERT INTO reply(reply_id, board_id, user_id, reply_ctnt, anonymity)
+VALUES (976812, 976811, 'booking-b', 'Anonymous answer', 'Y');
+
 -- Push the contracted buildings out of the first page of the public directory.
 INSERT INTO building (building_id, building_nm, building_addr)
 WITH RECURSIVE directory_ids(building_id) AS (
