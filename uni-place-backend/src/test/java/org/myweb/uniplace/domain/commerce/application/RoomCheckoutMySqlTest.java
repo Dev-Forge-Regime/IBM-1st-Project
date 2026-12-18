@@ -106,6 +106,139 @@ class RoomCheckoutMySqlTest {
     }
 
     @Test
+    void cartRefusesInvalidQuantitiesMissingStockAndUnavailableProducts() throws Exception {
+        single(1, 0).andExpect(status().isBadRequest());
+        single(1, -2).andExpect(status().isBadRequest());
+        single(2, 1).andExpect(status().isConflict());
+        jdbc.update("update product set prod_st='sold_out' where prod_id=?", id);
+        single(1, 1).andExpect(status().isConflict());
+        jdbc.update("update product set prod_st='on_sale',prod_price=1073741824 where prod_id=?", id);
+        single(1, 2).andExpect(status().isBadRequest());
+        assertThat(cart().path("items").size()).isZero();
+        assertThat(stock()).isEqualTo(10);
+    }
+
+    @Test
+    void concurrentLegacyAddsShareOneCartWithoutOverselling() throws Exception {
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(() -> { start.await(); return httpStatus(single(1, 6)); });
+            var second = pool.submit(() -> { start.await(); return httpStatus(single(1, 6)); });
+            start.countDown();
+            assertThat(List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)))
+                .containsExactlyInAnyOrder(200, 409);
+        }
+        assertThat(jdbc.queryForObject("select count(*) from cart where user_id=?", Integer.class, user)).isOne();
+        var data = cart();
+        assertThat(data.path("totalQuantity").intValue()).isEqualTo(6);
+        int item = data.path("items").get(0).path("cartItemId").intValue();
+        changeCart(item, 0, null).andExpect(status().isBadRequest());
+        changeCart(item, 10, null).andExpect(status().isOk());
+        single(1, Integer.MAX_VALUE).andExpect(status().isConflict());
+        jdbc.update("delete from product_building_stock where prod_id=?", id);
+        changeCart(item, 1, null).andExpect(status().isConflict());
+        mvc.perform(delete("/cart/items/{id}", item).header("Authorization", owner)).andExpect(status().isOk());
+    }
+
+    @Test
+    void batchChecksTheEntireSelectionBeforeReplacingAnotherBuilding() throws Exception {
+        single(1, 2).andExpect(status().isOk());
+        var before = cart();
+        String revision = before.path("cartRevision").asString();
+        jdbc.update("insert into product_building_stock(prod_id,building_id,stock) values (?,2,5)", id);
+        int other = IDS.incrementAndGet();
+        jdbc.update("""
+            insert into product(prod_id,prod_nm,prod_price,prod_stock,code,prod_desc)
+            select ?,?,500,1,code,'test' from product where prod_id=?
+            """, other, "other-" + other, id);
+        jdbc.update("insert into product_building_stock(prod_id,building_id,stock) values (?,2,1)", other);
+        String lines = line(id, 2) + "," + line(other, 1);
+        batch(2, lines, revision, false).andExpect(status().isConflict());
+        batch(2, line(id, 2) + "," + line(other, 2), revision, true).andExpect(status().isConflict());
+        batch(2, line(id, 2) + "," + line(id, 2), revision, true).andExpect(status().isBadRequest());
+        batch(2, lines, "", true).andExpect(status().isBadRequest());
+        assertThat(cart()).isEqualTo(before);
+        batch(2, lines, revision, true).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalQuantity").value(3))
+            .andExpect(jsonPath("$.data.totalAmount").value(7500));
+        batch(2, lines, revision, true).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("CART_CHANGED"));
+        assertThat(cart().path("items").size()).isEqualTo(2);
+        assertThat(stock()).isEqualTo(10);
+    }
+
+    @Test
+    void lostBatchResponseAndStaleTabEditsCannotDuplicateOrEraseItems() throws Exception {
+        String empty = cart().path("cartRevision").asString();
+        batch(1, line(id, 1), empty, false).andExpect(status().isOk());
+        batch(1, line(id, 1), empty, false).andExpect(status().isConflict());
+        var first = cart();
+        String revision = first.path("cartRevision").asString();
+        int item = first.path("items").get(0).path("cartItemId").intValue();
+        batch(1, line(id, 2), revision, false).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.totalQuantity").value(3));
+        changeCart(item, 7, revision).andExpect(status().isConflict());
+        mvc.perform(delete("/cart/items/{id}", item).header("Authorization", owner)
+            .param("expectedRevision", revision)).andExpect(status().isConflict());
+        clearCart(revision).andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CART_CHANGED"));
+        var changed = cart();
+        assertThat(changed.path("totalQuantity").intValue()).isEqualTo(3);
+        clearCart(changed.path("cartRevision").asString()).andExpect(status().isOk());
+        String cleared = cart().path("cartRevision").asString();
+        batch(1, line(id, 1), cleared, false).andExpect(status().isOk());
+        mvc.perform(delete("/cart/clear").header("Authorization", owner)).andExpect(status().isOk());
+        batch(1, line(id, 1), cleared, false).andExpect(status().isConflict());
+        assertThat(cart().path("totalQuantity").intValue()).isZero();
+    }
+
+    @Test
+    void checkoutChecksCartLinesAndRevisionBeforeReservingStock() throws Exception {
+        single(1, 2).andExpect(status().isOk());
+        var initial = cart();
+        String revision = initial.path("cartRevision").asString();
+        String checkout = checkout(KEY, revision);
+        submit(checkout.replace("\"orderQuantity\":2", "\"orderQuantity\":1")).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("CART_CHANGED"));
+        int item = initial.path("items").get(0).path("cartItemId").intValue();
+        changeCart(item, 3, revision).andExpect(status().isOk());
+        changeCart(item, 2, cart().path("cartRevision").asString()).andExpect(status().isOk());
+        submit(checkout).andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CART_CHANGED"));
+        assertThat(stock()).isEqualTo(10);
+        assertThat(jdbc.queryForObject("select count(*) from orders where user_id=?", Integer.class, user)).isZero();
+    }
+
+    @Test
+    void twoTabsWithDifferentKeysReserveOneOrderAndOnlyCancellationReopensTheSameCart() throws Exception {
+        single(1, 2).andExpect(status().isOk());
+        String revision = cart().path("cartRevision").asString();
+        String firstRequest = checkout(KEY, revision);
+        String secondRequest = checkout(KEY + "2", revision);
+        var start = new CountDownLatch(1);
+        String winningRequest;
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(() -> { start.await(); return httpStatus(submit(firstRequest)); });
+            var second = pool.submit(() -> { start.await(); return httpStatus(submit(secondRequest)); });
+            start.countDown();
+            int firstStatus = first.get(15, TimeUnit.SECONDS);
+            assertThat(List.of(firstStatus, second.get(15, TimeUnit.SECONDS))).containsExactlyInAnyOrder(200, 409);
+            winningRequest = firstStatus == 200 ? firstRequest : secondRequest;
+        }
+        int order = jdbc.queryForObject("select order_id from orders where user_id=?", Integer.class, user);
+        assertThat(stock()).isEqualTo(8);
+        submit(checkout(KEY + "3", revision)).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("ORDER_REQUEST_CONFLICT"));
+        mvc.perform(patch("/orders/{id}/cancel", order).header("Authorization", owner)).andExpect(status().isOk());
+        assertThat(stock()).isEqualTo(10);
+        String retry = checkout(KEY + "3", revision);
+        submit(retry).andExpect(status().isOk());
+        clearCart(revision).andExpect(status().isOk());
+        submit(winningRequest).andExpect(status().isOk()).andExpect(jsonPath("$.data.orderId").value(order))
+            .andExpect(jsonPath("$.data.orderSt").value("cancelled"));
+        submit(retry).andExpect(status().isOk()).andExpect(jsonPath("$.data.orderSt").value("ordered"));
+        assertThat(stock()).isEqualTo(8);
+    }
+
+    @Test
     void checkoutRechecksTheDisplayedTotalAndCartShowsTheNewPrice() throws Exception {
         mvc.perform(post("/cart/items").header("Authorization", owner).contentType("application/json")
             .content("{\"prodId\":" + id + ",\"buildingId\":1,\"quantity\":2}")).andExpect(status().isOk());
@@ -245,6 +378,40 @@ class RoomCheckoutMySqlTest {
             .content("{\"paymentId\":" + id + "}")).andExpect(status().isBadRequest());
     }
 
+    private tools.jackson.databind.JsonNode cart() throws Exception {
+        var result = mvc.perform(get("/cart").header("Authorization", owner)).andExpect(status().isOk()).andReturn();
+        return json.readTree(result.getResponse().getContentAsByteArray()).path("data");
+    }
+
+    private int httpStatus(ResultActions request) {
+        return request.andReturn().getResponse().getStatus();
+    }
+
+    private String line(int product, int quantity) {
+        return "{\"prodId\":" + product + ",\"quantity\":" + quantity + "}";
+    }
+
+    private ResultActions single(int building, int quantity) throws Exception {
+        return mvc.perform(post("/cart/items").header("Authorization", owner).contentType("application/json")
+            .content("{\"buildingId\":" + building + ",\"prodId\":" + id + ",\"quantity\":" + quantity + "}"));
+    }
+
+    private ResultActions batch(int building, String lines, String revision, boolean replace) throws Exception {
+        return mvc.perform(post("/cart/items/batch").header("Authorization", owner).contentType("application/json")
+            .content("""
+                {"buildingId":%d,"items":[%s],"expectedRevision":"%s","replaceExisting":%s}
+                """.formatted(building, lines, revision, replace)));
+    }
+
+    private ResultActions clearCart(String revision) throws Exception {
+        return mvc.perform(delete("/cart/clear").header("Authorization", owner).param("expectedRevision", revision));
+    }
+
+    private ResultActions changeCart(int item, int quantity, String revision) throws Exception {
+        return mvc.perform(patch("/cart/items/{id}", item).header("Authorization", owner).contentType("application/json")
+            .content("{\"quantity\":" + quantity + (revision == null ? "" : ",\"expectedRevision\":\"" + revision + "\"") + "}"));
+    }
+
     private void attach(int order, String payment) {
         jdbc.update("""
             insert into payment(payment_id,user_id,service_goods_id,target_type,target_id,total_price,captured_price,
@@ -286,6 +453,10 @@ class RoomCheckoutMySqlTest {
             {"roomId":%d,"buildingId":1,"roomServiceDesc":"front desk","idempotencyKey":"%s",
              "expectedTotalPrice":%d,"items":[{"prodId":%d,"orderQuantity":%d}]}
             """.formatted(room, key, expected, id, quantity);
+    }
+
+    private String checkout(String key, String revision) {
+        return request(key, 2, 7000).replace("\"items\"", "\"expectedCartRevision\":\"" + revision + "\",\"items\"");
     }
 
     private ResultActions submit(String data) throws Exception {

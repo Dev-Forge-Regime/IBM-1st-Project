@@ -12,6 +12,7 @@ public class OrderCreateRequest {
     private Integer roomId;
     private String roomServiceDesc;
     private String idempotencyKey;
+    private String expectedCartRevision;
     private BigDecimal expectedTotalPrice;
     private List<OrderItemDto> items;
 

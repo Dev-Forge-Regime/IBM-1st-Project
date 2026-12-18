@@ -3,6 +3,8 @@ package org.myweb.uniplace.domain.commerce.application;
 import lombok.RequiredArgsConstructor;
 import org.myweb.uniplace.domain.commerce.api.dto.request.OrderCreateRequest;
 import org.myweb.uniplace.domain.commerce.api.dto.response.OrderResponse;
+import org.myweb.uniplace.domain.commerce.domain.entity.Cart;
+import org.myweb.uniplace.domain.commerce.domain.entity.CartItem;
 import org.myweb.uniplace.domain.commerce.domain.entity.Order;
 import org.myweb.uniplace.domain.commerce.domain.entity.OrderItem;
 import org.myweb.uniplace.domain.commerce.domain.entity.Product;
@@ -10,6 +12,8 @@ import org.myweb.uniplace.domain.commerce.domain.entity.RoomServiceOrder;
 import org.myweb.uniplace.domain.commerce.domain.enums.OrderStatus;
 import org.myweb.uniplace.domain.commerce.domain.enums.ProductStatus;
 import org.myweb.uniplace.domain.commerce.domain.enums.RoomServiceOrderStatus;
+import org.myweb.uniplace.domain.commerce.repository.CartItemRepository;
+import org.myweb.uniplace.domain.commerce.repository.CartRepository;
 import org.myweb.uniplace.domain.commerce.repository.OrderRepository;
 import org.myweb.uniplace.domain.commerce.repository.ProductRepository;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
@@ -45,6 +49,8 @@ import java.util.stream.Collectors;
 public class OrderServiceImpl implements OrderService {
 
     private final OrderRepository orderRepository;
+    private final CartRepository cartRepository;
+    private final CartItemRepository cartItemRepository;
     private final PaymentRepository payments;
     private final OrderPayments orderPayments;
     private final ProductRepository productRepository;
@@ -61,9 +67,11 @@ public class OrderServiceImpl implements OrderService {
         }
 
         String key = request.getIdempotencyKey();
+        String revision = request.getExpectedCartRevision();
         String description = trimToNull(request.getRoomServiceDesc());
         var expected = request.getExpectedTotalPrice();
         if ((key != null && !key.matches("[A-Za-z0-9_-]{16,64}"))
+                || (revision != null && (key == null || expected == null || !revision.matches("[0-9]{1,10}-[0-9]{1,19}")))
                 || (description != null && description.length() > 200)
                 || (expected != null && (expected.signum() <= 0 || expected.stripTrailingZeros().scale() > 0))) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
@@ -96,6 +104,7 @@ public class OrderServiceImpl implements OrderService {
 
         Contract contract = resolveTenantContract(userId, request.getBuildingId(), request.getRoomId());
         Integer buildingId = contract.getRoom().getBuilding().getBuildingId();
+        Cart cart = revision == null ? null : checkCart(userId, revision, buildingId, lines);
         Order order = Order.builder().user(user).orderSt(OrderStatus.ordered)
             .checkoutKey(key).checkoutFingerprint(fingerprint).build();
 
@@ -129,7 +138,39 @@ public class OrderServiceImpl implements OrderService {
         order.getRoomServiceOrders().add(RoomServiceOrder.builder()
             .parentOrder(order).user(user).room(contract.getRoom())
             .totalPrice(total).roomServiceDesc(description).build());
-        return OrderResponse.from(orderRepository.save(order));
+        Order saved = orderRepository.save(order);
+        if (cart != null) cart.recordCheckout(saved.getOrderId());
+        return OrderResponse.from(saved);
+    }
+
+    // The account lock covers both the cart revision and the first order created for it.
+    // Check this only after looking up the original key, which survives cart cleanup.
+    private Cart checkCart(String userId, String revision, Integer buildingId,
+                           List<OrderCreateRequest.OrderItemDto> lines) {
+        Cart cart = cartRepository.findFirstByUserIdOrderByCartCreatedAtDescCartIdDesc(userId)
+            .filter(current -> revision.equals(current.revision()))
+            .orElseThrow(() -> new BusinessException(ErrorCode.CART_CHANGED));
+        var items = cartItemRepository.findByCartIdOrderByCartItemId(cart.getCartId()).stream()
+            .sorted(Comparator.comparing(CartItem::getProdId).thenComparing(CartItem::getOrderQuantity)).toList();
+        if (items.size() != lines.size()) throw new BusinessException(ErrorCode.CART_CHANGED);
+        for (int i = 0; i < lines.size(); i++) {
+            CartItem item = items.get(i);
+            var line = lines.get(i);
+            if ((item.getBuildingId() != null && !buildingId.equals(item.getBuildingId()))
+                    || !item.getProdId().equals(line.getProdId())
+                    || !item.getOrderQuantity().equals(line.getOrderQuantity())) {
+                throw new BusinessException(ErrorCode.CART_CHANGED);
+            }
+        }
+        if (cart.getCheckoutOrderId() != null) {
+            Order prior = orderRepository.findById(cart.getCheckoutOrderId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_REQUEST_CONFLICT));
+            if (!userId.equals(prior.getUser().getUserId())
+                    || (prior.getOrderSt() != OrderStatus.cancelled && prior.getOrderSt() != OrderStatus.failed)) {
+                throw new BusinessException(ErrorCode.ORDER_REQUEST_CONFLICT);
+            }
+        }
+        return cart;
     }
 
     private static String fingerprint(OrderCreateRequest request, List<OrderCreateRequest.OrderItemDto> lines,
@@ -137,6 +178,7 @@ public class OrderServiceImpl implements OrderService {
         StringBuilder data = new StringBuilder().append(request.getBuildingId()).append('/')
             .append(request.getRoomId()).append('/');
         if (request.getExpectedTotalPrice() != null) data.append(request.getExpectedTotalPrice().stripTrailingZeros());
+        if (request.getExpectedCartRevision() != null) data.append('@').append(request.getExpectedCartRevision());
         for (var line : lines) data.append('/').append(line.getProdId()).append(':').append(line.getOrderQuantity());
         data.append('|').append(Objects.toString(description, ""));
         try {
