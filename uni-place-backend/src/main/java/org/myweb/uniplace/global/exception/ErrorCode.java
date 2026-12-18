@@ -97,6 +97,7 @@ public enum ErrorCode {
 
     // ===== Cart =====
     CART_ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "CART_404", "장바구니 항목을 찾을 수 없습니다."),
+    CART_CHANGED(HttpStatus.CONFLICT, "CART_CHANGED", "장바구니가 변경되었습니다. 최신 목록을 확인해 주세요."),
     CART_NOT_FOUND(HttpStatus.NOT_FOUND, "CART_404_1", "장바구니를 찾을 수 없습니다."),
     FILE_NOT_FOUND(HttpStatus.NOT_FOUND, "FILE_404", "파일을 찾을 수 없습니다."),
     AI_DOCUMENT_EXPIRED(HttpStatus.GONE, "FILE_AI_410", "문서 보관 기간이 끝났습니다. 새로 생성해 주세요."),

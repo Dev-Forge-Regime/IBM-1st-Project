@@ -40,11 +40,8 @@ public class CartItem {
     @Column(name = "order_price", nullable = false, precision = 10, scale = 0)
     private BigDecimal orderPrice;
 
-    public void increase(int qty) {
-        this.orderQuantity += qty;
-    }
-
     public void changeQuantity(int qty) {
-        this.orderQuantity = Math.max(qty, 1);
+        if (qty <= 0) throw new IllegalArgumentException("Quantity must be positive");
+        this.orderQuantity = qty;
     }
 }
