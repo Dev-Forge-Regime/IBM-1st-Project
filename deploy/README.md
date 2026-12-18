@@ -400,10 +400,31 @@ charge sheets. Older responses without this field keep their previous status lab
 
 ## Room service checkout and recommendations
 
-Apply V32 before starting the checkout release. Existing orders keep null checkout
-keys. Updated clients reuse an account-scoped key after an interrupted POST and
-send the total they displayed. A 409 response requires checking the previous
-order or refreshing the cart. Clients without a key can still place orders.
+Apply V32 and V33 and update all Spring instances before publishing the new
+storefront. V33 starts existing carts at revision zero and leaves their checkout
+reference empty. Older servers do not advance the revision on edits. The new
+storefront requires a revision even when the cart has no items.
+
+Send the displayed `cartRevision` as `expectedRevision` when posting one selection
+to `/cart/items/batch`, patching a quantity or deleting an item or cart contents.
+DELETE takes the revision as a query parameter. The batch contains one building
+and positive quantity increments. Only send `replaceExisting: true` after the
+buyer confirms a replacement. Refresh the cart after a lost response or a
+`CART_CHANGED` conflict before preparing another selection.
+
+Orders from this screen include `expectedCartRevision`, the displayed total and
+an account-scoped request key. Retrying the same request can recover its order
+after cart cleanup. A second key for the same revision returns
+`ORDER_REQUEST_CONFLICT` until the first order is cancelled or fails. If the cart
+changes after payment preparation, keep the newer contents and open the original
+payment page. Legacy single-item and direct order clients that omit the revision
+still work without the cross-tab checks.
+
+Run the MySQL concurrency tests with Docker from `uni-place-backend`.
+
+```bash
+bash gradlew test --tests '*RoomCheckoutMySqlTest' --tests '*ProductStockMySqlTest'
+```
 
 For the two-way chat test, start the matching FastAPI checkout in a separate
 terminal with its Python environment active. Use a local test configuration
@@ -422,7 +443,9 @@ CHROMIUM_PATH=/usr/bin/chromium bash e2e/run-booking-conflict.sh --room-service
 
 The test compares two tenants' purchase counts after a partial refund, reserves
 the last units and verifies that cancellation makes the product available again.
-Use `--contracts` for the checkout retry and administrator link checks without FastAPI.
+Use `--contracts` for multi-item selection, cart edits during payment preparation,
+checkout retry and administrator link checks without FastAPI. Payment redirects
+are simulated within the test browser.
 
 ## Kakao refund recovery
 

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import { useCart } from '../hooks/useCart';
+import { commerceApi } from '../api/commerceApi';
 import { useOrderCreate } from '../hooks/useOrders';
 import { useTenantContract } from '../hooks/useTenantContract';
 import { authApi } from '../../user/api/authApi';
@@ -111,13 +112,7 @@ export default function Checkout({
     error: tenantError,
   } = useTenantContract();
 
-  const {
-    cart,
-    clear,
-    loading: cartLoading,
-    error: cartError,
-    refetch,
-  } = useCart();
+  const { cart, loading: cartLoading, error: cartError, refetch } = useCart();
   const { createOrder } = useOrderCreate();
   const items = cart?.items ?? [];
   const cartBuildingId = items[0]?.buildingId ?? null;
@@ -299,6 +294,7 @@ export default function Checkout({
         items: orderItems,
         roomServiceDesc: description,
         expectedTotalPrice: total,
+        expectedCartRevision: cart.cartRevision,
         idempotencyKey: entry.key,
       });
       if (!Number.isInteger(order?.orderId) || order.orderId <= 0) {
@@ -326,8 +322,22 @@ export default function Checkout({
         pay?.redirectPcUrl || pay?.redirectMobileUrl || pay?.redirectAppUrl;
       if (!url)
         throw new Error('선택한 결제수단의 결제 URL을 받지 못했습니다.');
-      await clear();
+      // The payment belongs to the confirmed order. A later cart edit belongs
+      // to the next checkout and must never trigger an unconditional clear.
+      let changed = false;
+      try {
+        await commerceApi.clearCart(cart.cartRevision);
+      } catch (err) {
+        if (err.errorCode !== 'CART_CHANGED') throw err;
+        changed = true;
+      }
       resetAttempt();
+      setRecovery({ orderId: order.orderId, awaitingApproval: true });
+      if (changed) {
+        setError(
+          '주문 후 변경된 장바구니를 그대로 두고 결제창으로 이동합니다.'
+        );
+      }
       try {
         sessionStorage.setItem('pending_kakao_order_id', String(order.orderId));
         if (pay.paymentId) {
@@ -347,7 +357,13 @@ export default function Checkout({
       if (document.documentElement) document.documentElement.style.zoom = '';
       window.location.href = url;
     } catch (e) {
-      if (
+      if (e.errorCode === 'CART_CHANGED' && !order) {
+        resetAttempt();
+        setError(
+          '장바구니가 변경되었습니다. 최신 상품과 수량을 확인하고 다시 주문해 주세요.'
+        );
+        await refetch();
+      } else if (
         e.errorCode === 'ORDER_SELECTION_CHANGED' ||
         e.errorCode === 'PAYMENT_AMOUNT_TOO_LARGE'
       ) {
@@ -359,7 +375,7 @@ export default function Checkout({
       } else if (e.errorCode === 'ORDER_REQUEST_CONFLICT') {
         setRecovery({});
         setError(
-          '이전 요청과 주문 내용이 다릅니다. 기존 주문 내역을 먼저 확인해 주세요.'
+          '이전 요청과 겹치거나 주문 내용이 변경되었습니다. 기존 주문 내역을 먼저 확인해 주세요.'
         );
       } else if (order?.orderId) {
         setRecovery({ orderId: order.orderId, retryable: true });

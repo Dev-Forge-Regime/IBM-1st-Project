@@ -54,6 +54,7 @@ const go = vi.fn();
 const cart = (price = 7300, qty = 1) => ({
   userId: 'resident',
   cartId: 1,
+  cartRevision: 'shown-cart',
   totalAmount: price * qty,
   totalQuantity: qty,
   items: [
@@ -148,6 +149,7 @@ test('the exact limit submits one price-confirmed order and opens payment once',
     items: [{ prodId: 45, orderQuantity: 1 }],
     roomServiceDesc: '[101호] 김주문 / 01012341234',
     expectedTotalPrice: 2147483647,
+    expectedCartRevision: 'shown-cart',
     idempotencyKey: expect.stringMatching(/^[a-f0-9]{32}$/),
   });
   expect(api.post).toHaveBeenCalledExactlyOnceWith('/payments/prepare', {
@@ -155,7 +157,53 @@ test('the exact limit submits one price-confirmed order and opens payment once',
     serviceGoodsId: 1,
     provider: 'TOSS',
   });
-  expect(commerceApi.clearCart).toHaveBeenCalledTimes(1);
+  expect(commerceApi.clearCart).toHaveBeenCalledExactlyOnceWith('shown-cart');
+  expect(sessionStorage.getItem('pending_kakao_payment_id')).toBe('41');
+});
+
+test('a cart change before order creation requires confirmation of the latest cart', async () => {
+  commerceApi.getCart
+    .mockResolvedValueOnce(cart())
+    .mockResolvedValueOnce({ ...cart(7300, 2), cartRevision: 'updated' });
+  commerceApi.createOrder.mockRejectedValueOnce(
+    Object.assign(new Error('conflict'), {
+      status: 409,
+      errorCode: 'CART_CHANGED',
+    })
+  );
+  mount();
+  await pay();
+  expect(await screen.findByRole('alert')).toHaveTextContent('장바구니가 변경');
+  expect(api.post).not.toHaveBeenCalled();
+  expect(commerceApi.clearCart).not.toHaveBeenCalled();
+  expect(commerceApi.createOrder).toHaveBeenCalledTimes(1);
+  commerceApi.createOrder.mockResolvedValue({ ...ordered, totalPrice: 14600 });
+  await pay();
+  await waitFor(() => expect(window.location.hash).toBe('#gateway'));
+  const [first, second] = commerceApi.createOrder.mock.calls;
+  expect(first[0].expectedCartRevision).toBe('shown-cart');
+  expect(second[0].expectedCartRevision).toBe('updated');
+  expect(first[0].idempotencyKey).not.toBe(second[0].idempotencyKey);
+  expect(commerceApi.clearCart).toHaveBeenCalledExactlyOnceWith('updated');
+});
+
+test('a cart change after payment preparation preserves the cart and opens the gateway once', async () => {
+  commerceApi.clearCart.mockRejectedValueOnce(
+    Object.assign(new Error('conflict'), {
+      status: 409,
+      errorCode: 'CART_CHANGED',
+    })
+  );
+  mount();
+  await pay();
+  await waitFor(() => expect(window.location.hash).toBe('#gateway'));
+  expect(commerceApi.clearCart).toHaveBeenCalledExactlyOnceWith('shown-cart');
+  expect(commerceApi.createOrder).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('alert')).toHaveTextContent('변경된 장바구니');
+  expect(
+    screen.getByRole('button', { name: /결제 옵션 선택창/ })
+  ).toBeDisabled();
   expect(sessionStorage.getItem('pending_kakao_payment_id')).toBe('41');
 });
 
@@ -281,7 +329,11 @@ test('unsupported cards cannot bypass payment and create unpaid orders from the 
   await screen.findByText('비누');
   fireEvent.click(screen.getByText('결제 옵션 선택창'));
   expect(screen.getByText(/신용·체크카드.*준비 중/)).toBeVisible();
-  expect(screen.queryByRole('button', { name: /카드|국민|무통장입금|계좌이체|휴대폰/ })).toBeNull();
+  expect(
+    screen.queryByRole('button', {
+      name: /카드|국민|무통장입금|계좌이체|휴대폰/,
+    })
+  ).toBeNull();
   const next = screen.getByRole('button', { name: '이 수단으로 계속' });
   expect(next).toBeDisabled();
   fireEvent.click(next);

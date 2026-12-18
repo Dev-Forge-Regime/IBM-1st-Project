@@ -1363,6 +1363,52 @@ test('recommendations follow the authenticated buyer, net purchases and current 
   }
 });
 
+test('adds two products together and keeps edits made during payment preparation @contracts', async ({ page }) => {
+  const token = await login(page, 'booking-b');
+  const headers = { Authorization: 'Bearer ' + token };
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto(origin + '/me?tab=roomservice');
+  const add = page.getByRole('button', { name: '+', exact: true });
+  await add.nth(0).click();
+  await add.nth(1).click();
+  const batch = page.waitForResponse(r => r.url().endsWith('/cart/items/batch'));
+  await page.getByRole('button', { name: '장바구니 담기 (2개)' }).click();
+  const response = await batch;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON().items).toHaveLength(2);
+  const { data: cart } = await response.json();
+  expect(cart.items).toHaveLength(2);
+  expect(cart.totalQuantity).toBe(2);
+  await page.getByRole('button', { name: /장바구니 보기/ }).click();
+  await page.getByRole('button', { name: /주문 정보 입력/ }).click();
+  await expect(page.locator('input[name=name]')).toHaveValue('booking-b');
+  await expect(page.locator('select').filter({ hasText: '계약된 호실 선택' })).not.toHaveValue('');
+
+  // Simulate an edit from another tab after the order commits. Keep the gateway local.
+  let orderId;
+  await page.route('**/api/payments/prepare', async route => {
+    orderId = route.request().postDataJSON().orderId;
+    const edit = await page.request.patch(origin + '/api/cart/items/' + cart.items[0].cartItemId, {
+      headers, data: { quantity: 3, expectedRevision: cart.cartRevision },
+    });
+    expect(edit.status()).toBe(200);
+    await route.fulfill({ json: { success: true, data: { redirectPcUrl: origin + '/commerce/orders/' + orderId } } });
+  });
+  const posted = page.waitForRequest(r => r.url().endsWith('/orders') && r.method() === 'POST');
+  const cleanup = page.waitForResponse(r => r.url().includes('/cart/clear') && r.request().method() === 'DELETE');
+  await page.getByText('결제 옵션 선택창').click();
+  await page.getByText('토스페이', { exact: true }).click();
+  await page.getByText('이 수단으로 계속').click();
+  await page.getByRole('button', { name: '결제하기', exact: true }).click();
+  expect((await posted).postDataJSON().expectedCartRevision).toBe(cart.cartRevision);
+  expect((await cleanup).status()).toBe(409);
+  await expect(page).toHaveURL(origin + '/commerce/orders/' + orderId);
+  const current = await page.request.get(origin + '/api/cart', { headers });
+  expect((await current.json()).data.totalQuantity).toBe(4);
+  const cancel = await page.request.patch(origin + '/api/orders/' + orderId + '/cancel', { headers });
+  expect(cancel.status()).toBe(200);
+});
+
 test('recovers a lost checkout response and cancels the single unpaid order @contracts', async ({ page, browser }) => {
   const token = await login(page, 'booking-cart');
   const headers = { Authorization: 'Bearer ' + token };
