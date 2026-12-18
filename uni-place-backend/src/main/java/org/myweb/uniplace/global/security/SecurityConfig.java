@@ -97,7 +97,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/products/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/banners").permitAll()
                 .requestMatchers(HttpMethod.GET, "/banners/**").permitAll()
-                .requestMatchers(HttpMethod.GET, "/reviews/my").hasAnyRole("USER", "TENANT", "ADMIN")
+                .requestMatchers(HttpMethod.GET, "/reviews/my", "/reviews/rooms/me").hasAnyRole("USER", "TENANT", "ADMIN")
                 .requestMatchers(HttpMethod.GET, "/reviews").permitAll()
                 .requestMatchers(HttpMethod.GET, "/reviews/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/boards").permitAll()

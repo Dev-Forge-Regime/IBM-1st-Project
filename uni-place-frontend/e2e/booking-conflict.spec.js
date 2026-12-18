@@ -1456,8 +1456,15 @@ test('residents can review their room and only administrators see the account ID
     expect(guest.mine).toBe(false);
     expect(guest.userId).toBe('입주자');
     expect(guest).not.toHaveProperty('realUserId');
-    await page.goto(url);
+    await page.goto(origin + '/reviews/write?roomId=' + review.roomId);
+    await page.getByRole('link', { name: '내 리뷰 보기' }).click();
+    await expect(page).toHaveURL(url);
     await expect(page.getByRole('button', { name: '수정', exact: true })).toBeVisible();
+    await page.goto(origin + '/rooms/' + review.roomId);
+    await page.getByRole('button', { name: '내 리뷰 보기' }).click();
+    const ownDialog = page.getByRole('dialog', { name: '리뷰 상세' });
+    await expect(ownDialog.getByRole('button', { name: '수정', exact: true })).toBeVisible();
+    await ownDialog.getByRole('button', { name: '리뷰 닫기' }).click();
     await reader.goto(list);
     await reader.getByRole('row').filter({ hasText: title }).getByText(title).click();
     const dialog = reader.getByRole('dialog', { name: '리뷰 상세' });
@@ -1478,6 +1485,8 @@ test('residents can review their room and only administrators see the account ID
     expect(new URL(result.url()).pathname).toBe('/api/admin/reviews/' + review.reviewId);
     expect(result.status()).toBe(200);
     await expect(row).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole('button', { name: /리뷰 작성/ })).toBeEnabled();
   } finally {
     await Promise.all([reader.close(), admin.close()]);
   }

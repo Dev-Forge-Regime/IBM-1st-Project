@@ -15,7 +15,7 @@ import { communityApi } from '../../community/api/communityApi';
 import { propertyApi } from '../../property/api/propertyApi';
 import { useAuth } from '../../user/hooks/useAuth';
 import { reviewApi } from '../api/reviewApi';
-import { reviewRooms } from '../hooks/useReviewRooms';
+import { api } from '../../../app/http/axiosInstance';
 import CommunityHome from '../../community/pages/CommunityHome';
 import RoomDetail from '../../property/pages/RoomDetail';
 import MyReviewsDetail from './MyReviewsDetail';
@@ -52,8 +52,10 @@ vi.mock('../../property/api/propertyApi', () => ({
 vi.mock('../../admin/api/adminApi', () => ({
   adminApi: { adminDeleteReview: vi.fn(), adminDeleteBoard: vi.fn() },
 }));
-vi.mock('../api/reviewApi', () => ({
+vi.mock('../../../app/http/axiosInstance', () => ({ api: { get: vi.fn() } }));
+vi.mock('../api/reviewApi', async (importOriginal) => ({
   reviewApi: {
+    getMyRooms: (await importOriginal()).reviewApi.getMyRooms,
     getDetail: vi.fn(),
     getMyList: vi.fn(),
     getListByRoom: vi.fn(),
@@ -83,10 +85,10 @@ const prior = {
   roomId: 13,
   buildingNm: '하늘',
   roomNo: 701,
-  contractStatus: 'ended',
-  contractStart: '2020-01-01',
-  contractEnd: '2099-02-01',
+  reviewId: null,
 };
+const roomResponse = (...rooms) => ({ data: { success: true, data: rooms } });
+const written = { ...prior, reviewId: review.reviewId };
 const viewer = (user) => useAuth.mockReturnValue({ user, loading: false });
 const list = (item) => ({ content: [item], totalPages: 1, page: 1 });
 
@@ -123,7 +125,7 @@ beforeEach(() => {
   reviewApi.getAll.mockResolvedValue(list(review));
   reviewApi.getListByRoom.mockResolvedValue(list(review));
   reviewApi.getRoomSummary.mockResolvedValue({ reviewCount: 1, avgRating: 4 });
-  contractApi.myContracts.mockResolvedValue([prior]);
+  api.get.mockResolvedValue(roomResponse(prior));
   propertyApi.getRoomDetail.mockResolvedValue({
     roomId: 13,
     roomNo: 701,
@@ -304,32 +306,19 @@ test('a list page uses zero-based requests despite the one-based response', asyn
   ).toEqual([0, 1]);
 });
 
-test('KST midnight makes started active and early ended tenancies eligible once per room', () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date('2026-01-01T14:59:59Z'));
-  const rows = [
-    prior,
-    {
-      ...prior,
-      roomId: 14,
-      contractStatus: 'active',
-      contractStart: '2026-01-02',
-    },
-    prior,
-    { ...prior, roomId: 15, contractStatus: 'cancelled' },
-    { ...prior, roomId: 16, contractStart: '2026-02-31' },
-    { ...prior, roomId: 17, contractStart: '2027-01-01' },
-  ];
-  expect(reviewRooms(rows).map((r) => r.roomId)).toEqual([13]);
-  vi.setSystemTime(new Date('2026-01-01T15:00:00Z'));
-  expect(reviewRooms(rows).map((r) => r.roomId)).toEqual([13, 14]);
-});
-
-test('the write route offers the previously missing room selection for a former tenant', async () => {
+test('the chooser uses the limited review lookup and offers only unwritten rooms', async () => {
+  api.get.mockResolvedValue(
+    roomResponse(prior, { ...written, roomId: 29, roomNo: 904 })
+  );
   render(page('/reviews/write'));
   const selector = await screen.findByRole('combobox', {
     name: '리뷰 작성할 방',
   });
+  expect(api.get).toHaveBeenCalledExactlyOnceWith('/reviews/rooms/me', {
+    params: { roomId: undefined },
+  });
+  expect(contractApi.myContracts).not.toHaveBeenCalled();
+  expect(screen.queryByRole('option', { name: /904호/ })).toBeNull();
   expect(button('리뷰 등록')).toBeDisabled();
   fireEvent.change(selector, { target: { value: '13' } });
   fireEvent.click(button('별점 5점'));
@@ -342,14 +331,14 @@ test('the write route offers the previously missing room selection for a former 
   );
 });
 
-test('switching role or account clears the selected room and ignores a late contract response', async () => {
+test('switching role or account clears the selected room and ignores a late response', async () => {
   const view = render(page('/reviews/write'));
   const chooser = await screen.findByRole('combobox');
   fireEvent.change(chooser, { target: { value: '13' } });
   expect(chooser).toHaveValue('13');
 
   let finish;
-  contractApi.myContracts.mockReturnValueOnce(
+  api.get.mockReturnValueOnce(
     new Promise((resolve) => {
       finish = resolve;
     })
@@ -357,29 +346,123 @@ test('switching role or account clears the selected room and ignores a late cont
   viewer({ ...reviewer, userRole: 'tenant' });
   view.rerender(page('/reviews/write'));
   expect(screen.queryByRole('combobox')).toBeNull();
-  contractApi.myContracts.mockResolvedValue([
-    { ...prior, roomId: 22, roomNo: 904 },
-  ]);
+  api.get.mockResolvedValue(
+    roomResponse({ ...prior, roomId: 22, roomNo: 904 })
+  );
   viewer({ userId: 'second', userRole: 'tenant' });
   view.rerender(page('/reviews/write'));
   await screen.findByRole('option', { name: /904호/ });
-  await act(async () => finish([prior]));
+  await act(async () => finish(roomResponse(written)));
   expect(screen.getByRole('combobox')).toHaveValue('');
   expect(screen.queryByRole('option', { name: /701호/ })).toBeNull();
   expect(button('리뷰 등록')).toBeDisabled();
 });
 
-test('a future lease grants neither room page nor direct URL write access', async () => {
-  contractApi.myContracts.mockResolvedValue([
-    { ...prior, contractStart: '2099-01-01', contractStatus: 'active' },
-  ]);
+test('a direct write link for a reviewed room opens the existing review instead of a duplicate form', async () => {
+  api.get.mockResolvedValue(roomResponse(written));
+  render(page('/reviews/write?roomId=13'));
+  const own = await screen.findByRole('link', { name: '내 리뷰 보기' });
+  expect(own).toHaveAttribute('href', '/reviews/95');
+  expect(api.get).toHaveBeenCalledExactlyOnceWith('/reviews/rooms/me', {
+    params: { roomId: 13 },
+  });
+  expect(screen.getByRole('link', { name: '다른 방 선택' })).toHaveAttribute(
+    'href',
+    '/reviews/write'
+  );
+  expect(screen.queryByRole('button', { name: '리뷰 등록' })).toBeNull();
+  expect(reviewApi.getDetail).not.toHaveBeenCalled();
+  fireEvent.click(own);
+  await screen.findByText('거주 후기');
+});
+
+test('a tenant who has reviewed every eligible room can reach their list', async () => {
+  api.get.mockResolvedValue(roomResponse(written));
+  render(page('/reviews/write'));
+  await screen.findByText(/모든 방에 리뷰를 작성/);
+  expect(screen.getByRole('link', { name: '내 리뷰 목록' })).toHaveAttribute(
+    'href',
+    '/reviews/my'
+  );
+  expect(screen.queryByRole('combobox')).toBeNull();
+});
+
+test('the room lookup rejects an ineligible or mismatched room on both routes', async () => {
+  api.get.mockResolvedValueOnce(roomResponse());
+  const room = render(page('/rooms/13'));
+  await screen.findByText('거주 후기');
+  expect(button(/리뷰 작성/)).toBeDisabled();
+  expect(api.get).toHaveBeenCalledExactlyOnceWith('/reviews/rooms/me', {
+    params: { roomId: 13 },
+  });
+  room.unmount();
+  render(page('/reviews/write?roomId=14'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('입주');
+  expect(screen.queryByRole('button', { name: '리뷰 등록' })).toBeNull();
+});
+
+test('a malformed room parameter never loads the full list or suggests another room', async () => {
+  render(page('/reviews/write?roomId=invalid'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('입주');
+  expect(api.get).not.toHaveBeenCalled();
+  expect(screen.queryByRole('combobox')).toBeNull();
+});
+
+test('a failed lookup can be retried without falling back to personal contract data', async () => {
+  api.get.mockRejectedValueOnce(new Error('unavailable'));
+  render(page('/reviews/write?roomId=13'));
+  await screen.findByRole('alert');
+  expect(screen.queryByRole('button', { name: '리뷰 등록' })).toBeNull();
+  fireEvent.click(button('다시 시도'));
+  const room = await screen.findByRole('combobox');
+  expect(room).toBeDisabled();
+  expect(room).toHaveValue('13');
+  expect(contractApi.myContracts).not.toHaveBeenCalled();
+});
+
+test('guest room views and editing a review never request the private room lookup', async () => {
+  viewer(null);
   const room = render(page('/rooms/13'));
   await screen.findByText('거주 후기');
   expect(button(/리뷰 작성/)).toBeDisabled();
   room.unmount();
-  render(page('/reviews/write?roomId=13'));
-  expect(await screen.findByRole('alert')).toHaveTextContent('입주');
-  expect(screen.queryByRole('button', { name: '리뷰 등록' })).toBeNull();
+  viewer(reviewer);
+  render(page('/reviews/95/edit'));
+  await screen.findByDisplayValue('거주 후기');
+  expect(api.get).not.toHaveBeenCalled();
+  expect(contractApi.myContracts).not.toHaveBeenCalled();
+});
+
+test('the room action refreshes after writing and deleting without relying on the public list page', async () => {
+  api.get
+    .mockResolvedValueOnce(roomResponse(prior))
+    .mockResolvedValueOnce(roomResponse(written))
+    .mockResolvedValueOnce(roomResponse(prior));
+  reviewApi.getListByRoom.mockResolvedValue({ content: [], totalPages: 0 });
+  render(page('/rooms/13'));
+  await waitFor(() => expect(button(/리뷰 작성/)).toBeEnabled());
+  fireEvent.click(button(/리뷰 작성/));
+  fireEvent.click(button('별점 4점'));
+  fireEvent.click(button('리뷰 등록'));
+  const view = await screen.findByRole('button', { name: '내 리뷰 보기' });
+  expect(reviewApi.create).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ roomId: 13, rating: 4 }),
+    []
+  );
+  expect(screen.queryByRole('button', { name: /첫 리뷰/ })).toBeNull();
+  fireEvent.click(view);
+  await screen.findByText('거주 후기');
+  expect(reviewApi.getDetail).toHaveBeenCalledExactlyOnceWith(95, {
+    increaseReadCount: true,
+  });
+  fireEvent.click(button('삭제'));
+  await waitFor(() => expect(button(/리뷰 작성/)).toBeEnabled());
+  expect(reviewApi.remove).toHaveBeenCalledExactlyOnceWith(95);
+  expect(api.get).toHaveBeenCalledTimes(3);
+  expect(api.get).toHaveBeenLastCalledWith('/reviews/rooms/me', {
+    params: { roomId: 13 },
+  });
+  expect(contractApi.myContracts).not.toHaveBeenCalled();
 });
 
 test('room moderation opens the account without opening a review or increasing views', async () => {
