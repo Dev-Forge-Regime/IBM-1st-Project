@@ -1,7 +1,8 @@
 // features/community/pages/MyPosts.jsx
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { communityApi } from '../api/communityApi';
+import { useAuth } from '../../user/hooks/useAuth';
 import { reviewApi } from '../../review/api/reviewApi';
 import ReviewModal from '../../review/components/ReviewModal';
 import styles from './MyPosts.module.css';
@@ -13,20 +14,13 @@ const BOARD_CATEGORIES = [
   { value: 'QUESTION', label: '질문' },
 ];
 
-// 별점
-function Stars({ value = 0 }) {
-  return (
-    <span className={styles.stars}>
-      {[1, 2, 3, 4, 5].map((s) => (
-        <span key={s} style={{ color: s <= value ? '#d9ad5b' : '#ddd' }}>
-          ★
-        </span>
-      ))}
-    </span>
-  );
+export default function MyPosts() {
+  const { user, loading } = useAuth();
+  if (loading || !user?.userId) return null;
+  return <AuthorHistory key={JSON.stringify([user.userId, user.userRole])} />;
 }
 
-export default function MyPosts() {
+function AuthorHistory() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -45,7 +39,10 @@ export default function MyPosts() {
   const [reviewModal, setReviewModal] = useState(null); // { mode, reviewId }
   const [openReviewId, setOpenReviewId] = useState(null);
 
+  const latest = useRef(null);
   const load = useCallback(async (t, cat, pg) => {
+    const request = Symbol();
+    latest.current = request;
     setLoading(true);
     setError('');
     try {
@@ -61,11 +58,11 @@ export default function MyPosts() {
       } else if (t === 'reviews') {
         result = await reviewApi.getMyList({ page: pg - 1, size: 10 });
       }
-      setData(result);
+      if (request === latest.current) setData(result);
     } catch (e) {
-      setError(e?.message || '조회에 실패했습니다.');
+      if (request === latest.current) setError(e?.message || '조회에 실패했습니다.');
     } finally {
-      setLoading(false);
+      if (request === latest.current) setLoading(false);
     }
   }, []);
 
@@ -239,7 +236,7 @@ export default function MyPosts() {
         /* ── 게시글/댓글 카드 리스트 ── */
         <div className={styles.boardList}>
           {items.map((item, idx) => {
-            const id = item.boardId ?? item.replyId ?? idx;
+            const id = (tab === 'replies' ? item.replyId : item.boardId) ?? idx;
             const title =
               item.boardTitle ??
               item.replyCtnt ??
@@ -256,7 +253,7 @@ export default function MyPosts() {
               item.boardType === 'QUESTION' ? '질문' : null;
             return (
               <div
-                key={id}
+                key={`${tab}-${id}`}
                 className={styles.boardCard}
                 onClick={() => {
                   if (targetBoardId) navigate(`/community/${targetBoardId}`);

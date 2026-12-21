@@ -33,11 +33,13 @@ public class NotificationResponse {
     private Long createdAtMs;
 
     public static NotificationResponse from(Notification n) {
+        // Historical rows may contain an author ID even after the reply becomes anonymous.
+        boolean reply = "BRD_REPLY".equals(n.getCode()) || "BRD_REREPLY".equals(n.getCode());
         return NotificationResponse.builder()
                 .notificationId(n.getNotificationId())
                 .receiverId(n.getReceiverId())
                 .code(n.getCode())
-                .senderId(n.getSenderId())
+                .senderId(reply ? null : n.getSenderId())
                 .message(n.getMessage())
                 .target(n.getTarget() != null ? n.getTarget().name() : null)
                 .targetId(n.getTargetId())

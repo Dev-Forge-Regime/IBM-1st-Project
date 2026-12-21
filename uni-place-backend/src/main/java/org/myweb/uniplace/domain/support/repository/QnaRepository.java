@@ -4,7 +4,9 @@ import org.myweb.uniplace.domain.support.domain.entity.Qna;
 import org.myweb.uniplace.domain.support.domain.enums.QnaStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -12,6 +14,10 @@ import java.util.List;
 import java.util.Optional;
 
 public interface QnaRepository extends JpaRepository<Qna, Integer> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select q from Qna q where q.qnaId = :id")
+    Optional<Qna> findForUpdate(@Param("id") Integer id);
 
     /** 사용자 본인 질문 목록 검색 */
     @Query("""
@@ -61,6 +67,5 @@ public interface QnaRepository extends JpaRepository<Qna, Integer> {
     List<Qna> findByParentIdOrderByQnaIdAsc(Integer parentId);
 
     /** 특정 질문의 답변 단건 조회 (관리자 수정용) */
-    Optional<Qna> findByParentIdAndQnaLev(Integer parentId, Integer qnaLev);
+    Optional<Qna> findFirstByParentIdAndQnaLevOrderByQnaIdAsc(Integer parentId, Integer qnaLev);
 }
-

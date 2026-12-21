@@ -7,7 +7,6 @@ import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.property.domain.entity.Building;
 import org.myweb.uniplace.domain.property.domain.entity.Room;
-import org.myweb.uniplace.global.storage.StorageService;
 
 import lombok.*;
 
@@ -19,7 +18,9 @@ public class AdminContractSummaryResponse {
 
     private Integer contractId;
     private String rentType;
+    private String currentRoomRentType;
     private BigDecimal rentPrice;
+    private Integer paymentDay;
     private Integer buildingId;
     private String buildingNm;
     private Integer roomId;
@@ -34,27 +35,19 @@ public class AdminContractSummaryResponse {
     private String contractPdfFileName;
     private String contractPdfUrl;
 
-    public static AdminContractSummaryResponse fromEntity(
-            Contract c,
-            String pdfFileName,
-            StorageService storage
-    ) {
+    public static AdminContractSummaryResponse fromEntity(Contract c, String pdfFileName) {
         Room r = c.getRoom();
         Building b = (r != null ? r.getBuilding() : null);
 
         Integer pdfId = c.getContractPdfFileId();
-        String pdfUrl = null;
-        if (pdfId != null) {
-            pdfUrl = (storage != null)
-                    ? storage.resolveDownloadUrl(pdfId, "", "")
-                    : "/files/" + pdfId + "/download";
-            if (pdfUrl.isBlank()) pdfUrl = "/files/" + pdfId + "/download";
-        }
+        String pdfUrl = pdfId == null ? null : "/files/" + pdfId + "/download";
 
         return AdminContractSummaryResponse.builder()
                 .contractId(c.getContractId())
                 .rentType(c.getRentType() != null ? c.getRentType().name() : null)
+                .currentRoomRentType(r != null && r.getRentType() != null ? r.getRentType().name() : null)
                 .rentPrice(c.getRentPrice())
+                .paymentDay(c.getPaymentDay())
                 .buildingId(b != null ? b.getBuildingId() : null)
                 .buildingNm(b != null ? b.getBuildingNm() : null)
                 .roomId(r != null ? r.getRoomId() : null)
@@ -69,10 +62,5 @@ public class AdminContractSummaryResponse {
                 .contractPdfFileName(pdfFileName)
                 .contractPdfUrl(pdfUrl)
                 .build();
-    }
-
-    /** 하위 호환 */
-    public static AdminContractSummaryResponse fromEntity(Contract c, String pdfFileName) {
-        return fromEntity(c, pdfFileName, null);
     }
 }

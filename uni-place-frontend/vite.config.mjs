@@ -11,19 +11,14 @@ export default defineConfig(({ mode }) => {
         include: /\.[jt]sx?$/,
       }),
     ],
-    envPrefix: ['VITE_', 'REACT_APP_'],
+    // Expose only the explicit public settings below.
+    envPrefix: [],
     define: {
       'process.env.REACT_APP_BACKEND_BASE_URL': JSON.stringify(
         env.VITE_BACKEND_BASE_URL ?? env.REACT_APP_BACKEND_BASE_URL ?? '/api'
       ),
-      'process.env.REACT_APP_GEMINI_API_KEY': JSON.stringify(
-        env.VITE_GEMINI_API_KEY ?? env.REACT_APP_GEMINI_API_KEY ?? ''
-      ),
       'process.env.REACT_APP_KAKAO_MAP_KEY': JSON.stringify(
         env.VITE_KAKAO_MAP_KEY ?? env.REACT_APP_KAKAO_MAP_KEY ?? ''
-      ),
-      'process.env.REACT_APP_KMA_KEY': JSON.stringify(
-        env.VITE_KMA_KEY ?? env.REACT_APP_KMA_KEY ?? ''
       ),
     },
     server: {

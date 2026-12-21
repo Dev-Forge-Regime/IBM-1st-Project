@@ -27,6 +27,7 @@ import Checkout from '../../commerce/pages/Checkout';
 import OrderList from '../../commerce/pages/OrderList';
 import OrderDetail from '../../commerce/pages/OrderDetail';
 import MyPaymentHistory from '../../payment/pages/MyPaymentHistory';
+import MyBuildingDelegations from '../../building-access/MyBuildingDelegations';
 
 import Modal from '../../../shared/components/Modal/Modal';
 import ErrorActionNotice from '../../../shared/components/ErrorActionNotice/ErrorActionNotice';
@@ -39,6 +40,7 @@ import TourReservationList from '../../reservation/pages/TourReservationList';
 const TAB = {
   ME: 'me',
   MYROOM: 'myroom',
+  BUILDING_ACCESS: 'building-access',
   POSTS: 'posts',
   SPACE: 'space',
   TOUR: 'tour',
@@ -49,6 +51,7 @@ const TAB = {
 const SIDE_ITEMS = [
   { key: TAB.ME, label: '내 정보', dot: '#b8945a' },
   { key: TAB.MYROOM, label: '내 계약', dot: '#5a7ab8' },
+  { key: TAB.BUILDING_ACCESS, label: '건물 위임', dot: '#906f45' },
   { key: TAB.POSTS, label: '작성 목록', dot: '#3a7a50' },
   { key: TAB.SPACE, label: '공용 시설', dot: '#7a44b0' },
   { key: TAB.TOUR, label: '사전 방문', dot: '#a85030' },
@@ -1166,24 +1169,13 @@ export default function MemberInfo() {
     .slice(0, 1)
     .toUpperCase();
 
-  // 역할 한국어 라벨
-  const getRoleLabel = (u) => {
-    const raw =
-      u?.userRole ??
-      u?.role ??
-      u?.userRl ??
-      u?.authority ??
-      u?.authorities?.[0] ??
-      '';
-    const normalized = String(raw).toLowerCase().replace('role_', '');
-    const roleMap = {
-      admin: '관리자',
-      tenant: '입주자',
-      user: '일반 회원',
-      guest: '게스트',
-    };
-    return roleMap[normalized] || '회원';
+  const rawRole = user.userRole ?? user.role ?? user.userRl ?? user.user_role ?? user.authority ?? user.authorities?.[0] ?? '';
+  const role = String(rawRole).toLowerCase().replace(/^role_/, '');
+  const roleLabel = {
+    admin: '관리자', tenant: '입주자', user: '일반 회원', guest: '게스트',
   };
+  const canReadDelegatedBuildings = role === 'user' || role === 'tenant';
+  const sideItems = canReadDelegatedBuildings ? SIDE_ITEMS : SIDE_ITEMS.filter((item) => item.key !== TAB.BUILDING_ACCESS);
 
   return (
     <div className={styles.page}>
@@ -1226,7 +1218,7 @@ export default function MemberInfo() {
             <div className={styles.profileStats}>
               <div className={styles.profileStat}>
                 <div className={`${styles.profileStatVal} ${styles.gold}`}>
-                  {getRoleLabel(user)}
+                  {roleLabel[role] || '회원'}
                 </div>
                 <div className={styles.profileStatLbl}>회원 등급</div>
               </div>
@@ -1244,7 +1236,7 @@ export default function MemberInfo() {
           {/* 내비게이션 */}
           <nav className={styles.sideNav}>
             <div className={styles.sideNavHeader}>Navigation</div>
-            {SIDE_ITEMS.map((item) => (
+            {sideItems.map((item) => (
               <button
                 key={item.key}
                 type="button"
@@ -1264,7 +1256,11 @@ export default function MemberInfo() {
 
         {/* ── 콘텐츠 ── */}
         <section className={styles.content}>
-          {activeTab === TAB.ME && <MeTab user={user} />}
+          {(activeTab === TAB.ME || (activeTab === TAB.BUILDING_ACCESS && !canReadDelegatedBuildings)) && <MeTab user={user} />}
+
+          {activeTab === TAB.BUILDING_ACCESS && canReadDelegatedBuildings && (
+            <MyBuildingDelegations key={user.userId} />
+          )}
 
           {activeTab === TAB.MYROOM && (
             <div>
@@ -1394,7 +1390,7 @@ export default function MemberInfo() {
 
       {/* ── 모바일 하단 탭바 (1024px 이하에서 표시) ── */}
       <nav className={styles.mobileTabBar}>
-        {SIDE_ITEMS.map((item) => (
+        {sideItems.map((item) => (
           <button
             key={item.key}
             type="button"

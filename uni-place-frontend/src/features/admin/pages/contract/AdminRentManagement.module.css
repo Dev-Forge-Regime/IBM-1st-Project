@@ -115,3 +115,35 @@
 
 .table tr:last-child td { border-bottom: none; }
 .table tr:hover td { background: #fffdf9; }
+
+.filterBox { flex-wrap: wrap; }
+.checkboxLabel select, .form input, .secondary {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+  padding: 8px 10px;
+  color: #25211c;
+}
+.secondary { cursor: pointer; white-space: nowrap; font-size: 13px; }
+.secondary:hover { border-color: var(--primary); }
+.history summary { cursor: pointer; white-space: nowrap; color: #614719; }
+.history ul { margin: 8px 0 0; padding: 0; max-height: 200px; overflow-y: auto; list-style: none; }
+.history li { font-size: 13px; padding: 8px 4px; line-height: 1.6; white-space: nowrap; }
+.history li + li { border-top: 1px solid var(--border); }
+.review { font-size: 13px; color: #75480c; line-height: 1.6; }
+.review a { font-weight: 700; text-decoration: underline; color: inherit; }
+.notice { font-size: 14px; color: #1e6046; background: #eff8f3; padding: 12px; }
+.form { display: grid; gap: 14px; font-size: 14px; line-height: 1.6; color: #302a23; }
+.form label { display: grid; gap: 4px; }
+.form input { width: 100%; min-width: 0; box-sizing: border-box; }
+.summary {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  margin: 0;
+  padding: 14px;
+  background: #fafaf7;
+}
+.summary dd { text-align: right; margin: 0; font-weight: 700; }
+.formActions { display: flex; justify-content: end; gap: 8px; align-items: center; }

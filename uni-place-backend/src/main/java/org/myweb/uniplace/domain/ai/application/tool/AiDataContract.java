@@ -27,6 +27,8 @@ public final class AiDataContract {
 
     /** Replaced by the signed-in user's id, as an escaped SQL string literal. */
     static final String USER_ID = "{userId}";
+    private static final String ORDER_COLUMNS =
+        "SELECT order_id, user_id, order_st, total_price, payment_id, order_created_at FROM orders";
 
     /** Credentials, biometrics, login tokens and internal request receipts. */
     static final Set<String> SECRET_TABLES = Set.of(
@@ -36,9 +38,17 @@ public final class AiDataContract {
 
     /** Public listings without personal columns, read as stored by public and signed-in queries. */
     static final Set<String> OPEN_TABLES = Set.of(
-        "rooms", "reviews", "common_space", "notice", "faq", "company_info", "product_building_stock",
-        "service_goods", "product", "order_items", "banner", "affiliate"
+        "rooms", "common_space", "notice", "faq", "company_info", "product_building_stock",
+        "service_goods", "product", "banner", "affiliate"
     );
+
+    // Keep generated SQL and the structured review lookup on the same public fields and live counts.
+    public static final String PUBLIC_REVIEWS = """
+        SELECT r.review_id, r.room_id, r.rating, r.review_title, r.review_ctnt, r.created_at, r.updated_at,
+               r.code, r.file_ck, r.reply_ck, r.read_count,
+               (SELECT COUNT(*) FROM review_likes l WHERE l.review_id = r.review_id) AS like_count
+          FROM reviews r
+        """;
 
     /** Tables public and signed-in queries read without their personal or secret columns. */
     static final Map<String, String> PUBLIC_PROJECTIONS = Map.of(
@@ -48,14 +58,14 @@ public final class AiDataContract {
             + " updated_at FROM room_reservation",
         "space_reservations", "SELECT reservation_id, building_id, space_id, sr_start_at, sr_end_at, sr_st"
             + " FROM space_reservations",
+        "reviews", PUBLIC_REVIEWS,
         "board", "SELECT board_id, board_title, CASE WHEN anonymity = 'Y' THEN NULL ELSE user_id END AS user_id,"
             + " board_ctnt, created_at, updated_at, read_count, code, anonymity, importance, imp_end_at, file_ck,"
             + " reply_ck FROM board",
         "reply", "SELECT reply_id, board_id, reply_ctnt, created_at, updated_at, parent_id, reply_lev, reply_seq,"
             + " anonymity FROM reply",
         "board_likes", "SELECT board_id FROM board_likes",
-        "reply_likes", "SELECT reply_id FROM reply_likes",
-        "orders", "SELECT order_id, order_st, order_created_at FROM orders"
+        "reply_likes", "SELECT reply_id FROM reply_likes"
     );
 
     /** Personal tables, restricted to the signed-in user's rows. They take precedence over the public projections. */
@@ -66,10 +76,13 @@ public final class AiDataContract {
             + " manage_fee, payment_day, contract_st, sign_at, movein_at, created_at, updated_at, rent_type, lessor_nm,"
             + " lessor_tel, lessor_addr, lessor_sign_file_id, contract_pdf_file_id FROM contract WHERE user_id = "
             + USER_ID,
-        "complain", "SELECT * FROM complain WHERE user_id = " + USER_ID,
+        "complain", "SELECT comp_id, comp_title, user_id, comp_ctnt, created_at, updated_at, comp_st, code,"
+            + " file_ck, reply_ck, reply_ctnt FROM complain WHERE user_id = " + USER_ID,
         "payment", "SELECT * FROM payment WHERE user_id = " + USER_ID,
         "qna", "SELECT * FROM qna WHERE user_id = " + USER_ID,
-        "orders", "SELECT * FROM orders WHERE user_id = " + USER_ID,
+        "orders", ORDER_COLUMNS + " WHERE user_id = " + USER_ID,
+        "order_items", "SELECT order_item_id, order_id, prod_id, building_id, order_quantity, order_price"
+            + " FROM order_items WHERE order_id IN (SELECT order_id FROM orders WHERE user_id = " + USER_ID + ")",
         "space_reservations", "SELECT * FROM space_reservations WHERE user_id = " + USER_ID,
         "monthly_charge", "SELECT * FROM monthly_charge WHERE contract_id IN"
             + " (SELECT contract_id FROM contract WHERE user_id = " + USER_ID + ")"
@@ -77,6 +90,7 @@ public final class AiDataContract {
 
     /** Tables administrators read without their secret columns (password hash, resident registration numbers). */
     static final Map<String, String> ADMIN_PROJECTIONS = Map.of(
+        "orders", ORDER_COLUMNS,
         "users", "SELECT user_id, user_nm, user_nickname, user_email, user_birth, user_tel, user_role, created_at,"
             + " updated_at, last_login_at, first_sign, user_st, delete_yn FROM users",
         "contract", "SELECT contract_id, user_id, room_id, contract_start, contract_end, deposit, rent_price,"
@@ -86,7 +100,8 @@ public final class AiDataContract {
             + " building_usage, exist_elv, parking_capacity, building_lessor_nm, building_lessor_tel,"
             + " building_lessor_addr, created_at, updated_at, delete_yn FROM building",
         "room_reservation", PUBLIC_PROJECTIONS.get("room_reservation"),
-        "notification", "SELECT notification_id, receiver_id, code, sender_id,"
+        "notification", "SELECT notification_id, receiver_id, code,"
+            + " CASE WHEN code IN ('BRD_REPLY', 'BRD_REREPLY') THEN NULL ELSE sender_id END AS sender_id,"
             + " CASE WHEN target = 'tour' THEN NULL ELSE message END AS message,"
             + " created_at, is_read, is_read_at, target_id, target, url_path FROM notification"
     );

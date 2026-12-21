@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { supportApi } from '../api/supportApi';
-import { useAuth } from '../../user/hooks/useAuth';
-import { useRequireAuth } from '../hooks/useRequireAuth';
+import withSupportSession from '../components/withSupportSession';
+import { SupportPhotos, UploadNotice } from '../components/SupportPhotos';
+import { useSupportSubmission } from '../hooks/useSupportSubmission';
 import styles from './Support.module.css';
 import {
   validateTitle,
@@ -18,32 +19,18 @@ const QNA_CATEGORIES = [
   { code: 'QNA_ETC', label: '기타' },
 ];
 
-function normalizeRole(user) {
-  const raw =
-    user?.userRole ??
-    user?.role ??
-    user?.userRl ??
-    user?.user_role ??
-    user?.authority ??
-    user?.authorities?.[0];
-  return String(raw ?? '')
-    .toLowerCase()
-    .replace('role_', '');
-}
+export default withSupportSession(QnaWrite, '1:1 문의');
 
-export default function QnaWrite() {
-  const { user } = useAuth();
+function QnaWrite({ role, user }) {
   const navigate = useNavigate();
   const { qnaId } = useParams();
   const isEdit = Boolean(qnaId);
-  const fileInputRef = useRef(null);
 
   const [form, setForm] = useState({ qnaTitle: '', qnaCtnt: '', code: '' });
-  const [imageFiles, setImageFiles] = useState([]);
   const [loading, setLoading] = useState(isEdit);
-  const [submitting, setSubmitting] = useState(false);
+  const { files, setFiles, submitting, saved, submit } =
+    useSupportSubmission('QNA');
 
-  const role = normalizeRole(user);
   const isAdmin = role === 'admin';
   const isTenant = role === 'tenant';
   const canCreate = isAdmin || isTenant;
@@ -53,10 +40,13 @@ export default function QnaWrite() {
       setLoading(false);
       return;
     }
+    const request = new AbortController();
+    const { signal } = request;
     supportApi
-      .getQnaDetail(qnaId)
+      .getQnaDetail(qnaId, signal)
       .then((res) => {
-        if (isTenant && !isAdmin && res.userId !== user?.userId) {
+        if (signal.aborted) return;
+        if (isTenant && !isAdmin && res.userId !== user.userId) {
           alert('본인이 작성한 문의만 수정할 수 있습니다.');
           navigate(`/support/qna/${qnaId}`);
           return;
@@ -68,14 +58,16 @@ export default function QnaWrite() {
         });
       })
       .catch((err) => {
+        if (signal.aborted) return;
         alert(err.message || '문의 내용을 불러오지 못했습니다.');
         navigate('/support/qna');
       })
-      .finally(() => setLoading(false));
-  }, [isEdit, isAdmin, isTenant, qnaId, user, navigate]); // eslint-disable-line
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => request.abort();
+  }, [isEdit, isAdmin, isTenant, qnaId, user.userId, navigate]);
 
-  const blocked = useRequireAuth(user, '1:1 문의');
-  if (blocked) return null;
   if (!isEdit && !canCreate) {
     return (
       <div className={styles.container}>
@@ -117,26 +109,6 @@ export default function QnaWrite() {
   const handleChange = (field, value) =>
     setForm((prev) => ({ ...prev, [field]: value }));
 
-  const handleImageAdd = (e) => {
-    const files = Array.from(e.target.files || []);
-    const allowed = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-    const valid = files.filter((f) => allowed.includes(f.type));
-    if (valid.length !== files.length)
-      alert('이미지 파일(PNG, JPG, GIF, WEBP)만 업로드 가능합니다.');
-    setImageFiles((prev) => [
-      ...prev,
-      ...valid.map((file) => ({ file, previewUrl: URL.createObjectURL(file) })),
-    ]);
-    e.target.value = '';
-  };
-
-  const handleRemoveImage = (idx) => {
-    setImageFiles((prev) => {
-      URL.revokeObjectURL(prev[idx].previewUrl);
-      return prev.filter((_, i) => i !== idx);
-    });
-  };
-
   const handleSubmit = async () => {
     if (!isEdit && !form.code) return alert('문의 유형을 선택해주세요.');
     const titleErr = validateTitle(form.qnaTitle, '제목');
@@ -145,45 +117,23 @@ export default function QnaWrite() {
     if (ctntErr) return alert(ctntErr);
     if (form.qnaCtnt.trim().length > 2000)
       return alert('내용은 2000자 이하로 입력해주세요.');
-    setSubmitting(true);
     try {
-      if (isEdit) {
-        await supportApi.updateQna(qnaId, {
-          qnaTitle: form.qnaTitle,
-          qnaCtnt: form.qnaCtnt,
-        });
-        if (imageFiles.length > 0) {
-          await supportApi
-            .uploadFiles(
-              'QNA',
-              Number(qnaId),
-              imageFiles.map((i) => i.file)
-            )
-            .catch((e) => console.warn('이미지 업로드 실패:', e.message));
+      const done = await submit(async (signal) => {
+        if (isEdit) {
+          await supportApi.updateQna(qnaId, form, signal);
+          return Number(qnaId);
         }
-        alert('문의가 수정되었습니다.');
-        navigate(`/support/qna/${qnaId}`);
-      } else {
-        const created = await supportApi.createQna(form);
-        if (imageFiles.length > 0 && created?.qnaId) {
-          await supportApi
-            .uploadFiles(
-              'QNA',
-              created.qnaId,
-              imageFiles.map((i) => i.file)
-            )
-            .catch((e) => console.warn('이미지 업로드 실패:', e.message));
-        }
-        alert('문의가 등록되었습니다.');
-        navigate('/support/qna');
-      }
+        const created = await supportApi.createQna(form, signal);
+        return created?.qnaId;
+      });
+      if (!done) return;
+      alert(isEdit ? '문의가 수정되었습니다.' : '문의가 등록되었습니다.');
+      navigate(isEdit ? `/support/qna/${qnaId}` : '/support/qna');
     } catch (err) {
       alert(
         err.message ||
           (isEdit ? '수정에 실패했습니다.' : '등록에 실패했습니다.')
       );
-    } finally {
-      setSubmitting(false);
     }
   };
 
@@ -199,7 +149,7 @@ export default function QnaWrite() {
           className={styles.formSelect}
           value={form.code}
           onChange={(e) => handleChange('code', e.target.value)}
-          disabled={submitting || isEdit}
+          disabled={submitting || !!saved || isEdit}
         >
           <option value="">유형 선택</option>
           {QNA_CATEGORIES.map((cat) => (
@@ -216,7 +166,7 @@ export default function QnaWrite() {
           placeholder="제목을 입력하세요."
           value={form.qnaTitle}
           onChange={(e) => handleChange('qnaTitle', e.target.value)}
-          disabled={submitting}
+          disabled={submitting || !!saved}
         />
 
         <label className={styles.formLabel}>내용</label>
@@ -225,90 +175,36 @@ export default function QnaWrite() {
           placeholder="문의 내용을 입력하세요."
           value={form.qnaCtnt}
           onChange={(e) => handleChange('qnaCtnt', e.target.value)}
-          disabled={submitting}
+          disabled={submitting || !!saved}
         />
 
         {/* 사진 첨부 */}
         <label className={styles.formLabel}>사진 첨부 (선택)</label>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          multiple
-          style={{ display: 'none' }}
-          onChange={handleImageAdd}
-        />
-        <button
-          type="button"
-          className={styles.pageBtn}
-          onClick={() => fileInputRef.current?.click()}
+        <SupportPhotos
+          files={files}
+          setFiles={setFiles}
           disabled={submitting}
-          style={{ marginBottom: 10 }}
-        >
-          + 사진 선택
-        </button>
-        {imageFiles.length > 0 && (
-          <div
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              gap: 10,
-              marginBottom: 12,
-            }}
-          >
-            {imageFiles.map((item, idx) => (
-              <div key={idx} style={{ position: 'relative' }}>
-                <img
-                  src={item.previewUrl}
-                  alt=""
-                  style={{
-                    width: 100,
-                    height: 80,
-                    objectFit: 'cover',
-                    borderRadius: 8,
-                    border: '1.5px solid var(--primary)',
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => handleRemoveImage(idx)}
-                  style={{
-                    position: 'absolute',
-                    top: -6,
-                    right: -6,
-                    width: 20,
-                    height: 20,
-                    borderRadius: '50%',
-                    background: '#e55',
-                    color: '#fff',
-                    border: 'none',
-                    cursor: 'pointer',
-                    fontSize: 12,
-                    lineHeight: '20px',
-                    textAlign: 'center',
-                    padding: 0,
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
+          label="사진 선택"
+        />
+        <UploadNotice saved={saved} listPath="/support/qna" />
 
         <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
           <button
             className={styles.buttonPrimary}
             onClick={handleSubmit}
-            disabled={submitting}
+            disabled={submitting || (!!saved && (!saved.id || !files.length))}
           >
-            {submitting
-              ? isEdit
-                ? '수정 중...'
-                : '등록 중...'
-              : isEdit
-                ? '수정'
-                : '등록'}
+            {saved
+              ? submitting
+                ? '업로드 중...'
+                : '사진 다시 업로드'
+              : submitting
+                ? isEdit
+                  ? '수정 중...'
+                  : '등록 중...'
+                : isEdit
+                  ? '수정'
+                  : '등록'}
           </button>
           <button
             className={styles.pageBtn}
@@ -319,7 +215,7 @@ export default function QnaWrite() {
             }
             disabled={submitting}
           >
-            취소
+            {saved ? '돌아가기' : '취소'}
           </button>
         </div>
       </div>

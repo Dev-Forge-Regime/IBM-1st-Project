@@ -214,7 +214,10 @@ public class ContractImageServiceImpl implements ContractImageService {
 
         try {
             FileResponse fr = fileService.getFile(signFileId);
-            if (fr == null) return new String[]{null, null};
+            if (!FileRefType.CONTRACT.matches(fr.getFileParentType())
+                    || !java.util.Objects.equals(contract.getContractId(), fr.getFileParentId())) {
+                return new String[]{null, null};
+            }
 
             if (uploadProperties.isS3()) {
                 // S3 모드: storageService.read()로 스트림을 가져와 /tmp에 저장

@@ -56,6 +56,28 @@ it('shows a fetch failure separately from an empty reservation list and allows a
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
+it('identifies the correct cancellation in a list and returns focus to its updated card', async () => {
+  const first = entry(45, '회의실', 'confirmed');
+  const second = { ...entry(41, '회의실', 'requested'), srStartAt: '2027-01-05T10:00', srEndAt: '2027-01-05T12:00' };
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.spyOn(window, 'alert').mockImplementation(() => {});
+  reservationApi.mySpaceReservations.mockResolvedValueOnce(page([first, second]))
+    .mockResolvedValueOnce(page([first, { ...second, srSt: 'cancelled' }]));
+  reservationApi.cancelSpaceReservation.mockResolvedValue({ srSt: 'cancelled' });
+  openList();
+
+  const [, cancel] = await screen.findAllByRole('button', { name: '예약 취소' });
+  expect(cancel).toHaveAccessibleDescription(/회의실.*2027-01-05 10:00 ~ 12:00.*#41/);
+  cancel.focus();
+  fireEvent.click(cancel);
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('회의실 · 예약 #41\n2027-01-05 10:00 ~ 12:00'));
+  expect(reservationApi.cancelSpaceReservation).not.toHaveBeenCalled();
+  expect(cancel).toHaveFocus();
+  fireEvent.click(cancel);
+  expect(await screen.findByRole('group', { name: /취소됨.*#41/ })).toHaveFocus();
+  expect(reservationApi.cancelSpaceReservation).toHaveBeenCalledExactlyOnceWith(41);
+});
+
 it('moves to the last remaining page when cancellation removes the final filtered row', async () => {
   const earlier = entry(2, '남은 예약', 'confirmed');
   const closing = entry(1, '마지막 페이지 예약', 'confirmed');
@@ -77,6 +99,7 @@ it('moves to the last remaining page when cancellation removes the final filtere
   await screen.findByText('마지막 페이지 예약');
   fireEvent.click(screen.getByRole('button', { name: '예약 취소' }));
   expect(await screen.findByText('남은 예약')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '확정', exact: true })).toHaveFocus();
   expect(screen.getByText('1페이지', { exact: true })).toBeInTheDocument();
   expect(reservationApi.cancelSpaceReservation).toHaveBeenCalledExactlyOnceWith(closing.reservationId);
   expect(reservationApi.mySpaceReservations).toHaveBeenLastCalledWith(

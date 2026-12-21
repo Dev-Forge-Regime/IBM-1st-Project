@@ -4,12 +4,11 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
-import org.myweb.uniplace.domain.file.api.dto.response.FileResponse;
 import org.myweb.uniplace.domain.property.domain.entity.Building;
 import org.myweb.uniplace.domain.property.domain.entity.Room;
-import org.myweb.uniplace.global.storage.StorageService;
 
 import lombok.*;
 
@@ -32,6 +31,9 @@ public class ContractResponse {
     private BigDecimal rentPrice;
     private BigDecimal manageFee;
     private Integer paymentDay;
+    private Contract.RentType rentType;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String currentRoomRentType;
     private ContractStatus contractStatus;
     private String lessorNm;
     private LocalDateTime requestedAt;
@@ -40,25 +42,21 @@ public class ContractResponse {
     private Integer contractPdfFileId;
     private String contractPdfUrl;
 
-    /**
-     * StorageService 를 받아서 환경에 맞는 PDF URL 생성
-     */
-    public static ContractResponse fromEntity(Contract c, StorageService storage) {
+    public static ContractResponse forAdmin(Contract c) {
+        ContractResponse response = fromEntity(c);
+        Room room = c.getRoom();
+        if (room != null && room.getRentType() != null) {
+            response.currentRoomRentType = room.getRentType().name();
+        }
+        return response;
+    }
+
+    public static ContractResponse fromEntity(Contract c) {
         Room r = c.getRoom();
         Building b = (r != null ? r.getBuilding() : null);
 
         Integer pdfId = c.getContractPdfFileId();
-        String pdfUrl = null;
-        if (pdfId != null && storage != null) {
-            // PDF 파일 메타가 없으므로 fileId 기반 로컬 URL 또는 스토리지에서 직접 처리
-            // 로컬: /files/{id}/download  /  S3: S3 URL (FileResponse 통해 처리 권장)
-            pdfUrl = storage.resolveDownloadUrl(pdfId, "", "");
-            // 로컬이면 /files/{pdfId}/download 반환, S3이면 baseUrl 기반 URL 반환
-            // S3의 경우 실제 경로가 없으므로 아래처럼 fileId 기반 URL 사용
-            if (pdfUrl.isBlank()) pdfUrl = "/files/" + pdfId + "/download";
-        } else if (pdfId != null) {
-            pdfUrl = "/files/" + pdfId + "/download";
-        }
+        String pdfUrl = pdfId == null ? null : "/files/" + pdfId + "/download";
 
         return ContractResponse.builder()
                 .contractId(c.getContractId())
@@ -74,6 +72,7 @@ public class ContractResponse {
                 .rentPrice(c.getRentPrice())
                 .manageFee(c.getManageFee())
                 .paymentDay(c.getPaymentDay())
+                .rentType(c.getRentType())
                 .contractStatus(c.getContractSt())
                 .lessorNm(c.getLessorNm())
                 .requestedAt(c.getCreatedAt())
@@ -82,10 +81,5 @@ public class ContractResponse {
                 .contractPdfFileId(pdfId)
                 .contractPdfUrl(pdfUrl)
                 .build();
-    }
-
-    /** 하위 호환 (StorageService 없이 호출 시 로컬 URL 사용) */
-    public static ContractResponse fromEntity(Contract c) {
-        return fromEntity(c, null);
     }
 }

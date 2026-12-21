@@ -15,7 +15,9 @@ import UserStatusModal from '../../user/components/UserStatusModal';
 import styles from './CommunityHome.module.css';
 import { reviewApi } from '../../review/api/reviewApi';
 import ReviewModal from '../../review/components/ReviewModal';
-import { fileApi, toApiImageUrl } from '../../file/api/fileApi';
+import { fileApi } from '../../file/api/fileApi';
+import { boardAuthor } from '../utils/communityAuthors';
+import { sanitizeBoardHtml } from '../utils/boardHtml';
 
 function normalizeTab(value) {
   const k = String(value ?? '').toUpperCase();
@@ -232,6 +234,13 @@ function RichEditor({ onChange, disabled }) {
         ref={ref}
         className={styles.editorArea}
         contentEditable={!disabled}
+        onPaste={(event) => {
+          const html = event.clipboardData.getData('text/html');
+          if (!html) return;
+          event.preventDefault();
+          document.execCommand('insertHTML', false, sanitizeBoardHtml(html));
+          onChange(ref.current?.innerHTML ?? '');
+        }}
         onInput={() => onChange(ref.current?.innerHTML ?? '')}
         suppressContentEditableWarning
         data-placeholder="내용을 입력하세요"
@@ -274,9 +283,19 @@ function InlineImageBtn({ onInsert, disabled }) {
 
 // ── 메인 컴포넌트 ───────────────────────────────────────────────
 export default function CommunityHome() {
+  const { user, loading } = useAuth();
+  if (loading) return <div role="status">불러오는 중…</div>;
+  return (
+    <CommunityList
+      key={JSON.stringify([user?.userId, user?.userRole])}
+      user={user}
+    />
+  );
+}
+
+function CommunityList({ user }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user } = useAuth();
 
   const [activeTab, setActiveTab] = useState(() =>
     normalizeTab(searchParams.get('tab'))
@@ -386,13 +405,17 @@ export default function CommunityHome() {
     return true;
   })();
 
+  const latestList = useRef(null);
   const load = useCallback(async () => {
+    const request = Symbol();
+    latestList.current = request;
     setLoading(true);
     setError('');
     try {
       let data;
       if (activeTab === 'REVIEW') {
         data = await reviewApi.getAll({ page: page - 1, size: 10 });
+        if (request !== latestList.current) return;
         const content = Array.isArray(data?.content) ? data.content : [];
         const sortedReview = [...content].sort((a, b) => {
           const at = a?.createdAt ?? '';
@@ -410,6 +433,7 @@ export default function CommunityHome() {
           page,
           size: 10,
           boardType: activeTab,
+          auth: isLoggedIn,
           searchType: activeSearch.type || 'title',
           keyword: activeSearch.keyword.trim(),
         });
@@ -418,8 +442,10 @@ export default function CommunityHome() {
           page,
           size: 10,
           boardType: activeTab,
+          auth: isLoggedIn,
         });
       }
+      if (request !== latestList.current) return;
       const content = Array.isArray(data?.content)
         ? data.content
         : Array.isArray(data)
@@ -438,13 +464,14 @@ export default function CommunityHome() {
       setItems(sorted);
       setTotalPages(Math.max(1, Number(data?.totalPages ?? 1)));
     } catch (e) {
+      if (request !== latestList.current) return;
       setItems([]);
       setTotalPages(1);
       setError(e?.message || '게시글을 불러오지 못했습니다.');
     } finally {
-      setLoading(false);
+      if (request === latestList.current) setLoading(false);
     }
-  }, [activeTab, page, isAdmin, activeSearch]);
+  }, [activeTab, page, isLoggedIn, activeSearch]);
 
   useEffect(() => {
     load();
@@ -486,12 +513,25 @@ export default function CommunityHome() {
     setSearchParams(next, { replace: true });
   };
 
-  const handleAdminDeleteBoard = async (boardId, e) => {
-    e.stopPropagation();
-    if (!window.confirm('관리자 권한으로 이 게시글을 삭제할까요?')) return;
+  const handleAdminDelete = async (item) => {
+    const review = activeTab === 'REVIEW';
+    const id = review ? item.reviewId : (item.boardId ?? item.id);
+    if (!isAdmin || !id || (review && !item.realUserId)) return;
+    if (
+      !window.confirm(
+        review
+          ? '관리자 권한으로 이 리뷰를 삭제할까요?'
+          : '관리자 권한으로 이 게시글을 삭제할까요?'
+      )
+    )
+      return;
+    const request = latestList.current;
     try {
-      await adminApi.adminDeleteBoard(boardId);
-      await load();
+      if (review) await adminApi.adminDeleteReview(id);
+      else await adminApi.adminDeleteBoard(id);
+      if (latestList.current !== request) return;
+      if (items.length === 1 && page > 1) setPage(page - 1);
+      else await load();
     } catch (err) {
       window.alert(err?.message || '삭제 실패');
     }
@@ -512,7 +552,6 @@ export default function CommunityHome() {
       editorEl.focus();
       const img = document.createElement('img');
       img.src = blobUrl;
-      img.setAttribute('data-pending-img', '1'); // 저장 시 서버 URL로 교체할 마커
       img.style.cssText =
         'max-width:100%;border-radius:8px;margin:8px 0;display:block;';
       const sel = window.getSelection();
@@ -542,7 +581,8 @@ export default function CommunityHome() {
       return;
     }
     const title = writeTitle.trim();
-    const contentText = (writeContent ?? '').replace(/<[^>]*>/g, '').trim();
+    const cleanContent = sanitizeBoardHtml(writeContent);
+    const contentText = cleanContent.replace(/<[^>]*>/g, '').trim();
     if (!title) {
       setError('제목을 입력해주세요.');
       return;
@@ -554,10 +594,10 @@ export default function CommunityHome() {
     setSubmitting(true);
     setError('');
     try {
-      // 1. 게시글 먼저 생성 (boardCtnt는 blob URL 포함 상태로 임시 저장)
+      // 첨부파일 업로드 전에는 임시 blob URL을 저장하지 않습니다.
       const created = await communityApi.createBoard({
         boardTitle: title,
-        boardCtnt: writeContent,
+        boardCtnt: cleanContent,
         code: effectiveCode,
         anonymity: anonymous ? 'Y' : 'N',
       });
@@ -570,20 +610,11 @@ export default function CommunityHome() {
         const uploadResult = await fileApi.upload('BOARD', boardId, files);
         const uploaded = uploadResult?.files ?? uploadResult ?? [];
 
-        // DOM 파서로 blob URL을 서버 URL로 교체
-        const parser = new DOMParser();
-        const doc = parser.parseFromString(writeContent, 'text/html');
-        const imgs = doc.querySelectorAll('img[data-pending-img]');
-        imgs.forEach((img, i) => {
-          const file = uploaded[i];
-          if (file) {
-            // blob URL 해제
-            URL.revokeObjectURL(img.src);
-            img.src = toApiImageUrl(file.viewUrl);
-            img.removeAttribute('data-pending-img');
-          }
-        });
-        const finalHtml = doc.body.innerHTML;
+        const finalHtml = sanitizeBoardHtml(
+          writeContent,
+          uploaded,
+          pendingImages
+        );
 
         // 3. 교체된 HTML로 업데이트
         await communityApi.updateBoard(boardId, {
@@ -634,7 +665,10 @@ export default function CommunityHome() {
             ? {
                 ...i,
                 likedByMe: !wasLiked,
-                likeCount: (i.likeCount ?? 0) + (wasLiked ? -1 : 1),
+                likeCount: Math.max(
+                  0,
+                  (i.likeCount ?? 0) + (wasLiked ? -1 : 1)
+                ),
               }
             : i
         )
@@ -918,11 +952,15 @@ export default function CommunityHome() {
                 </tr>
               </thead>
               <tbody>
-                {items.map((item, idx) => {
-                  const boardId = item?.boardId ?? item?.id ?? idx;
+                {items.map((item) => {
+                  const itemId =
+                    activeTab === 'REVIEW'
+                      ? item?.reviewId
+                      : (item?.boardId ?? item?.id);
+                  if (!itemId) return null;
                   const tkey = typeKey(item?.code ?? item?.boardType);
                   return (
-                    <tr key={boardId} className={styles.row}>
+                    <tr key={`${activeTab}-${itemId}`} className={styles.row}>
                       <td>
                         <span
                           className={`${styles.typeBadge} ${styles['type_' + tkey]}`}
@@ -941,7 +979,7 @@ export default function CommunityHome() {
                                 reviewId: item.reviewId,
                               });
                             } else {
-                              handleBoardClick(boardId);
+                              handleBoardClick(itemId);
                             }
                           }}
                         >
@@ -970,9 +1008,22 @@ export default function CommunityHome() {
                             <span style={{ color: '#d9ad5b', fontSize: 12 }}>
                               {'★'.repeat(item.rating ?? 0)}
                             </span>
-                            <span style={{ fontSize: 12, color: '#9a8c70' }}>
-                              {item?.userId ?? '-'}
-                            </span>
+                            {isAdmin && item.realUserId ? (
+                              <button
+                                type="button"
+                                className={styles.titleBtn}
+                                onClick={() =>
+                                  setUserStatusModalId(item.realUserId)
+                                }
+                                title="회원 정보/상태 변경"
+                              >
+                                {item.userId || '입주자'}
+                              </button>
+                            ) : (
+                              <span style={{ fontSize: 12, color: '#9a8c70' }}>
+                                {item.userId || '입주자'}
+                              </span>
+                            )}
                           </span>
                         ) : isAdmin && item?.realUserId ? (
                           <button
@@ -983,10 +1034,10 @@ export default function CommunityHome() {
                             }
                             title="회원 정보/상태 변경"
                           >
-                            {item.realUserNickname ?? item.realUserId}
+                            {boardAuthor(item, isAdmin)}
                           </button>
                         ) : (
-                          <span>{item?.userId ?? '-'}</span>
+                          <span>{boardAuthor(item, isAdmin)}</span>
                         )}
                       </td>
                       <td className={styles.dateCell}>
@@ -996,46 +1047,38 @@ export default function CommunityHome() {
                       <td className={styles.numCell}>
                         <button
                           type="button"
-                          disabled={
-                            !isLoggedIn ||
-                            likePendingIds.has(
-                              activeTab === 'REVIEW' ? item.reviewId : boardId
-                            )
-                          }
+                          disabled={!isLoggedIn || likePendingIds.has(itemId)}
                           title={
                             !isLoggedIn
                               ? '로그인 후 좋아요를 누를 수 있습니다.'
                               : ''
                           }
                           className={`${styles.likeBtn} ${item?.likedByMe ? styles.likeBtnActive : ''} ${!isLoggedIn ? styles.likeBtnDisabled : ''}`}
-                          onClick={(e) =>
-                            handleLike(
-                              e,
-                              activeTab === 'REVIEW' ? item.reviewId : boardId
-                            )
-                          }
+                          onClick={(e) => handleLike(e, itemId)}
                         >
                           {item?.likedByMe ? '❤️' : '🤍'} {item?.likeCount ?? 0}
                         </button>
                       </td>
                       {isAdmin && (
                         <td style={{ textAlign: 'center' }}>
-                          <button
-                            type="button"
-                            onClick={(e) => handleAdminDeleteBoard(boardId, e)}
-                            style={{
-                              padding: '4px 10px',
-                              borderRadius: 6,
-                              background: '#fee2e2',
-                              color: '#b91c1c',
-                              border: '1px solid #fca5a5',
-                              cursor: 'pointer',
-                              fontSize: 12,
-                              fontWeight: 600,
-                            }}
-                          >
-                            삭제
-                          </button>
+                          {(activeTab !== 'REVIEW' || item.realUserId) && (
+                            <button
+                              type="button"
+                              onClick={() => handleAdminDelete(item)}
+                              style={{
+                                padding: '4px 10px',
+                                borderRadius: 6,
+                                background: '#fee2e2',
+                                color: '#b91c1c',
+                                border: '1px solid #fca5a5',
+                                cursor: 'pointer',
+                                fontSize: 12,
+                                fontWeight: 600,
+                              }}
+                            >
+                              삭제
+                            </button>
+                          )}
                         </td>
                       )}
                     </tr>
@@ -1086,6 +1129,13 @@ export default function CommunityHome() {
           reviewId={reviewModal.reviewId}
           roomId={reviewModal.roomId}
           onClose={() => setReviewModal(null)}
+          onLiked={(id, change) =>
+            setItems((rows) =>
+              rows.map((row) =>
+                row.reviewId === id ? { ...row, ...change } : row
+              )
+            )
+          }
           onSaved={() => {
             setReviewModal(null);
             load();

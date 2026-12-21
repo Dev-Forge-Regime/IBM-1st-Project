@@ -28,6 +28,11 @@ public class AdminRoomServiceOrderController {
         ));
     }
 
+    @GetMapping("/{id}")
+    public ResponseEntity<ApiResponse<RoomServiceOrderResponse>> getOrder(@PathVariable("id") Integer id) {
+        return ResponseEntity.ok(ApiResponse.ok(roomServiceOrderService.getOrder(id)));
+    }
+
     // PATCH /admin/room-services/{id}/status
     @PatchMapping("/{id}/status")
     public ResponseEntity<ApiResponse<RoomServiceOrderResponse>> updateStatus(

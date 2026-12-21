@@ -29,6 +29,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -53,6 +54,7 @@ class AiDownloadAccessMySqlTest {
     private static final String ORDER_ROUTE = "/ai/payment/order-form/download/" + LEGACY_ORDER;
     private static final String ORDER_STATUS = "/ai/payment/order-form/requests/";
     private static final String REQUEST_ID = "a".repeat(32);
+    private static final String RETRY_NOTIFICATION = "/notification/retry";
 
     @Container
     private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4");
@@ -84,6 +86,26 @@ class AiDownloadAccessMySqlTest {
         addAccount(OWNER, "tenant", "01099990001");
         addAccount(OTHER, "tenant", "01099990002");
         addAccount(ADMIN, "admin", "01099990003");
+    }
+
+    @Test
+    void stockAlertsRequireAnAdminTokenAndAnActiveAdminAccount() throws Exception {
+        String route = "/ai/admin/stock-alerts";
+        String admin = bearer(ADMIN, "admin");
+        mvc.perform(get(route)).andExpect(status().isUnauthorized());
+        for (String token : new String[]{bearer("guest", "guest"), bearer(OWNER, "tenant"), bearer(ADMIN, "tenant")}) {
+            mvc.perform(get(route).header("Authorization", token)).andExpect(status().isForbidden());
+        }
+        mvc.perform(get(route).header("Authorization", admin))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.alert").value("low stock"));
+        jdbc.update("UPDATE users SET user_role='tenant' WHERE user_id=?", ADMIN);
+        entityManager.clear();
+        mvc.perform(get(route).header("Authorization", admin))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.data.alert").doesNotExist());
+        mvc.perform(post("/ai/chat/admin-chatbot").header("Authorization", admin)
+                        .contentType("application/json").content("{}"))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -173,24 +195,42 @@ class AiDownloadAccessMySqlTest {
     @Test
     void onlyTheCurrentAdministratorCanCheckTheirOrderRequest() throws Exception {
         String link = ORDER_STATUS + REQUEST_ID;
+        String retryLink = link + RETRY_NOTIFICATION;
         String adminToken = bearer(ADMIN, "admin");
         mvc.perform(get(link)).andExpect(status().isUnauthorized());
+        mvc.perform(post(retryLink)).andExpect(status().isUnauthorized());
         mvc.perform(get(link).header("Authorization", bearer(OWNER, "tenant")))
                 .andExpect(status().isForbidden());
         mvc.perform(get(link).header("Authorization", bearer("guest", "guest")))
                 .andExpect(status().isForbidden());
+        mvc.perform(post(retryLink).header("Authorization", bearer(OWNER, "tenant")))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(retryLink).header("Authorization", bearer("guest", "guest")))
+                .andExpect(status().isForbidden());
         mvc.perform(get(ORDER_STATUS + "invalid").header("Authorization", adminToken))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post(ORDER_STATUS + "invalid" + RETRY_NOTIFICATION).header("Authorization", adminToken))
                 .andExpect(status().isBadRequest());
         mvc.perform(get(link).header("Authorization", adminToken)
                         .header("X-Order-Owner", "ignored-client-owner"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.data.status").value("ready"))
-                .andExpect(jsonPath("$.data.metadata.file_name").value(LEGACY_ORDER));
+                .andExpect(jsonPath("$.data.metadata.file_name").value(LEGACY_ORDER))
+                .andExpect(jsonPath("$.data.metadata.event_status.status").value("unconfirmed"))
+                .andExpect(jsonPath("$.data.metadata.event_status.retryable").value(true));
+        mvc.perform(post(retryLink).header("Authorization", adminToken)
+                        .header("X-Order-Owner", "ignored-client-owner"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.status").value("ready"))
+                .andExpect(jsonPath("$.data.metadata.file_name").value(LEGACY_ORDER))
+                .andExpect(jsonPath("$.data.metadata.event_status.status").value("sent"));
 
         jdbc.update("UPDATE users SET user_role = 'tenant' WHERE user_id = ?", ADMIN);
         entityManager.clear();
         mvc.perform(get(link).header("Authorization", adminToken)).andExpect(status().isForbidden());
+        mvc.perform(post(retryLink).header("Authorization", adminToken)).andExpect(status().isForbidden());
     }
 
     @Test
@@ -278,6 +318,18 @@ class AiDownloadAccessMySqlTest {
     private static HttpServer createAiStub() {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/api/v1/ai/admin/stock-alerts", exchange -> {
+                try (exchange) {
+                    if (!TOKEN.equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"))) {
+                        exchange.sendResponseHeaders(401, -1);
+                        return;
+                    }
+                    byte[] body = "{\"alert\":\"low stock\"}".getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            });
             server.createContext("/api/v1/ai/payments/order-forms/downloads/", exchange -> {
                 try (exchange) {
                     if (!TOKEN.equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"))) {
@@ -292,7 +344,8 @@ class AiDownloadAccessMySqlTest {
                     exchange.getResponseBody().write(WORKBOOK);
                 }
             });
-            server.createContext("/api/v1/ai/payments/order-forms/requests/" + REQUEST_ID, exchange -> {
+            String statusPath = "/api/v1/ai/payments/order-forms/requests/" + REQUEST_ID;
+            server.createContext(statusPath, exchange -> {
                 try (exchange) {
                     String owner = Base64.getUrlEncoder().encodeToString(ADMIN.getBytes(StandardCharsets.UTF_8));
                     if (!TOKEN.equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"))
@@ -300,9 +353,19 @@ class AiDownloadAccessMySqlTest {
                         exchange.sendResponseHeaders(401, -1);
                         return;
                     }
+                    String path = exchange.getRequestURI().getPath();
+                    String method = exchange.getRequestMethod();
+                    boolean retry = (statusPath + RETRY_NOTIFICATION).equals(path) && "POST".equals(method);
+                    if (!retry && !(statusPath.equals(path) && "GET".equals(method))) {
+                        exchange.sendResponseHeaders(404, -1);
+                        return;
+                    }
                     byte[] answer = """
-                            {"status":"ready","answer":"발주서 생성 완료","metadata":{"file_name":"%s"}}
-                            """.formatted(LEGACY_ORDER).getBytes(StandardCharsets.UTF_8);
+                            {"status":"ready","answer":"발주서 생성 완료","metadata":{
+                                "file_name":"%s","event_status":{"status":"%s","retryable":%s}
+                            }}
+                            """.formatted(LEGACY_ORDER, retry ? "sent" : "unconfirmed", !retry)
+                            .getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     exchange.sendResponseHeaders(200, answer.length);
                     exchange.getResponseBody().write(answer);

@@ -6,6 +6,7 @@ import org.myweb.uniplace.domain.file.api.dto.request.FileUploadRequest;
 import org.myweb.uniplace.domain.file.api.dto.response.FileResponse;
 import org.myweb.uniplace.domain.file.application.FileService;
 import org.myweb.uniplace.domain.file.domain.entity.UploadFile;
+import org.myweb.uniplace.domain.file.domain.enums.FileRefType;
 import org.myweb.uniplace.domain.file.repository.UploadFileRepository;
 import org.myweb.uniplace.domain.inspection.api.dto.request.InspectionCreateRequest;
 import org.myweb.uniplace.domain.inspection.api.dto.response.InspectionDetailResponse;
@@ -27,17 +28,26 @@ import org.myweb.uniplace.global.storage.StorageService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Slf4j
 @Service
@@ -51,7 +61,8 @@ public class InspectionServiceImpl implements InspectionService {
     private final UploadFileRepository uploadFileRepository;
     private final InspectionAiClient aiClient;
     private final StorageService storageService;
-
+    private final InspectionRequestRegistry requests;
+    private final TransactionTemplate transactions;
 
     private static final String FILE_PARENT_TYPE = "INSPECTION";
     private static final int    TEMP_PARENT_ID   = 0;
@@ -61,11 +72,7 @@ public class InspectionServiceImpl implements InspectionService {
                                                       String inspectorId) {
         InspectionPhoto photo = InspectionPhoto.fromUpload(afterImage);
         InspectionSpaceType spaceType = InspectionSpaceType.valueOf(request.getSpaceType());
-        Integer beforeFileId = inspectionRepository
-                .findTopBySpaceTypeAndSpaceIdAndInspectionStatusNotOrderByCreatedAtDescInspectionIdDesc(
-                        spaceType, request.getSpaceId(), InspectionStatus.analysis_failed)
-                .map(Inspection::getAfterFileId)
-                .orElse(null);
+        Integer beforeFileId = inspectionRepository.previousPhoto(spaceType.name(), request.getSpaceId(), null).orElse(null);
 
         InspectionAiResult result;
         try {
@@ -78,14 +85,7 @@ public class InspectionServiceImpl implements InspectionService {
             result = null;
         }
 
-        Inspection inspection = Inspection.builder()
-                .spaceType(spaceType)
-                .spaceId(request.getSpaceId())
-                .inspectorId(inspectorId)
-                .beforeFileId(beforeFileId)
-                .afterFileId(uploadPhoto(photo, "inspection"))
-                .inspectionMemo(request.getInspectionMemo())
-                .build();
+        Inspection inspection = newInspection(request, inspectorId, photo, spaceType, beforeFileId);
         if (result == null) {
             inspection.setInspectionStatus(InspectionStatus.analysis_failed);
             inspection.setAiSummary(ErrorCode.INSPECTION_ANALYSIS_UNAVAILABLE.getMessage());
@@ -94,11 +94,77 @@ public class InspectionServiceImpl implements InspectionService {
         return saveAnalysis(inspection, result);
     }
 
+    private Inspection newInspection(InspectionCreateRequest request, String inspectorId, InspectionPhoto photo,
+                                     InspectionSpaceType spaceType, Integer beforeFileId) {
+        return Inspection.builder()
+                .spaceType(spaceType)
+                .accessBuildingId(inspectionRepository.resolveBuilding(spaceType.name(), request.getSpaceId()).orElse(null))
+                .spaceId(request.getSpaceId())
+                .inspectorId(inspectorId)
+                .beforeFileId(beforeFileId)
+                .afterFileId(uploadPhoto(photo, "inspection"))
+                .inspectionMemo(request.getInspectionMemo())
+                .build();
+    }
+
+    @Override
+    public InspectionDetailResponse queueInspection(InspectionCreateRequest request, MultipartFile afterImage,
+                                                     String inspectorId) {
+        InspectionPhoto photo = InspectionPhoto.fromUpload(afterImage);
+        InspectionSpaceType type = InspectionSpaceType.valueOf(request.getSpaceType());
+        var receipt = requests.reserve(inspectorId, request.getRequestId());
+        if (receipt.photoHash() != null) {
+            // A deleted inspection retains its receipt so a late replay cannot recreate it.
+            var existing = getInspection(receipt.requireInspectionId());
+            if (!existing.getSpaceType().equals(type.name()) || !existing.getSpaceId().equals(request.getSpaceId())
+                    || !Objects.equals(existing.getInspectionMemo(), request.getInspectionMemo())
+                    || !receipt.matches(photo)) {
+                throw new BusinessException(ErrorCode.INSPECTION_REQUEST_CONFLICT);
+            }
+            return existing;
+        }
+
+        Inspection inspection = newInspection(request, inspectorId, photo, type, null);
+        inspection.setBaselineFixed(false);
+        inspection.queueAnalysis();
+        inspectionRepository.save(inspection);
+        requests.attach(inspectorId, request.getRequestId(), inspection.getInspectionId(), photo);
+        return buildDetailResponse(inspection, List.of());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public InspectionDetailResponse getByRequestId(String inspectorId, String requestId) {
+        return getInspection(requests.lookup(inspectorId, requestId));
+    }
+
+    @Override
+    public InspectionDetailResponse queueRetry(Integer inspectionId, String analysisId) {
+        Inspection inspection = lockedInspection(inspectionId);
+        if ((inspection.getInspectionStatus() == InspectionStatus.analysis_failed
+                || inspection.getInspectionStatus() == InspectionStatus.analysis_cancelled)
+                && Objects.equals(inspection.getAnalysisId(), analysisId)) {
+            inspection.queueAnalysis();
+        }
+        return buildDetailResponse(inspection, ticketRepository.findByInspectionId(inspectionId));
+    }
+
+    @Override
+    public InspectionDetailResponse cancelAnalysis(Integer inspectionId, String analysisId) {
+        Inspection inspection = lockedInspection(inspectionId);
+        inspection.cancelAnalysis(analysisId);
+        return buildDetailResponse(inspection, ticketRepository.findByInspectionId(inspectionId));
+    }
+
+    private Inspection lockedInspection(Integer inspectionId) {
+        return inspectionRepository.findByIdForUpdate(inspectionId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.INSPECTION_NOT_FOUND));
+    }
+
     @Override
     public InspectionDetailResponse retryAnalysis(Integer inspectionId) {
-        Inspection inspection = inspectionRepository.findByIdForUpdate(inspectionId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.INSPECTION_NOT_FOUND));
-        if (inspection.getInspectionStatus() != InspectionStatus.analysis_failed) {
+        Inspection inspection = lockedInspection(inspectionId);
+        if (inspection.getAnalysisId() != null || inspection.getInspectionStatus() != InspectionStatus.analysis_failed) {
             return buildDetailResponse(inspection, ticketRepository.findByInspectionId(inspectionId));
         }
 
@@ -107,6 +173,87 @@ public class InspectionServiceImpl implements InspectionService {
                 readFileAsBase64(inspection.getAfterFileId(), ErrorCode.INSPECTION_INVALID_IMAGE),
                 inspection.getSpaceType().name(), inspection.getSpaceId());
         return saveAnalysis(inspection, result);
+    }
+
+    // The claim commits before storage or AI calls. Cancellation and deletion can proceed during either call.
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public boolean processNextAnalysis() {
+        Inspection claim = transactions.execute(tx -> inspectionRepository.lockNextPending().map(inspection -> {
+            if (!inspection.isBaselineFixed()) {
+                inspection.setBeforeFileId(inspectionRepository.previousPhoto(inspection.getSpaceType().name(),
+                        inspection.getSpaceId(), inspection.getInspectionId()).orElse(null));
+                inspection.setBaselineFixed(true);
+            }
+            inspection.setInspectionStatus(InspectionStatus.analysis_running);
+            inspection.setAnalysisStartedAt(LocalDateTime.now(ZoneOffset.UTC));
+            return inspection;
+        }).orElse(null));
+        if (claim == null) {
+            return false;
+        }
+        try {
+            String before = readFileAsBase64(claim.getBeforeFileId(), ErrorCode.INSPECTION_INVALID_BASELINE);
+            String after = readFileAsBase64(claim.getAfterFileId(), ErrorCode.INSPECTION_INVALID_IMAGE);
+            compareWhileActive(claim, before, after).ifPresent(result ->
+                    transactions.executeWithoutResult(tx -> currentAttempt(claim).ifPresent(inspection -> {
+                        inspection.setAnalysisStartedAt(null);
+                        saveAnalysis(inspection, result);
+                    })));
+        } catch (RuntimeException failure) {
+            log.warn("Inspection analysis failed inspectionId={} type={}",
+                    claim.getInspectionId(), failure.getClass().getSimpleName());
+            var reason = failure instanceof BusinessException error ? error.getErrorCode()
+                    : ErrorCode.INSPECTION_ANALYSIS_UNAVAILABLE;
+            transactions.executeWithoutResult(tx -> currentAttempt(claim).ifPresent(inspection -> {
+                inspection.setAnalysisStartedAt(null);
+                inspection.setInspectionStatus(InspectionStatus.analysis_failed);
+                inspection.setAiSummary(reason.getMessage());
+            }));
+        }
+        return true;
+    }
+
+    private Optional<InspectionAiResult> compareWhileActive(Inspection claim, String before, String after) {
+        var call = new FutureTask<>(() ->
+                aiClient.compare(before, after, claim.getSpaceType().name(), claim.getSpaceId()));
+        if (!isRunning(claim)) {
+            return Optional.empty();
+        }
+        Thread.startVirtualThread(call);
+        try {
+            while (true) {
+                try {
+                    return Optional.of(call.get(1, TimeUnit.SECONDS));
+                } catch (TimeoutException waiting) {
+                    // Cancellation can be committed by a different Spring instance.
+                    if (!isRunning(claim)) {
+                        return Optional.empty();
+                    }
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException(ErrorCode.INSPECTION_ANALYSIS_UNAVAILABLE);
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            throw new IllegalStateException(failure.getCause());
+        } finally {
+            call.cancel(true);
+        }
+    }
+
+    private boolean isRunning(Inspection claim) {
+        return inspectionRepository.existsByInspectionIdAndAnalysisIdAndInspectionStatus(
+                claim.getInspectionId(), claim.getAnalysisId(), InspectionStatus.analysis_running);
+    }
+
+    private Optional<Inspection> currentAttempt(Inspection claim) {
+        return inspectionRepository.findByIdForUpdate(claim.getInspectionId())
+                .filter(current -> current.getInspectionStatus() == InspectionStatus.analysis_running
+                        && claim.getAnalysisId().equals(current.getAnalysisId()));
     }
 
     private InspectionDetailResponse saveAnalysis(Inspection inspection, InspectionAiResult result) {
@@ -202,8 +349,7 @@ public class InspectionServiceImpl implements InspectionService {
 
     @Override
     public void deleteInspection(Integer inspectionId) {
-        Inspection inspection = inspectionRepository.findByIdForUpdate(inspectionId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.INSPECTION_NOT_FOUND));
+        Inspection inspection = lockedInspection(inspectionId);
 
         // ── 1. 연관 티켓 먼저 삭제 ──────────────────────────────────────────
         List<MaintenanceTicket> tickets = ticketRepository.findByInspectionId(inspectionId);
@@ -244,7 +390,8 @@ public class InspectionServiceImpl implements InspectionService {
     }
 
     private Optional<UploadFile> photoFile(Integer fileId) {
-        return uploadFileRepository.findByFileIdAndDeleteYn(fileId, "N");
+        return uploadFileRepository.findByFileIdAndDeleteYn(fileId, "N")
+                .filter(file -> FileRefType.INSPECTION.matches(file.getFileParentType()));
     }
 
     private InspectionPhoto decodeDiff(String encoded) {
@@ -283,7 +430,7 @@ public class InspectionServiceImpl implements InspectionService {
     private InspectionDetailResponse buildDetailResponse(Inspection inspection, List<MaintenanceTicket> tickets) {
         var ticketResponses = tickets.stream().map(MaintenanceTicketResponse::from).toList();
         return InspectionDetailResponse.from(inspection, ticketResponses, id -> photoFile(id)
-                .map(file -> storageService.resolveViewUrl(id, file.getFilePath(), file.getRenameFilename()))
+                .map(file -> FileResponse.fromEntity(file).getViewUrl())
                 .orElse(null));
     }
 }

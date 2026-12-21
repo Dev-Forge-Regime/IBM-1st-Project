@@ -21,6 +21,8 @@ public interface OrderService {
     /* 주문 취소 */
     OrderResponse cancelOrder(String userId, Integer orderId);
 
+    void failOrder(String userId, Integer orderId);
+
     /* 관리자 전체 조회 */
     Page<OrderResponse> getAllOrders(Pageable pageable);
 }

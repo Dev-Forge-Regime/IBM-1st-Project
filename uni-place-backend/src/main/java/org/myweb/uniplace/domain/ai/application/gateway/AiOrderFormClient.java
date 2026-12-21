@@ -68,16 +68,23 @@ public class AiOrderFormClient {
     }
 
     public OrderFormStatus status(String requestId, AuthUser me) {
-        requireAccess(me);
-        if (!REQUEST_ID.matcher(requestId).matches()) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST);
-        }
-        OrderFormStatus status = readDocument(() -> aiRestClient.get()
-            .uri(properties.getPaymentOrderFormStatusPath() + "/{requestId}", requestId)
+        requireRequestAccess(requestId, me);
+        return readStatus(aiRestClient.get()
+            .uri(properties.getPaymentOrderFormStatusPath() + "/{requestId}", requestId), me);
+    }
+
+    public OrderFormStatus retryNotification(String requestId, AuthUser me) {
+        requireRequestAccess(requestId, me);
+        return readStatus(aiRestClient.post()
+            .uri(properties.getPaymentOrderFormStatusPath() + "/{requestId}/notification/retry", requestId), me);
+    }
+
+    private OrderFormStatus readStatus(RestClient.RequestHeadersSpec<?> request, AuthUser me) {
+        OrderFormStatus status = readDocument(() -> request
             .header("X-Internal-Token", internalToken)
             .header("X-Order-Owner", encodeOwner(me.getUserId()))
             .retrieve()
-            .onStatus(code -> code.value() == 404, (request, response) -> {
+            .onStatus(code -> code.value() == 404, (sent, response) -> {
                 throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
             })
             .body(OrderFormStatus.class));
@@ -85,6 +92,13 @@ public class AiOrderFormClient {
             throw new BusinessException(ErrorCode.AI_DOCUMENT_UNAVAILABLE);
         }
         return status;
+    }
+
+    private void requireRequestAccess(String requestId, AuthUser me) {
+        requireAccess(me);
+        if (!REQUEST_ID.matcher(requestId).matches()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
     }
 
     static String encodeOwner(String userId) {
