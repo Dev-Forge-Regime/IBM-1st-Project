@@ -38,7 +38,7 @@ import static org.mockito.Mockito.*;
 @SpringBootTest(properties = {
     "storage.type=local", "spring.mail.username=fixture@example.invalid", "spring.mail.password=fixture",
     "spring.config.import=optional:file:/tmp/complaint-test-unset.properties",
-    "payment.reconcile.enabled=false", "support.complaints.retry-cron=-"
+    "payment.reconcile.enabled=false"
 })
 @Testcontainers(disabledWithoutDocker = true)
 @DirtiesContext
