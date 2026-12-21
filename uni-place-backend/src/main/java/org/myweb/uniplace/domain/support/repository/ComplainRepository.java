@@ -1,5 +1,8 @@
 package org.myweb.uniplace.domain.support.repository;
 
+import jakarta.persistence.LockModeType;
+import java.util.Optional;
+import org.springframework.data.jpa.repository.Lock;
 import org.myweb.uniplace.domain.support.domain.entity.Complain;
 import org.myweb.uniplace.domain.support.domain.enums.ComplainImportance;
 import org.myweb.uniplace.domain.support.domain.enums.ComplainStatus;
@@ -10,6 +13,10 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface ComplainRepository extends JpaRepository<Complain, Integer> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from Complain c where c.compId = :id")
+    Optional<Complain> lockForDelivery(@Param("id") Integer id);
 
     @Query("""
             select c
