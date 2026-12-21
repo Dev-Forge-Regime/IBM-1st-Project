@@ -53,7 +53,9 @@ function normalizeByCode(item, code, message) {
     case 'BILL_NEW':
       return hasKorean(message) ? message : '새 청구서가 등록되었습니다.';
     case 'BILL_OVERDUE':
-      return hasKorean(message) ? message : '월세가 연체되었습니다. 빠른 납부 부탁드립니다.';
+      return hasKorean(message)
+        ? message.replace('빠른 납부 부탁드립니다.', '납부 방법은 관리자에게 문의해 주세요.')
+        : '월세가 연체되었습니다. 납부 방법은 관리자에게 문의해 주세요.';
     case 'BILL_DUE_TODAY':
       return hasKorean(message) ? message : '오늘은 월세 납부일입니다.';
     case 'BILL_REMINDER':

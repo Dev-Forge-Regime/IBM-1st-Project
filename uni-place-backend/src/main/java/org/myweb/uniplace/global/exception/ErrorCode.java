@@ -48,21 +48,29 @@ public enum ErrorCode {
     PRODUCT_NOT_FOUND(HttpStatus.NOT_FOUND, "PRODUCT_404", "상품을 찾을 수 없습니다."),
     PRODUCT_SOLD_OUT(HttpStatus.CONFLICT, "PRODUCT_409_1", "품절된 상품입니다."),
     PRODUCT_OUT_OF_STOCK(HttpStatus.CONFLICT, "PRODUCT_409_2", "상품 재고가 부족합니다."),
+    STOCK_CHANGED(HttpStatus.CONFLICT, "STOCK_CHANGED", "재고가 변경되었습니다. 현재 수량을 확인한 후 다시 저장해 주세요."),
 
     // ===== Room =====
     ROOM_NOT_FOUND(HttpStatus.NOT_FOUND, "ROOM_404", "방을 찾을 수 없습니다."),
     CONTRACT_NOT_FOUND(HttpStatus.NOT_FOUND, "CONTRACT_404", "계약을 찾을 수 없습니다."),
+    CONTRACT_RENT_TYPE_CHANGED(HttpStatus.CONFLICT, "CONTRACT_409", "방의 임대 유형이 변경되었습니다. 방 정보를 다시 확인해 주세요."),
+    CONTRACT_NO_PAYMENT_DATE(HttpStatus.BAD_REQUEST, "CONTRACT_400_3", "계약 기간 안에 월세 납부일이 없습니다. 납부일이나 계약 기간을 확인해 주세요."),
     CONTRACT_INVALID_PERIOD(HttpStatus.BAD_REQUEST, "CONTRACT_400_1", "계약 종료일은 시작일로부터 최소 7일 이후여야 합니다."),
     CONTRACT_OVERLAP(HttpStatus.BAD_REQUEST, "CONTRACT_400_2", "이미 진행 중이거나 기간이 겹치는 계약이 있어 이중 계약을 진행할 수 없습니다."),
 
     // ===== Order =====
     ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "ORDER_404", "주문을 찾을 수 없습니다."),
+    ORDER_REQUEST_CONFLICT(HttpStatus.CONFLICT, "ORDER_REQUEST_CONFLICT", "이미 다른 주문에 사용된 요청입니다. 주문 내역을 확인해 주세요."),
+    ORDER_SELECTION_CHANGED(HttpStatus.CONFLICT, "ORDER_SELECTION_CHANGED", "상품 가격이 변경되었습니다. 장바구니에서 금액을 다시 확인해 주세요."),
+    ROOM_SERVICE_TRANSITION_INVALID(HttpStatus.BAD_REQUEST, "ROOM_SERVICE_TRANSITION_INVALID", "결제 상태와 배송 상태를 확인해 주세요."),
     ORDER_CANNOT_CANCEL(HttpStatus.BAD_REQUEST, "ORDER_400_1", "취소할 수 없는 주문 상태입니다."),
     ORDER_ACCESS_DENIED(HttpStatus.FORBIDDEN, "ORDER_403", "해당 주문에 접근 권한이 없습니다."),
     ORDER_INVALID_STATUS(HttpStatus.BAD_REQUEST, "ORDER_400_2", "해당 주문 상태에서는 룸서비스를 요청할 수 없습니다."),
 
     // ===== Payment =====
     PAYMENT_NOT_FOUND(HttpStatus.NOT_FOUND, "PAYMENT_404", "결제 정보를 찾을 수 없습니다."),
+    PAYMENT_STATEMENT_TOO_LARGE(HttpStatus.UNPROCESSABLE_CONTENT, "PAYMENT_STATEMENT_TOO_LARGE",
+        "한 번에 최대 2,000건까지 받을 수 있습니다. 결제 구분을 선택해 주세요."),
     PAYMENT_ACCESS_DENIED(HttpStatus.FORBIDDEN, "PAYMENT_403", "해당 결제에 접근 권한이 없습니다."),
     PAYMENT_ALREADY_PAID(HttpStatus.BAD_REQUEST, "PAYMENT_400_1", "이미 결제 완료된 건입니다."),
     PAYMENT_ALREADY_CANCELED(HttpStatus.BAD_REQUEST, "PAYMENT_400_2", "이미 취소된 결제입니다."),
@@ -70,13 +78,20 @@ public enum ErrorCode {
     PAYMENT_REFUND_NOT_ALLOWED(HttpStatus.BAD_REQUEST, "PAYMENT_400_4", "환불할 수 없는 결제 상태입니다."),
     PAYMENT_REFUND_INVALID_AMOUNT(HttpStatus.BAD_REQUEST, "PAYMENT_400_5", "환불 금액이 올바르지 않습니다."),
     PAYMENT_REVIEW_REQUIRED(HttpStatus.CONFLICT, "PAYMENT_409", "결제사 거래 내역 확인이 필요한 결제입니다."),
+    PAYMENT_SELECTION_CHANGED(HttpStatus.CONFLICT, "PAYMENT_SELECTION_CHANGED", "청구 내역이 변경되었습니다. 금액을 확인하고 다시 선택해 주세요."),
+    PAYMENT_BATCH_TOO_LARGE(HttpStatus.BAD_REQUEST, "PAYMENT_BATCH_TOO_LARGE", "결제할 청구가 너무 많습니다. 나누어 결제해 주세요."),
+    PAYMENT_AMOUNT_TOO_LARGE(HttpStatus.BAD_REQUEST, "PAYMENT_AMOUNT_TOO_LARGE", "한 번에 결제할 수 있는 금액은 최대 2,147,483,647원입니다."),
     PAYMENT_GATEWAY_ERROR(HttpStatus.BAD_GATEWAY, "PAYMENT_502", "외부 결제사 처리 중 오류가 발생했습니다."),
 
     // ===== Billing =====
     BILLING_CHARGE_NOT_FOUND(HttpStatus.NOT_FOUND, "BILLING_404_1", "청구(월세/관리비) 정보를 찾을 수 없습니다."),
     BILLING_CHARGE_ALREADY_PAID(HttpStatus.BAD_REQUEST, "BILLING_400_1", "이미 납부 처리된 청구입니다."),
+    BILLING_CHARGE_EXISTS(HttpStatus.CONFLICT, "BILLING_CHARGE_EXISTS", "해당 월에 같은 항목의 청구가 이미 등록되어 있습니다."),
+    BILLING_INVALID_RENT(HttpStatus.BAD_REQUEST, "BILLING_INVALID_RENT", "계약 상태와 월세 금액, 납부일을 확인해 주세요."),
+    BILLING_DUPLICATE_RENT(HttpStatus.CONFLICT, "BILLING_DUPLICATE_RENT", "같은 달에 월세가 중복 청구되었습니다. 관리자에게 확인해 주세요."),
 
     // ===== Support =====
+    QNA_ALREADY_ANSWERED(HttpStatus.CONFLICT, "QNA_409", "이미 답변이 등록되었습니다. 기존 답변을 수정해 주세요."),
     QNA_NOT_FOUND(HttpStatus.NOT_FOUND, "QNA_404", "QnA 게시글을 찾을 수 없습니다."),
     NOTICE_NOT_FOUND(HttpStatus.NOT_FOUND, "NOTICE_404", "공지사항을 찾을 수 없습니다."),
     FAQ_NOT_FOUND(HttpStatus.NOT_FOUND, "FAQ_404", "FAQ를 찾을 수 없습니다."),
@@ -84,6 +99,7 @@ public enum ErrorCode {
 
     // ===== Cart =====
     CART_ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "CART_404", "장바구니 항목을 찾을 수 없습니다."),
+    CART_CHANGED(HttpStatus.CONFLICT, "CART_CHANGED", "장바구니가 변경되었습니다. 최신 목록을 확인해 주세요."),
     CART_NOT_FOUND(HttpStatus.NOT_FOUND, "CART_404_1", "장바구니를 찾을 수 없습니다."),
     FILE_NOT_FOUND(HttpStatus.NOT_FOUND, "FILE_404", "파일을 찾을 수 없습니다."),
     AI_DOCUMENT_EXPIRED(HttpStatus.GONE, "FILE_AI_410", "문서 보관 기간이 끝났습니다. 새로 생성해 주세요."),
@@ -104,10 +120,15 @@ public enum ErrorCode {
     REVIEW_DUPLICATE(HttpStatus.CONFLICT, "REVIEW_409", "이미 작성한 리뷰가 있습니다."),
     REVIEW_ACCESS_DENIED(HttpStatus.FORBIDDEN, "REVIEW_403", "해당 리뷰에 접근 권한이 없습니다."),
     REVIEW_TENANT_ONLY(HttpStatus.FORBIDDEN, "REVIEW_403_1", "입주자(tenant)만 리뷰를 작성·수정·삭제할 수 있습니다."),
-    REVIEW_NO_CONTRACT(HttpStatus.FORBIDDEN, "REVIEW_403_2", "해당 방의 계약이 활성 중이거나 종료된 이력이 있는 경우에만 리뷰를 작성할 수 있습니다."),
+    REVIEW_NO_CONTRACT(HttpStatus.FORBIDDEN, "REVIEW_403_2", "입주를 시작했거나 거주한 적이 있는 방에만 리뷰를 작성할 수 있습니다."),
 
 
     // ===== Building / Space =====
+    DELEGATION_NOT_FOUND(HttpStatus.NOT_FOUND, "DELEGATION_404", "이 건물의 위임 내역을 찾을 수 없습니다."),
+    DELEGATION_CONFLICT(HttpStatus.CONFLICT, "DELEGATION_409", "이미 위임한 권한이거나 사용된 요청 번호입니다."),
+    DELEGATION_EXPIRY(HttpStatus.BAD_REQUEST, "DELEGATION_400", "만료 시각은 현재보다 늦어야 합니다."),
+    DELEGATION_ACCOUNT(HttpStatus.BAD_REQUEST, "DELEGATION_USER_400", "활성 상태인 일반 회원 또는 입주자를 선택해 주세요."),
+    BUILDING_SUMMARY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "BUILDING_SUMMARY_503", "건물 현황 요약을 일시적으로 이용할 수 없습니다."),
     BUILDING_NOT_FOUND(HttpStatus.NOT_FOUND, "BUILDING_404", "빌딩을 찾을 수 없습니다."),
     BUILDING_DUPLICATE(HttpStatus.CONFLICT, "BUILDING_409", "이미 같은 이름의 건물이 존재합니다."),
     SPACE_NOT_FOUND(HttpStatus.NOT_FOUND, "SPACE_404", "공용공간을 찾을 수 없습니다."),
@@ -145,6 +166,7 @@ public enum ErrorCode {
 
     // ===== 추가 본 ===========
     INSPECTION_NOT_FOUND(HttpStatus.NOT_FOUND, "INSPECTION_404", "점검 기록을 찾을 수 없습니다."),
+    INSPECTION_REQUEST_CONFLICT(HttpStatus.CONFLICT, "INSPECTION_409_REQUEST", "같은 요청 번호로 다른 점검을 등록할 수 없습니다."),
     INSPECTION_INVALID_IMAGE(HttpStatus.BAD_REQUEST, "INSPECTION_400", "점검 사진을 읽을 수 없습니다. JPEG, PNG, GIF 또는 WebP 사진을 확인해 주세요."),
     INSPECTION_IMAGE_TOO_LARGE(HttpStatus.PAYLOAD_TOO_LARGE, "INSPECTION_413", "점검 사진은 10MB 이하, 2천만 픽셀 이하여야 합니다."),
     INSPECTION_INVALID_BASELINE(HttpStatus.CONFLICT, "INSPECTION_409", "이전 점검 사진을 읽을 수 없습니다. 이전 점검 기록의 사진을 확인해 주세요."),

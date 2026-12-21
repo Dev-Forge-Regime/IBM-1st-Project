@@ -35,10 +35,18 @@ public class CartController {
         return ApiResponse.ok(cartService.addItem(requireUserId(authUser), request));
     }
 
+    @PostMapping("/items/batch")
+    public ApiResponse<CartResponse> addItems(
+            @AuthenticationPrincipal AuthUser authUser,
+            @RequestBody CartBatchRequest request
+    ) {
+        return ApiResponse.ok(cartService.addItems(requireUserId(authUser), request));
+    }
+
     @PatchMapping("/items/{cartItemId}")
     public ApiResponse<CartResponse> updateQuantity(
             @AuthenticationPrincipal AuthUser authUser,
-            @PathVariable("cartItemId") Integer cartItemId, 
+            @PathVariable("cartItemId") Integer cartItemId,
             @RequestBody CartQuantityUpdateRequest request
     ) {
         return ApiResponse.ok(cartService.updateQuantity(requireUserId(authUser), cartItemId, request));
@@ -47,14 +55,16 @@ public class CartController {
     @DeleteMapping("/items/{cartItemId}")
     public ApiResponse<CartResponse> remove(
             @AuthenticationPrincipal AuthUser authUser,
-            @PathVariable("cartItemId") Integer cartItemId    
+            @PathVariable("cartItemId") Integer cartItemId,
+            @RequestParam(name = "expectedRevision", required = false) String expectedRevision
     ) {
-        return ApiResponse.ok(cartService.removeItem(requireUserId(authUser), cartItemId));
+        return ApiResponse.ok(cartService.removeItem(requireUserId(authUser), cartItemId, expectedRevision));
     }
 
     @DeleteMapping("/clear")
-    public ApiResponse<Void> clear(@AuthenticationPrincipal AuthUser authUser) {
-        cartService.clear(requireUserId(authUser));
+    public ApiResponse<Void> clear(@AuthenticationPrincipal AuthUser authUser,
+                                   @RequestParam(name = "expectedRevision", required = false) String expectedRevision) {
+        cartService.clear(requireUserId(authUser), expectedRevision);
         return ApiResponse.ok();
     }
 

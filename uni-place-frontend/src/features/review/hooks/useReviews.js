@@ -1,9 +1,9 @@
 // features/review/hooks/useReviews.js
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { reviewApi } from '../api/reviewApi';
 
 /* ── 에러 코드 → 사용자 메세지 매핑 ── */
-function reviewErrorMessage(e, fallback) {
+export function reviewErrorMessage(e, fallback) {
   const code = e?.errorCode || '';
   const msg = e?.message || '';
   const MAP = {
@@ -11,7 +11,7 @@ function reviewErrorMessage(e, fallback) {
     REVIEW_403: '해당 리뷰에 접근 권한이 없습니다.',
     REVIEW_403_1: '입주자만 리뷰를 작성·수정·삭제할 수 있습니다.',
     REVIEW_403_2:
-      '해당 방의 계약이 활성 중이거나 종료된 이력이 있는 경우에만 리뷰를 작성할 수 있습니다.',
+      '입주를 시작했거나 거주한 적이 있는 방에만 리뷰를 작성할 수 있습니다.',
     REVIEW_404: '리뷰를 찾을 수 없습니다.',
     ROOM_404: '해당 방을 찾을 수 없습니다.',
   };
@@ -19,7 +19,8 @@ function reviewErrorMessage(e, fallback) {
 }
 
 // ── 내부 공통 페이지 훅 ──────────────────────────────────────
-function usePaginatedReviews(fetcher, deps = []) {
+function usePaginatedReviews(fetcher) {
+  const latest = useRef(null);
   const [items, setItems] = useState([]);
   const [pagination, setPagination] = useState({
     page: 0,
@@ -32,26 +33,30 @@ function usePaginatedReviews(fetcher, deps = []) {
 
   const fetch = useCallback(
     async (page = 0) => {
+      const request = Symbol();
+      latest.current = request;
       setLoading(true);
       setError(null);
       try {
         const data = await fetcher(page);
+        if (request !== latest.current) return;
         setItems(data?.content ?? []);
         setPagination({
-          page: data?.page ?? page,
+          // Requests are zero-based, while PageResponse.page starts at 1.
+          page,
           size: data?.size ?? 10,
           totalElements: data?.totalElements ?? 0,
           totalPages: data?.totalPages ?? 0,
         });
       } catch (e) {
+        if (request !== latest.current) return;
         setError(e.message || '불러오지 못했어요.');
         setItems([]);
       } finally {
-        setLoading(false);
+        if (request === latest.current) setLoading(false);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    deps
+    [fetcher]
   );
 
   const goToPage = useCallback((p) => fetch(p), [fetch]);
@@ -70,8 +75,10 @@ function usePaginatedReviews(fetcher, deps = []) {
 export function useRoomReviews(roomId, size = 10) {
   const { items, pagination, loading, error, goToPage, refetch, fetch } =
     usePaginatedReviews(
-      (page) => reviewApi.getListByRoom(roomId, { page, size }),
-      [roomId, size]
+      useCallback(
+        (page) => reviewApi.getListByRoom(roomId, { page, size }),
+        [roomId, size]
+      )
     );
 
   useEffect(() => {
@@ -86,7 +93,9 @@ export function useRoomReviews(roomId, size = 10) {
  * ────────────────────────────────────────── */
 export function useMyReviews(size = 10) {
   const { items, pagination, loading, error, goToPage, refetch, fetch } =
-    usePaginatedReviews((page) => reviewApi.getMyList({ page, size }), [size]);
+    usePaginatedReviews(
+      useCallback((page) => reviewApi.getMyList({ page, size }), [size])
+    );
 
   useEffect(() => {
     fetch(0);
@@ -115,31 +124,82 @@ function shouldIncreaseReviewReadCount(reviewId) {
 /* ──────────────────────────────────────────
  * 3. 리뷰 상세 (public)
  * ────────────────────────────────────────── */
-export function useReviewDetail(reviewId) {
+export function useReviewDetail(reviewId, { countView = true } = {}) {
   const [review, setReview] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!!reviewId);
   const [error, setError] = useState(null);
+  const latest = useRef(null);
 
-  const fetch = useCallback(async () => {
-    if (!reviewId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const increaseReadCount = shouldIncreaseReviewReadCount(reviewId);
-      const data = await reviewApi.getDetail(reviewId, { increaseReadCount });
-      setReview(data);
-    } catch (e) {
-      setError(e.message || '불러오지 못했어요.');
-    } finally {
-      setLoading(false);
-    }
-  }, [reviewId]);
+  const load = useCallback(
+    async (count) => {
+      if (!reviewId) return;
+      const request = Symbol();
+      latest.current = request;
+      setLoading(true);
+      setError(null);
+      try {
+        const increaseReadCount =
+          count && shouldIncreaseReviewReadCount(reviewId);
+        const data = await reviewApi.getDetail(reviewId, { increaseReadCount });
+        if (request !== latest.current) return;
+        if (Number(data?.reviewId) !== Number(reviewId))
+          throw new Error('리뷰를 찾을 수 없습니다.');
+        setReview(data);
+      } catch (e) {
+        if (request !== latest.current) return;
+        setReview(null);
+        setError(e.message || '불러오지 못했어요.');
+      } finally {
+        if (request === latest.current) setLoading(false);
+      }
+    },
+    [reviewId]
+  );
 
   useEffect(() => {
-    fetch();
-  }, [fetch]);
+    if (!reviewId) return;
+    // Skip the probe mount in StrictMode before counting the public view.
+    let active = true;
+    queueMicrotask(() => {
+      if (active) load(countView);
+    });
+    return () => {
+      active = false;
+      latest.current = null;
+    };
+  }, [reviewId, countView, load]);
 
-  return { review, loading, error, refetch: fetch };
+  const refetch = useCallback(() => load(false), [load]);
+  return { review, loading, error, refetch };
+}
+
+export function useReviewLike(review, user, onLiked) {
+  const [pending, setPending] = useState(false);
+  const [change, setChange] = useState(null);
+  const state = change?.review === review ? change : review;
+  const liked = !!user && state?.likedByMe === true;
+  const likeCount = state?.likeCount ?? 0;
+  const [likeError, setLikeError] = useState('');
+  const handleLike = async () => {
+    if (!user || !review || pending) return;
+    setPending(true);
+    setLikeError('');
+    try {
+      if (liked) await reviewApi.unlikeReview(review.reviewId);
+      else await reviewApi.likeReview(review.reviewId);
+      const next = {
+        likedByMe: !liked,
+        likeCount: Math.max(0, likeCount + (liked ? -1 : 1)),
+      };
+      setChange({ review, ...next });
+      onLiked?.(review.reviewId, next);
+    } catch (error) {
+      setLikeError(error.message || '좋아요를 변경할 수 없습니다.');
+    } finally {
+      setPending(false);
+    }
+  };
+  return { liked, likeCount, likePending: pending, likeError, handleLike };
 }
 
 /* ──────────────────────────────────────────
@@ -171,50 +231,51 @@ export function useReviewActions() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
 
-  const create = useCallback(async (body, files = []) => {
+  const active = useRef(false);
+  const pending = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+
+  const run = useCallback(async (action, message) => {
+    if (pending.current) return false;
+    pending.current = true;
     setSubmitting(true);
     setError(null);
     try {
-      await reviewApi.create(body, files);
-      return true;
+      await action();
+      // Callers navigate on success. Do not redirect a new account or page.
+      return active.current;
     } catch (e) {
-      setError(reviewErrorMessage(e, '리뷰 등록에 실패했어요.'));
+      if (active.current) setError(reviewErrorMessage(e, message));
       return false;
     } finally {
-      setSubmitting(false);
+      pending.current = false;
+      if (active.current) setSubmitting(false);
     }
   }, []);
 
-  const update = useCallback(
-    async (reviewId, body, deleteFiles, files = []) => {
-      setSubmitting(true);
-      setError(null);
-      try {
-        await reviewApi.update(reviewId, body, deleteFiles, files);
-        return true;
-      } catch (e) {
-        setError(reviewErrorMessage(e, '리뷰 수정에 실패했어요.'));
-        return false;
-      } finally {
-        setSubmitting(false);
-      }
-    },
-    []
+  const create = useCallback(
+    (body, files = []) =>
+      run(() => reviewApi.create(body, files), '리뷰 등록에 실패했어요.'),
+    [run]
   );
-
-  const remove = useCallback(async (reviewId) => {
-    setSubmitting(true);
-    setError(null);
-    try {
-      await reviewApi.remove(reviewId);
-      return true;
-    } catch (e) {
-      setError(reviewErrorMessage(e, '리뷰 삭제에 실패했어요.'));
-      return false;
-    } finally {
-      setSubmitting(false);
-    }
-  }, []);
+  const update = useCallback(
+    (reviewId, body, deleteFiles, files = []) =>
+      run(
+        () => reviewApi.update(reviewId, body, deleteFiles, files),
+        '리뷰 수정에 실패했어요.'
+      ),
+    [run]
+  );
+  const remove = useCallback(
+    (reviewId) =>
+      run(() => reviewApi.remove(reviewId), '리뷰 삭제에 실패했어요.'),
+    [run]
+  );
 
   return { create, update, remove, submitting, error };
 }

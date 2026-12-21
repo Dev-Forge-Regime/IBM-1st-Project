@@ -1,6 +1,8 @@
 package org.myweb.uniplace.domain.commerce.api.admin;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import lombok.Getter;
@@ -19,6 +21,7 @@ import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 /**
@@ -91,7 +94,7 @@ public class AdminProductController {
     /**
      * 빌딩별 재고 설정 (없으면 생성, 있으면 업데이트)
      * PUT /admin/products/{prodId}/building-stocks/{buildingId}
-     * body: { "stock": 100 }
+     * 기존 행에는 expectedStock, 최초 등록에는 expectMissing을 전달한다.
      */
     @PutMapping("/{prodId}/building-stocks/{buildingId}")
     public ApiResponse<ProductBuildingStockResponse> upsertBuildingStock(
@@ -100,7 +103,9 @@ public class AdminProductController {
             @RequestBody @Valid BuildingStockUpsertRequest request
     ) {
         return ApiResponse.ok(
-            productService.upsertBuildingStock(prodId, buildingId, request.getStock())
+            productService.upsertBuildingStock(prodId, buildingId, request.getStock().intValueExact(),
+                request.getExpectedStock() == null ? null : request.getExpectedStock().intValueExact(),
+                request.isExpectMissing())
         );
     }
 
@@ -159,7 +164,12 @@ public class AdminProductController {
     @Getter
     public static class BuildingStockUpsertRequest {
         @NotNull
-        @Min(0)
-        private Integer stock;
+        @Min(0) @Max(Integer.MAX_VALUE) @Digits(integer = 10, fraction = 0)
+        private BigDecimal stock;
+
+        @Min(0) @Max(Integer.MAX_VALUE) @Digits(integer = 10, fraction = 0)
+        private BigDecimal expectedStock;
+
+        private boolean expectMissing;
     }
 }

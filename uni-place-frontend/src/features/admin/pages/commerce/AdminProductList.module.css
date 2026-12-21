@@ -414,7 +414,11 @@
   background: #d1fae5;
   padding: 6px 10px;
   border-radius: 5px;
-  margin-bottom: 10px;
+}
+
+.stockWarning {
+  color: #9a3412;
+  font-size: 13px;
 }
 
 .stockLoading,
@@ -432,6 +436,7 @@
 
 .stockRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   background: #fff;
@@ -449,12 +454,12 @@
 
 .stockCurrent {
   font-size: 12px;
-  color: #9ca3af;
+  color: #4b5563;
   min-width: 60px;
 }
 
 .stockInput {
-  width: 90px;
+  width: 125px;
   height: 30px;
   padding: 0 8px;
   border: 1px solid #d1c9b8;

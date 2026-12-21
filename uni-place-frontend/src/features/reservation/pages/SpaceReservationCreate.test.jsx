@@ -74,14 +74,42 @@ it.each(['SPACE_RSV_409', 'SPACE_RSV_409_STARTED'])('refreshes stale availabilit
   render(<MemoryRouter><SpaceReservationCreate inlineMode onSuccess={onSuccess}
     initBuildingId={1} initSpaceId={3} /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: first.label }));
-  fireEvent.click(screen.getByRole('button', { name: /예약 확정/ }));
+  const submit = screen.getByRole('button', { name: /예약 확정/ });
+  submit.focus();
+  fireEvent.click(submit);
   await waitFor(() => expect(reservationApi.reservableSpaces).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.queryByRole('button', { name: first.label })).not.toBeInTheDocument());
   expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
-  fireEvent.click(await screen.findByRole('button', { name: second.label }));
+  const replacement = await screen.findByRole('button', { name: second.label });
+  expect(replacement).toHaveFocus();
+  expect(replacement).toHaveAttribute('aria-pressed', 'false');
+  fireEvent.click(replacement);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /예약 확정/ }));
   await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce());
   expect(reservationApi.createSpaceReservation.mock.lastCall[0].srStartAt).toBe(second.startAt);
+});
+
+it.each([false, true])('returns to the date when all slots are taken without interrupting another field (moved=%s)', async moved => {
+  const refresh = Promise.withResolvers();
+  const slot = { label: '10~12', startAt: '2027-01-05T10:00', endAt: '2027-01-05T12:00' };
+  const room = { spaceId: 3, spaceNm: '회의실' };
+  contractApi.myContracts.mockResolvedValue([{ contractStatus: 'active', buildingId: 1, buildingNm: 'A' }]);
+  reservationApi.reservableSpaces.mockResolvedValueOnce({ content: [{ ...room, availableSlots: [slot] }] })
+    .mockReturnValueOnce(refresh.promise);
+  reservationApi.createSpaceReservation.mockRejectedValueOnce({ errorCode: 'SPACE_RSV_409', status: 409 });
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initDate="2027-01-05" /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: slot.label }));
+  const submit = screen.getByRole('button', { name: /예약 확정/ });
+  expect(submit).toBeEnabled();
+  fireEvent.click(submit);
+  expect(await screen.findByRole('alert')).toHaveTextContent('이미 예약된 시간대');
+  const people = screen.getByRole('spinbutton', { name: /이용 인원/ });
+  if (moved) people.focus();
+  await act(async () => refresh.resolve({ content: [{ ...room, availableSlots: [] }] }));
+  expect(moved ? people : screen.getByLabelText('날짜')).toHaveFocus();
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  expect(reservationApi.createSpaceReservation).toHaveBeenCalledOnce();
 });
 
 it('restores only the signed-in tenant’s pending booking and checks it without submitting again', async () => {
@@ -176,4 +204,23 @@ it('uses active contract buildings and clears a selection when its building is d
   await screen.findByText('예약할 수 있는 활성 계약 건물이 없습니다.');
   expect(screen.queryByRole('button', { name: '계약 건물' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+});
+
+it('clears the time immediately on a manual space change, including identical time slots', async () => {
+  const slot = { label: '10~12', startAt: '2027-01-05T10:00', endAt: '2027-01-05T12:00' };
+  contractApi.myContracts.mockResolvedValue([{ contractStatus: 'active', buildingId: 1, buildingNm: 'A' }]);
+  reservationApi.reservableSpaces.mockResolvedValue({ content: [
+    { spaceId: 3, spaceNm: '회의실', availableSlots: [slot] },
+    { spaceId: 4, spaceNm: '독서실', availableSlots: [slot] },
+  ] });
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initDate="2027-01-05" /></MemoryRouter>);
+  const time = await screen.findByRole('button', { name: slot.label });
+  fireEvent.click(time);
+  const submit = screen.getByRole('button', { name: /예약 확정/ });
+  expect(submit).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('공용공간 선택'), { target: { value: '4' } });
+  expect(time).toHaveAttribute('aria-pressed', 'false');
+  expect(submit).toBeDisabled();
+  fireEvent.click(time);
+  expect(submit).toBeEnabled();
 });

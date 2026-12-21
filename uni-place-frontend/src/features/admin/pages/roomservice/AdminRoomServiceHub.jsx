@@ -1,4 +1,4 @@
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useSearchParams } from 'react-router-dom';
 import styles from './AdminRoomServiceHub.module.css';
 import { useAuth } from '../../../user/hooks/useAuth';
 import AdminOrderForm from './AdminOrderForm';
@@ -6,6 +6,7 @@ import RoomServiceDashboard from './AdminRoomServiceDashboard';
 
 export default function AdminServiceHub() {
   const { user } = useAuth();
+  const [searchParams] = useSearchParams();
 
   return (
     <div className={styles.wrap}>
@@ -17,7 +18,9 @@ export default function AdminServiceHub() {
         </div>
       </div>
 
-      {user?.userId && <AdminOrderForm key={user.userId} adminId={user.userId} />}
+      {user?.userId && (
+        <AdminOrderForm key={user.userId} adminId={user.userId} linkedRequestId={searchParams.get('orderRequestId')} />
+      )}
 
       <div className={styles.dashboardArea}>
         <RoomServiceDashboard />

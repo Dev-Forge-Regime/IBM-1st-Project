@@ -63,11 +63,13 @@ class AiSqlRewriterTest {
         }
 
         @Test
-        void popularGoodsQueryReadsOrdersWithoutUsers() {
-            String rewritten = publicSql("SELECT p.prod_nm, SUM(oi.order_quantity) as total_qty FROM order_items oi"
-                + " JOIN product p ON oi.prod_id=p.prod_id JOIN orders o ON oi.order_id=o.order_id"
-                + " WHERE o.order_st='paid' GROUP BY p.prod_id, p.prod_nm ORDER BY total_qty DESC LIMIT 10");
-            assertThat(rewritten).contains("JOIN (SELECT order_id, order_st, order_created_at FROM orders) o ON");
+        void orderHistoryAndLineItemsRequireAnAuthenticatedOwner() {
+            for (String table : java.util.List.of("orders", "order_items")) {
+                assertThatThrownBy(() -> publicSql("SELECT * FROM " + table))
+                    .isInstanceOf(AiAuthRequiredException.class);
+            }
+            assertThat(userSql("SELECT * FROM order_items"))
+                .contains("order_id IN (SELECT order_id FROM orders WHERE user_id = 'user-1')");
         }
 
         @Test
@@ -136,7 +138,8 @@ class AiSqlRewriterTest {
         void personalTablesOnlyHoldTheSignedInUsersRows() {
             String rewritten = userSql("SELECT comp_title FROM complain WHERE user_id='someone-else' OR 1=1");
             assertThat(rewritten).isEqualTo(
-                "SELECT comp_title FROM (SELECT * FROM complain WHERE user_id = 'user-1') `complain`"
+                "SELECT comp_title FROM (SELECT comp_id, comp_title, user_id, comp_ctnt, created_at, updated_at, comp_st, code,"
+                    + " file_ck, reply_ck, reply_ctnt FROM complain WHERE user_id = 'user-1') `complain`"
                     + " WHERE user_id='someone-else' OR 1=1");
         }
 
@@ -163,7 +166,8 @@ class AiSqlRewriterTest {
         @Test
         void unaliasedTableKeepsItsNameForQualifiedColumns() {
             assertThat(userSql("SELECT orders.order_st FROM orders"))
-                .isEqualTo("SELECT orders.order_st FROM (SELECT * FROM orders WHERE user_id = 'user-1') `orders`");
+                .isEqualTo("SELECT orders.order_st FROM (SELECT order_id, user_id, order_st, total_price, payment_id,"
+                    + " order_created_at FROM orders WHERE user_id = 'user-1') `orders`");
         }
 
         @Test

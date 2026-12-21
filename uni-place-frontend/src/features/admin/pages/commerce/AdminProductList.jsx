@@ -10,6 +10,7 @@ import React, {
 import { createPortal } from 'react-dom';
 import { adminApi } from '../../api/adminApi';
 import { toApiImageUrl } from '../../../file/api/fileApi';
+import BuildingStockPanel from './BuildingStockPanel';
 import styles from './AdminProductList.module.css';
 
 // ─── 상수 ─────────────────────────────────────────────────────────────────
@@ -88,128 +89,6 @@ function StatusBadge({ status }) {
     >
       {STATUS_MAP[key] ?? status ?? '-'}
     </span>
-  );
-}
-
-// ─── BuildingStockPanel ────────────────────────────────────────────────────
-function BuildingStockPanel({ prodId, onClose, onSaved }) {
-  const [rows, setRows] = useState([]); // { buildingId, buildingNm, stock }
-  const [loading, setLoading] = useState(true);
-  const [inputs, setInputs] = useState({});
-  const [saving, setSaving] = useState(null);
-  const [msg, setMsg] = useState('');
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      // 전체 빌딩 목록 + 현재 상품 재고 병렬 조회
-      const [buildingsData, stocksData] = await Promise.all([
-        adminApi.getBuildings({ page: 1, size: 100 }),
-        adminApi.getProductBuildingStocks(prodId),
-      ]);
-
-      const buildings = Array.isArray(buildingsData)
-        ? buildingsData
-        : (buildingsData?.content ?? []);
-      const stocks = Array.isArray(stocksData) ? stocksData : [];
-
-      // buildingId → stock 맵
-      const stockMap = {};
-      stocks.forEach((s) => {
-        stockMap[s.buildingId] = s.stock;
-      });
-
-      // 전체 빌딩 기준으로 병합 (재고 없으면 0)
-      const merged = buildings
-        .map((b) => ({
-          buildingId: b.buildingId,
-          buildingNm: b.buildingNm ?? `건물 #${b.buildingId}`,
-          stock: stockMap[b.buildingId] ?? 0,
-        }))
-        .sort((a, b) => a.buildingId - b.buildingId);
-
-      setRows(merged);
-      const m = {};
-      merged.forEach((r) => {
-        m[r.buildingId] = String(r.stock);
-      });
-      setInputs(m);
-    } catch {
-      setMsg('재고 정보를 불러오지 못했습니다.');
-    } finally {
-      setLoading(false);
-    }
-  }, [prodId]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const handleSave = async (buildingId) => {
-    const stock = Number(inputs[buildingId] ?? 0);
-    if (isNaN(stock) || stock < 0) {
-      setMsg('0 이상의 숫자를 입력하세요.');
-      return;
-    }
-    setSaving(buildingId);
-    setMsg('');
-    try {
-      await adminApi.upsertProductBuildingStock(prodId, buildingId, stock);
-      setMsg(`저장 완료`);
-      await load();
-      onSaved?.();
-      setTimeout(() => setMsg(''), 2000);
-    } catch (e) {
-      setMsg(e?.message || '저장 실패');
-    } finally {
-      setSaving(null);
-    }
-  };
-
-  return (
-    <div className={styles.stockPanel}>
-      <div className={styles.stockPanelHeader}>
-        <span className={styles.stockPanelTitle}>🏢 건물별 재고 편집</span>
-        <button type="button" className={styles.closeBtn} onClick={onClose}>
-          ✕
-        </button>
-      </div>
-      {msg && <div className={styles.stockMsg}>{msg}</div>}
-      {loading ? (
-        <div className={styles.stockLoading}>불러오는 중...</div>
-      ) : rows.length === 0 ? (
-        <div className={styles.stockEmpty}>등록된 건물이 없습니다.</div>
-      ) : (
-        <div className={styles.stockList}>
-          {rows.map((r) => (
-            <div key={r.buildingId} className={styles.stockRow}>
-              <span className={styles.stockBuildingLabel}>{r.buildingNm}</span>
-              <span className={styles.stockCurrent}>현재: {r.stock}</span>
-              <input
-                type="number"
-                min="0"
-                className={styles.stockInput}
-                value={inputs[r.buildingId] ?? ''}
-                onChange={(e) =>
-                  setInputs((prev) => ({
-                    ...prev,
-                    [r.buildingId]: e.target.value,
-                  }))
-                }
-              />
-              <button
-                type="button"
-                className={styles.stockSaveBtn}
-                disabled={saving === r.buildingId}
-                onClick={() => handleSave(r.buildingId)}
-              >
-                {saving === r.buildingId ? '저장 중' : '저장'}
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -671,7 +550,6 @@ export default function AdminProductList() {
 
   const [codeOptions, setCodeOptions] = useState(CODE_FALLBACK);
   const [affiliateOptions, setAffiliateOptions] = useState([]); // { affiliateId, affiliateNm, buildingId, buildingNm }
-  const [buildingMap, setBuildingMap] = useState({}); // buildingId → buildingNm
 
   // 필터
   const [statusFilter, setStatusFilter] = useState('all');
@@ -698,17 +576,17 @@ export default function AdminProductList() {
     setError('');
     try {
       const data = await adminApi.getAllProductsAdmin();
-      const list = Array.isArray(data) ? data : [];
-      setProducts(list);
-    } catch {
-      // 폴백: on_sale만 반환하는 공개 API
-      try {
-        const data = await adminApi.getProducts();
-        const list = Array.isArray(data) ? data : [];
-        setProducts(list);
-      } catch (e2) {
-        setError(e2?.message || '상품 목록을 불러오지 못했습니다.');
-      }
+      if (!Array.isArray(data)) throw new Error('상품 목록을 확인할 수 없습니다.');
+      setProducts(data);
+    } catch (err) {
+      // Public listings omit unavailable products and cannot establish admin access.
+      setProducts([]);
+      setStockPanel(null);
+      setError(
+        err.status === 401 || err.status === 403
+          ? '관리자 권한을 확인해 주세요.'
+          : err.message || '상품 목록을 불러오지 못했습니다.'
+      );
     } finally {
       setLoading(false);
     }
@@ -749,7 +627,6 @@ export default function AdminProductList() {
         acc[b.buildingId] = b.buildingNm ?? `건물 #${b.buildingId}`;
         return acc;
       }, {});
-      setBuildingMap(bMap);
 
       setAffiliateOptions(
         list.map((a) => ({
@@ -772,6 +649,13 @@ export default function AdminProductList() {
     fetchAffiliates();
   }, [fetchProducts, fetchCodes, fetchAffiliates]);
 
+  const affiliateName = useCallback((id) => {
+    if (id == null) return '-';
+    const a = affiliateOptions.find((opt) => opt.affiliateId === id);
+    if (!a) return `#${id}`;
+    return a.buildingNm ? `${a.affiliateNm} (${a.buildingNm})` : a.affiliateNm;
+  }, [affiliateOptions]);
+
   // 필터
   const filteredProducts = useMemo(() => {
     const q = keyword.trim().toLowerCase();
@@ -789,7 +673,7 @@ export default function AdminProductList() {
           .join(' ')
           .includes(q);
       });
-  }, [products, statusFilter, codeFilter, keyword, affiliateOptions]);
+  }, [products, statusFilter, codeFilter, keyword, affiliateName]);
 
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / size));
   const safePage = clamp(page, 1, totalPages);
@@ -812,14 +696,16 @@ export default function AdminProductList() {
     setPage(1);
   };
 
-  const codeLabel = (code) =>
-    codeOptions.find((c) => c.code === code)?.label ?? code ?? '-';
-
-  const affiliateName = (id) => {
-    if (id == null) return '-';
-    const a = affiliateOptions.find((opt) => opt.affiliateId === id);
-    if (!a) return `#${id}`;
-    return a.buildingNm ? `${a.affiliateNm} (${a.buildingNm})` : a.affiliateNm;
+  const updateStock = (prodId, buildingId, stock) => {
+    setProducts((current) =>
+      current.map((product) => {
+        if (product.prodId !== prodId) return product;
+        const buildingStocks = { ...product.buildingStocks };
+        if (stock === null) delete buildingStocks[buildingId];
+        else buildingStocks[buildingId] = stock;
+        return { ...product, buildingStocks };
+      })
+    );
   };
 
   const getBuildingStocks = (p) => {
@@ -871,6 +757,7 @@ export default function AdminProductList() {
             type="button"
             className={`${styles.btn} ${styles.btnPrimary}`}
             onClick={() => setFormModal('create')}
+            disabled={loading || !!error}
           >
             + 상품 등록
           </button>
@@ -936,10 +823,10 @@ export default function AdminProductList() {
       <div className={styles.statusRow} aria-live="polite">
         {loading ? '상품 데이터를 불러오는 중...' : notice}
       </div>
-      {error && <div className={styles.errorBox}>{error}</div>}
-
       {/* 테이블 */}
-      {!loading && pagedProducts.length === 0 ? (
+      {error ? (
+        <div role="alert" className={styles.errorBox}>{error}</div>
+      ) : !loading && pagedProducts.length === 0 ? (
         <div className={styles.empty}>조건에 맞는 상품이 없습니다.</div>
       ) : (
         <div className={styles.tableWrap}>
@@ -1046,11 +933,11 @@ export default function AdminProductList() {
                     {/* 건물별 재고 인라인 패널 */}
                     {isOpen && (
                       <tr>
-                        <td colSpan={9} style={{ padding: 0 }}>
+                        <td colSpan={8} style={{ padding: 0 }}>
                           <BuildingStockPanel
                             prodId={p.prodId}
                             onClose={() => setStockPanel(null)}
-                            onSaved={fetchProducts}
+                            onStockChange={updateStock}
                           />
                         </td>
                       </tr>

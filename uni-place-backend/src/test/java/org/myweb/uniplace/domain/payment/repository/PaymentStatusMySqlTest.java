@@ -1,6 +1,8 @@
 package org.myweb.uniplace.domain.payment.repository;
 
 import java.util.Map;
+import java.time.YearMonth;
+import org.myweb.uniplace.domain.payment.application.query.MonthlyStatementReader;
 import org.myweb.uniplace.domain.payment.application.query.PaymentAmountReader;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,6 +13,7 @@ import org.myweb.uniplace.domain.ai.application.usecase.PaymentStatusUseCase;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.commerce.repository.OrderRepository;
 import org.myweb.uniplace.domain.payment.api.MyPaymentController;
+import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentPage.MonthlyTotal;
 import org.myweb.uniplace.domain.payment.api.dto.response.MyPaymentResponse;
 import org.myweb.uniplace.domain.payment.api.dto.response.PaymentAmounts;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -37,7 +40,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 @DataJpaTest(showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({PaymentStatusUseCase.class, PaymentAmountReader.class})
+@Import({PaymentStatusUseCase.class, PaymentAmountReader.class, MonthlyStatementReader.class})
 @Testcontainers(disabledWithoutDocker = true)
 class PaymentStatusMySqlTest {
 
@@ -50,6 +53,8 @@ class PaymentStatusMySqlTest {
     @Autowired private PaymentStatusUseCase summary;
     @Autowired private PaymentRepository payments;
     @Autowired private PaymentAmountReader amounts;
+    @Autowired private MonthlyStatementReader statements;
+    @Autowired private OrderRepository orders;
     @MockitoBean private AiGateway gateway;
 
     @DynamicPropertySource
@@ -126,6 +131,37 @@ class PaymentStatusMySqlTest {
         verify(gateway, times(2)).execute(sent.capture());
         assertThat(sent.getAllValues()).extracting(value -> value.getSlots().get("chargeStatus"))
             .containsExactly("UNKNOWN", "overdue");
+        assertThat(sent.getAllValues().getFirst().getSlots()).doesNotContainKeys("dueDate", "chargeSchedule");
+        assertThat(sent.getValue().getSlots()).containsEntry("dueDate", "2040-12-15");
+    }
+
+    @Test
+    void rentBatchesUseEveryOwnedMonthAndIgnoreClientDeadlines() {
+        jdbc.update("""
+            insert into contract (contract_id,user_id,room_id,contract_start,contract_end,rent_price,payment_day,
+                                  lessor_nm,lessor_tel,lessor_addr,lessor_rrn)
+            select 910020, ?, room_id, '2040-02-01','2040-03-31',200,31,'fixture','000','fixture','fixture'
+            from rooms order by room_id limit 1
+            """, OWNER);
+        jdbc.update("""
+            insert into monthly_charge (charge_id,contract_id,charge_type,billing_dt,price,charge_st)
+            values (910021,910020,'rent','2040-03',200,'unpaid'), (910022,910020,'rent','2040-02',200,'paid')
+            """);
+        addPayment(910023, OWNER, "monthly_charge", 910021, "cancelled", "2040-01-01 00:00:00");
+        addPayment(910024, OWNER, "monthly_charge", 910021, "ready", "2040-01-02 00:00:00");
+        jdbc.update("update payment set idempotency_key='MCB:NAVER~42:910021,910022' where payment_id=910023");
+        jdbc.update("update payment set idempotency_key='MCB:NAVER:910021,999999' where payment_id=910024");
+        summary.execute(request(OWNER, Map.of("paymentId", 910023, "dueDate", "2000-01-01", "chargeSchedule", "fake")));
+        summary.execute(request(OWNER, Map.of("paymentId", 910024, "chargeStatus", "paid")));
+        var sent = ArgumentCaptor.forClass(AiGatewayRequest.class);
+        verify(gateway, times(2)).execute(sent.capture());
+        assertThat(sent.getAllValues().getFirst().getSlots())
+            .containsEntry("billingMonth", "2040-01").containsEntry("chargeStatus", "UNKNOWN")
+            .doesNotContainKey("dueDate").containsEntry("chargeSchedule", java.util.List.of(
+                Map.of("billingMonth", "2040-02", "chargeStatus", "paid", "dueDate", "2040-02-29"),
+                Map.of("billingMonth", "2040-03", "chargeStatus", "unpaid", "dueDate", "2040-03-31")));
+        assertThat(sent.getValue().getSlots()).containsEntry("chargeStatus", "UNKNOWN")
+            .doesNotContainKeys("dueDate", "chargeSchedule");
     }
 
     @Test
@@ -146,6 +182,10 @@ class PaymentStatusMySqlTest {
         var page = history.getMyPayments(owner, "order", 2041, 3, 1, 10).getData();
         assertThat(page.content()).extracting(p -> p.getPaymentAmounts().refunded())
             .containsExactly("0", null, null, "5000");
+        assertThat(page.content()).extracting(MyPaymentResponse::getNetPaid)
+            .containsExactly("10000", null, null, "5000");
+        assertThat(page.monthlyTotals()).containsExactly(new MonthlyTotal("KRW", "40000", null, null, 2));
+        assertThat(history.getMyPaymentDetail(owner, 911001).getData().getNetPaid()).isEqualTo("5000");
         var detail = history.getMyPaymentDetail(owner, 911001).getData().getPaymentAmounts();
         assertThat(detail.captured()).isEqualTo("10000");
         assertThat(detail.refunded()).isEqualTo("5000");
@@ -155,6 +195,107 @@ class PaymentStatusMySqlTest {
         assertThat(sent.getValue().getSlots()).containsEntry("paymentAmounts", detail);
         assertThatThrownBy(() -> history.getMyPaymentDetail(owner, 911005))
             .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+    }
+
+    @Test
+    void totalsCoverAllOwnedPagesUsingThePaymentMonthAndSelectedTypePerCurrency() {
+        addPayment(912001, OWNER, "order", 1, "paid", "2041-11-30 23:59:59");
+        addPayment(912002, OWNER, "order", 2, "cancelled", "2041-12-31 23:59:59");
+        addPayment(912003, OWNER, "order", 3, "paid", "2041-12-31 23:59:59");
+        addPayment(912004, OWNER, "order", 4, "paid", "2041-12-12 12:00:00");
+        addPayment(912005, OWNER, "monthly_charge", 5, "paid", "2041-12-12 12:00:00");
+        addPayment(912006, OTHER, "order", 6, "paid", "2041-12-12 12:00:00");
+        jdbc.update("update payment set captured_price=10000 where payment_id between 912001 and 912006");
+        jdbc.update("update payment set paid_at='2041-12-01 00:00:00' where payment_id=912001");
+        jdbc.update("update payment set paid_at='2042-01-01 00:00:00' where payment_id=912003");
+        jdbc.update("update payment set currency='USD', captured_price=25 where payment_id=912004");
+        jdbc.update("""
+            insert into payment_refund (payment_id, refund_price, refund_st) values
+            (912001,1500,'done'), (912001,500,'done'), (912001,3000,'requested'), (912001,1000,'failed'),
+            (912002,10000,'done'), (912004,5,'done'), (912006,9000,'done')
+            """);
+        var history = new MyPaymentController(amounts, payments, mock(OrderRepository.class));
+        var owner = new AuthUser(OWNER, "tenant");
+        var usd = new MonthlyTotal("USD", "25", "5", "20", 0);
+        for (int number = 1; number <= 3; number++) {
+            var page = history.getMyPayments(owner, "order", 2041, 12, number, 1).getData();
+            assertThat(page.page()).isEqualTo(number);
+            assertThat(page.totalPages()).isEqualTo(3);
+            assertThat(page.content()).hasSize(1);
+            assertThat(page.monthlyTotals()).containsExactly(new MonthlyTotal("KRW", "20000", "12000", "8000", 0), usd);
+        }
+        assertThat(history.getMyPaymentDetail(owner, 912002).getData().getNetPaid()).isEqualTo("0");
+        assertThat(history.getMyPayments(owner, null, 2041, 12, 1, 1).getData().monthlyTotals())
+            .containsExactly(new MonthlyTotal("KRW", "30000", "12000", "18000", 0), usd);
+        assertThat(history.getMyPayments(owner, null, 2041, 10, 1, 1).getData().monthlyTotals()).isEmpty();
+        assertThat(history.getMyPayments(owner, null, 2041, null, 1, 1).getData().monthlyTotals()).isNull();
+    }
+
+    @Test
+    void invalidRefundsCannotBeHiddenByAnotherPaymentsBalance() {
+        addPayment(913001, OWNER, "order", 1, "paid", "2041-05-01 00:00:00");
+        addPayment(913002, OWNER, "order", 2, "paid", "2041-05-02 00:00:00");
+        addPayment(913003, OWNER, "order", 3, "paid", "2041-05-03 00:00:00");
+        jdbc.update("update payment set captured_price=10000 where payment_id between 913001 and 913003");
+        jdbc.update("""
+            insert into payment_refund (payment_id, refund_price, refund_st) values
+            (913001,12000,'done'), (913002,3000,'done'), (913002,-1,'done')
+            """);
+        var history = new MyPaymentController(amounts, payments, mock(OrderRepository.class));
+        var page = history.getMyPayments(new AuthUser(OWNER, "tenant"), "order", 2041, 5, 1, 10).getData();
+        assertThat(page.content()).extracting(MyPaymentResponse::getNetPaid).containsExactly("10000", null, null);
+        assertThat(page.monthlyTotals()).containsExactly(new MonthlyTotal("KRW", "30000", null, null, 2));
+    }
+
+    @Test
+    void historyAndDetailOnlyIncludeItemsFromTheCallersOwnOrders() {
+        jdbc.update("insert into orders (order_id, user_id) values (914001, ?), (914002, ?)", OWNER, OTHER);
+        jdbc.update("""
+            insert into order_items (order_id, prod_id, building_id, order_quantity, order_price)
+            values (914001, 1, 1, 2, 100), (914002, 1, 1, 5, 200)
+            """);
+        addPayment(914011, OWNER, "order", 914001, "paid", "2041-04-01 00:00:00");
+        addPayment(914012, OWNER, "order", 914002, "paid", "2041-04-01 00:00:00");
+        addPayment(914013, OWNER, "monthly_charge", 914001, "paid", "2041-04-01 00:00:00");
+        var history = new MyPaymentController(amounts, payments, orders);
+        var owner = new AuthUser(OWNER, "tenant");
+        var rows = history.getMyPayments(owner, null, 2041, 4, 1, 10).getData().content();
+        assertThat(rows).extracting(row -> row.getOrderItems().size()).containsExactly(0, 0, 1);
+        assertThat(history.getMyPaymentDetail(owner, 914011).getData().getOrderItems())
+            .extracting(MyPaymentResponse.OrderItemInfo::getQuantity).containsExactly(2);
+        assertThat(history.getMyPaymentDetail(owner, 914012).getData().getOrderItems()).isEmpty();
+    }
+
+    @Test
+    void monthlyStatementIncludesLaterPagesButOnlyOwnedMatchingRowsWithinThePaymentMonth() {
+        for (int index = 0; index < 11; index++) {
+            addPayment(915000 + index, OWNER, "order", index + 1, "paid", "2041-07-31 23:59:59");
+        }
+        addPayment(915011, OWNER, "order", 12, "paid", "2041-06-30 23:59:59");
+        addPayment(915012, OWNER, "order", 13, "paid", "2041-07-01 00:00:00");
+        addPayment(915013, OWNER, "monthly_charge", 14, "cancelled", "2041-07-01 00:00:00");
+        addPayment(915014, OTHER, "order", 15, "paid", "2041-07-15 00:00:00");
+        jdbc.update("update payment set captured_price=10000 where payment_id between 915000 and 915014");
+        jdbc.update("update payment set paid_at='2041-07-01 00:00:00' where payment_id=915011");
+        jdbc.update("update payment set paid_at='2041-08-01 00:00:00' where payment_id=915012");
+        jdbc.update("update payment set currency='USD' where payment_id=915013");
+        jdbc.update("""
+            insert into payment_refund (payment_id, refund_price, refund_st) values
+                (915000, 5000, 'done'), (915000, 3000, 'requested'), (915011, 10000, 'done')
+            """);
+        var month = YearMonth.of(2041, 7);
+        var orders = statements.read(OWNER, month, "order");
+        assertThat(orders.payments()).hasSize(12);
+        assertThat(orders.payments().getFirst().paymentId()).isEqualTo(915011);
+        assertThat(orders.payments().getFirst().netPaid()).isEqualTo("0");
+        assertThat(orders.payments().getLast().netPaid()).isEqualTo("5000");
+        assertThat(orders.totals()).containsExactly(new MonthlyTotal("KRW", "120000", "15000", "105000", 0));
+        var all = statements.read(OWNER, month, null);
+        assertThat(all.payments()).hasSize(13);
+        assertThat(all.payments().getFirst().netPaid()).isNull();
+        assertThat(all.totals()).containsExactly(orders.totals().getFirst(), new MonthlyTotal("USD", "10000", null, null, 1));
+        assertThatThrownBy(() -> statements.read(OTHER, month, "monthly_charge"))
+            .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_NOT_FOUND));
     }
 
     private void assertRejected(String user, Map<String, Object> slots, ErrorCode expected) {

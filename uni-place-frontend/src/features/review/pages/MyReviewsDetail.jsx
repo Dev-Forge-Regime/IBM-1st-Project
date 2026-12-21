@@ -1,8 +1,11 @@
 // features/review/pages/MyReviewsDetail.jsx
-import React, { useState, useCallback } from 'react';
+import React, { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { useReviewDetail, useReviewActions } from '../hooks/useReviews';
-import { reviewApi } from '../api/reviewApi';
+import {
+  useReviewDetail,
+  useReviewActions,
+  useReviewLike,
+} from '../hooks/useReviews';
 import { useAuth } from '../../user/hooks/useAuth';
 import { adminApi } from '../../admin/api/adminApi';
 import UserStatusModal from '../../user/components/UserStatusModal';
@@ -139,57 +142,43 @@ function Lightbox({ images, index, onClose }) {
 
 export default function MyReviewsDetail() {
   const { reviewId } = useParams();
+  const { user, loading } = useAuth();
+  if (loading) return null;
+  return (
+    <ReviewDetail
+      key={JSON.stringify([reviewId, user?.userId, user?.userRole])}
+      reviewId={Number(reviewId)}
+      user={user}
+    />
+  );
+}
+
+function ReviewDetail({ reviewId, user }) {
   const navigate = useNavigate();
-  const { user } = useAuth();
-  const { review, loading, error } = useReviewDetail(Number(reviewId));
-  const { remove, submitting } = useReviewActions();
+  const { review, loading, error, refetch } = useReviewDetail(reviewId);
+  const { remove, submitting, error: removeError } = useReviewActions();
   const [lightbox, setLightbox] = useState(null);
   const [userStatusModalId, setUserStatusModalId] = useState(null);
   const [reviewModal, setReviewModal] = useState(null);
-  const [liked, setLiked] = useState(false);
-  const [likeCount, setLikeCount] = useState(0);
-
-  // review 로드되면 좋아요 초기값 세팅
-  React.useEffect(() => {
-    if (review) {
-      setLiked(review.likedByMe ?? false);
-      setLikeCount(review.likeCount ?? 0);
-    }
-  }, [review]);
-
-  const [likePending, setLikePending] = useState(false);
-  const handleLike = useCallback(async () => {
-    if (!user || likePending)
-      return alert(!user ? '로그인이 필요합니다.' : undefined);
-    setLikePending(true);
-    try {
-      if (liked) {
-        await reviewApi.unlikeReview(Number(reviewId));
-        setLiked(false);
-        setLikeCount((c) => Math.max(0, c - 1));
-      } else {
-        await reviewApi.likeReview(Number(reviewId));
-        setLiked(true);
-        setLikeCount((c) => c + 1);
-      }
-    } catch (e) {
-      console.warn('review like error:', e?.message);
-    } finally {
-      setLikePending(false);
-    }
-  }, [liked, likePending, reviewId, user]);
-
-  const isAdmin = String(user?.userRole ?? '').toLowerCase() === 'admin';
-  const isOwner = !!user && !!review && user.userId === review.realUserId;
+  const { liked, likeCount, likePending, likeError, handleLike } =
+    useReviewLike(review, user);
+  const canModerate =
+    String(user?.userRole ?? '').toLowerCase() === 'admin' &&
+    !!review?.realUserId;
+  const isOwner = !!user && review?.mine === true;
 
   const handleDelete = async () => {
-    if (!window.confirm('리뷰를 삭제할까요?')) return;
+    if (!isOwner || submitting || !window.confirm('리뷰를 삭제할까요?')) return;
     const ok = await remove(Number(reviewId));
     if (ok) navigate('/reviews/my', { replace: true });
   };
 
   const handleAdminDelete = async () => {
-    if (!window.confirm('관리자 권한으로 이 리뷰를 삭제할까요?')) return;
+    if (
+      !canModerate ||
+      !window.confirm('관리자 권한으로 이 리뷰를 삭제할까요?')
+    )
+      return;
     try {
       await adminApi.adminDeleteReview(Number(reviewId));
       navigate(-1);
@@ -261,7 +250,7 @@ export default function MyReviewsDetail() {
               </button>
             </>
           )}
-          {isAdmin && (
+          {canModerate && (
             <button
               type="button"
               onClick={handleAdminDelete}
@@ -284,7 +273,7 @@ export default function MyReviewsDetail() {
 
       <div className={styles.body}>
         {/* 작성자 정보 (관리자용) */}
-        {isAdmin && review?.userId && (
+        {canModerate ? (
           <div
             style={{
               marginBottom: 12,
@@ -300,7 +289,7 @@ export default function MyReviewsDetail() {
             <span style={{ fontSize: 13, color: '#555' }}>작성자:</span>
             <button
               type="button"
-              onClick={() => setUserStatusModalId(review.userId)}
+              onClick={() => setUserStatusModalId(review.realUserId)}
               style={{
                 background: 'none',
                 border: 'none',
@@ -312,9 +301,16 @@ export default function MyReviewsDetail() {
               }}
               title="회원 정보/상태 변경"
             >
-              {review.userNickname ?? review.nickname ?? review.userId}
+              {review.userId || '입주자'}
             </button>
           </div>
+        ) : (
+          <span>{review.userId || '입주자'}</span>
+        )}
+        {(likeError || removeError) && (
+          <p role="alert" className={styles.errorMsg}>
+            {likeError || removeError}
+          </p>
         )}
         <div className={styles.roomBadge}>
           <span className={styles.buildingNm}>
@@ -367,6 +363,8 @@ export default function MyReviewsDetail() {
           <button
             type="button"
             onClick={handleLike}
+            aria-pressed={liked}
+            disabled={!user || likePending}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -400,7 +398,7 @@ export default function MyReviewsDetail() {
         </p>
       </div>
 
-      {isAdmin && userStatusModalId && (
+      {canModerate && userStatusModalId && (
         <UserStatusModal
           userId={userStatusModalId}
           currentUserId={user?.userId}
@@ -408,14 +406,14 @@ export default function MyReviewsDetail() {
         />
       )}
 
-      {reviewModal && (
+      {isOwner && reviewModal && (
         <ReviewModal
           mode={reviewModal.mode}
           reviewId={reviewModal.reviewId}
           onClose={() => setReviewModal(null)}
           onSaved={() => {
             setReviewModal(null);
-            navigate('/reviews/my', { replace: true });
+            refetch();
           }}
         />
       )}

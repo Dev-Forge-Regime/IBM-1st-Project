@@ -20,7 +20,7 @@ function loadAdminHistory(adminId) {
   try {
     const all = JSON.parse(localStorage.getItem(ADMIN_HISTORY_KEY) || '{}');
     const recs = Array.isArray(all[adminId]) ? all[adminId] : [];
-    return recs.filter((m) => Date.now() - m.ts < RETENTION_DAYS * 86400000);
+    return recs.filter((m) => !m?.isAlert && Date.now() - m?.ts < RETENTION_DAYS * 86400000);
   } catch {
     return [];
   }
@@ -28,14 +28,9 @@ function loadAdminHistory(adminId) {
 function saveAdminHistory(adminId, messages) {
   try {
     const all = JSON.parse(localStorage.getItem(ADMIN_HISTORY_KEY) || '{}');
-    all[adminId] = messages;
-    localStorage.setItem(ADMIN_HISTORY_KEY, JSON.stringify(all));
-  } catch {}
-}
-function clearAdminHistory(adminId) {
-  try {
-    const all = JSON.parse(localStorage.getItem(ADMIN_HISTORY_KEY) || '{}');
-    delete all[adminId];
+    if (messages.length) all[adminId] = messages;
+    else if (Object.hasOwn(all, adminId)) delete all[adminId];
+    else return;
     localStorage.setItem(ADMIN_HISTORY_KEY, JSON.stringify(all));
   } catch {}
 }
@@ -705,9 +700,17 @@ function TypingIndicator({ label }) {
 
 // ── 메인 컴포넌트 ─────────────────────────────────────────────────────────────
 export default function AdminChatBot({ user }) {
-  const adminId = user?.userId || user?.id || 'admin';
+  const adminId = user?.userId || user?.id;
+  return adminId ? <AdminChatSession key={adminId} user={user} adminId={adminId} /> : null;
+}
+
+function AdminChatSession({ user, adminId }) {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState(() => loadAdminHistory(adminId));
+  // Stock alerts are never included in local history or the next chatbot prompt.
+  const [stockAlert, setStockAlert] = useState(null);
+  const shownDay = useRef(null);
+  const alertRequest = useRef(0);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingLabel, setLoadingLabel] = useState('');
@@ -724,48 +727,61 @@ export default function AdminChatBot({ user }) {
     messagesRef.current = messages;
   }, [messages]);
   useEffect(() => {
-    if (messages.length > 0) saveAdminHistory(adminId, messages);
+    saveAdminHistory(adminId, messages);
   }, [messages, adminId]);
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, loading]);
+  }, [messages, loading, stockAlert]);
   useEffect(() => {
     if (!open && messages.at(-1)?.role === 'assistant') setHasUnread(true);
   }, [messages, open]);
 
-  const STOCK_ALERT_KEY = `uniplace_stock_alert_seen_${adminId}`;
-  async function fetchStockAlert() {
-    try {
+  useEffect(() => {
+    if (!open) return;
+    const request = ++alertRequest.current;
+    const today = seoulDate.format(new Date());
+    const key = `uniplace_stock_alert_seen_${adminId}`;
+    let expiry;
+    async function fetchAlert() {
       const res = await api.get('/ai/admin/stock-alerts');
       const message = res?.data?.data?.alert;
-      if (!message) return;
-      const today = seoulDate.format(new Date());
-      if (localStorage.getItem(STOCK_ALERT_KEY) === today) return;
-      setMessages((p) => [
-        ...p,
-        {
-          role: 'assistant',
-          content: message,
-          buttons: [
-            {
-              label: '룸서비스 상품 관리',
-              url: '/admin/roomservice/room_products',
-              icon: '📦',
-            },
-          ],
-          ts: Date.now(),
-          isAlert: true,
-        },
-      ]);
-      setHasUnread(true);
-      localStorage.setItem(STOCK_ALERT_KEY, today);
-    } catch {}
+      const now = Date.now();
+      if (request !== alertRequest.current || today !== seoulDate.format(now)) return;
+      if (typeof message !== 'string' || !message.trim()) return;
+      try {
+        if (shownDay.current !== today && localStorage.getItem(key) === today) return;
+        localStorage.setItem(key, today);
+      } catch {
+        // Private browsing may block storage. The alert still belongs to this session.
+      }
+      shownDay.current = today;
+      setStockAlert({
+        role: 'assistant',
+        content: message,
+        buttons: [{ label: '룸서비스 상품 관리', url: '/admin/roomservice/room_products', icon: '📦' }],
+        ts: now,
+        position: messagesRef.current.length,
+      });
+      const untilSeoulMidnight = 86400000 - ((now + 9 * 3600000) % 86400000);
+      expiry = setTimeout(() => setStockAlert(null), untilSeoulMidnight);
+    }
+    fetchAlert().catch(() => {
+      if (request === alertRequest.current) setStockAlert(null);
+    });
+    return () => {
+      ++alertRequest.current;
+      clearTimeout(expiry);
+    };
+  }, [adminId, open]);
+
+  function onClose() {
+    setStockAlert(null);
+    setOpen(false);
   }
 
   function onOpen() {
     setOpen(true);
     setHasUnread(false);
-    fetchStockAlert();
     setTimeout(() => {
       textareaRef.current?.focus();
       bottomRef.current?.scrollIntoView({ behavior: 'auto' });
@@ -811,6 +827,10 @@ export default function AdminChatBot({ user }) {
         ]);
         setRetryPrompt('');
       } catch (e) {
+        if ([401, 403].includes(e?.response?.status)) {
+          ++alertRequest.current;
+          setStockAlert(null);
+        }
         setError(e);
       } finally {
         setLoading(false);
@@ -822,11 +842,16 @@ export default function AdminChatBot({ user }) {
   );
 
   const clear = useCallback(() => {
-    clearAdminHistory(adminId);
+    ++alertRequest.current;
+    shownDay.current = null;
+    setStockAlert(null);
     setMessages([]);
     setError(null);
-  }, [adminId]);
+  }, []);
 
+  const visibleMessages = stockAlert
+    ? [...messages.slice(0, stockAlert.position), stockAlert, ...messages.slice(stockAlert.position)]
+    : messages;
   const quickQuestions = QUICK_QUESTIONS?.admin || [
     '미납 현황 요약해줘',
     '이번 달 룸서비스 매출 알려줘',
@@ -841,7 +866,7 @@ export default function AdminChatBot({ user }) {
       {/* 플로팅 버튼 */}
       <button
         className={open ? styles.fabOpen : styles.fab}
-        onClick={open ? () => setOpen(false) : onOpen}
+        onClick={open ? onClose : onOpen}
         aria-label={open ? '챗봇 닫기' : '관리자 AI 챗봇'}
         title="관리자 AI 챗봇"
         style={
@@ -971,7 +996,7 @@ export default function AdminChatBot({ user }) {
               </button>
               <button
                 className={styles.iconBtn}
-                onClick={() => setOpen(false)}
+                onClick={onClose}
                 title="닫기"
               >
                 <svg
@@ -992,7 +1017,7 @@ export default function AdminChatBot({ user }) {
 
           {/* 메시지 */}
           <div className={styles.body}>
-            {messages.length === 0 ? (
+            {visibleMessages.length === 0 ? (
               <div className={styles.welcome}>
                 <span className={styles.welcomeEmoji}>⚙️</span>
                 <p className={styles.welcomeTitle}>관리자 AI 어시스턴트</p>
@@ -1009,7 +1034,7 @@ export default function AdminChatBot({ user }) {
                 </div>
               </div>
             ) : (
-              messages.map((msg, i) => (
+              visibleMessages.map((msg, i) => (
                 <AdminMessageBubble key={`${msg.ts}-${i}`} msg={msg} />
               ))
             )}
@@ -1035,7 +1060,7 @@ export default function AdminChatBot({ user }) {
           </div>
 
           {/* 빠른 질문 */}
-          {messages.length === 0 && (
+          {visibleMessages.length === 0 && (
             <div className={styles.quickChips}>
               {quickQuestions.map((q) => (
                 <button
