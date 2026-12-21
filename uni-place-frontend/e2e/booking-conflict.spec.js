@@ -1402,6 +1402,51 @@ test('home cards link to an anonymous thread without exposing the owner @contrac
   }
 });
 
+test('an urgent complaint reaches the administrator inbox once without exposing the sender @contracts', async ({ page, browser }) => {
+  const admin = await browser.newPage();
+  try {
+    const [tenantToken, adminToken] = await Promise.all([login(page, 'booking-a'), login(admin, 'booking-admin')]);
+    const tenant = { Authorization: 'Bearer ' + tenantToken };
+    const title = '주방 안전 신고';
+    const response = await page.request.post(origin + '/api/complains', {
+      headers: tenant,
+      data: { code: 'COMP_SAFETY', compTitle: title, compCtnt: '복도에서 가스 냄새가 납니다.' },
+    });
+    expect(response.ok()).toBeTruthy();
+    const { compId } = (await response.json()).data;
+    const path = '/admin/support/complain/' + compId;
+    const notices = async () => {
+      const unread = await admin.request.get(origin + '/api/notifications/unread', {
+        headers: { Authorization: 'Bearer ' + adminToken }, params: { size: 100 },
+      });
+      expect(unread.ok()).toBeTruthy();
+      return (await unread.json()).data.notifications.content.filter(item => item.urlPath === path);
+    };
+    await expect.poll(notices, { timeout: 15000 }).toHaveLength(1);
+    const [notice] = await notices();
+    expect(notice.code).toBe('COMP_URGENT');
+    expect(notice.targetId).toBe(compId);
+    expect(notice.senderId).toBeFalsy();
+    expect(notice.message).not.toMatch(/booking-a|userId|compId|가스|주방/);
+
+    const own = await page.request.get(origin + '/api/complains/' + compId, { headers: tenant });
+    expect(own.ok()).toBeTruthy();
+    const detail = (await own.json()).data;
+    expect(detail.importance).toBeFalsy();
+    expect(detail.aiReason).toBeFalsy();
+
+    await admin.getByRole('button', { name: '알림', exact: true }).click();
+    await admin.getByRole('button', { name: /알림 전체 보기/ }).click();
+    await admin.getByText('긴급 민원이 접수되었습니다. 즉시 확인해 주세요.', { exact: true }).first().click();
+    await expect(admin).toHaveURL(origin + path);
+    await expect(admin.getByText('알림 전체보기', { exact: true })).not.toBeVisible();
+    await expect(admin.getByText(title, { exact: true })).toBeVisible();
+    await expect(admin.getByText(/중요도: 긴급/)).toBeVisible();
+  } finally {
+    await admin.close();
+  }
+});
+
 test('the author and current administrator can open a private question photo after an upload retry @contracts', async ({ page, browser }) => {
   const admin = await browser.newPage();
   const reader = await browser.newPage();

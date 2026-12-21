@@ -33,31 +33,28 @@ public class NotificationServiceImpl implements NotificationService {
 
     @Override
     public NotificationListResponse my(String userId, Pageable pageable) {
-        Page<Notification> page = notificationRepository.findByReceiverIdOrderByCreatedAtDesc(userId, pageable);
+        Page<Notification> page = notificationRepository.visible(userId, false, pageable);
         Page<NotificationResponse> mapped = page.map(NotificationResponse::from);
 
-        long unread = notificationRepository.countByReceiverIdAndIsRead(userId, "N");
+        long unread = notificationRepository.unreadCount(userId);
         return NotificationListResponse.of(PageResponse.of(mapped), unread);
     }
 
     @Override
     public NotificationListResponse myUnread(String userId, Pageable pageable) {
-        Page<Notification> page = notificationRepository.findByReceiverIdAndIsReadOrderByCreatedAtDesc(userId, "N", pageable);
+        Page<Notification> page = notificationRepository.visible(userId, true, pageable);
         Page<NotificationResponse> mapped = page.map(NotificationResponse::from);
 
-        long unread = notificationRepository.countByReceiverIdAndIsRead(userId, "N");
+        long unread = page.getTotalElements();
         return NotificationListResponse.of(PageResponse.of(mapped), unread);
     }
 
     @Override
     @Transactional
     public void markRead(String userId, Integer notificationId) {
-        Notification n = notificationRepository.findById(notificationId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOTIFICATION_NOT_FOUND));
-
-        if (!userId.equals(n.getReceiverId())) {
-            throw new BusinessException(ErrorCode.NOTIFICATION_ACCESS_DENIED);
-        }
+        Notification n = notificationRepository.visibleById(userId, notificationId)
+                .orElseThrow(() -> new BusinessException(notificationRepository.existsById(notificationId)
+                        ? ErrorCode.NOTIFICATION_ACCESS_DENIED : ErrorCode.NOTIFICATION_NOT_FOUND));
 
         n.markRead();
     }
