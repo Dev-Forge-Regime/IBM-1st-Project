@@ -1,6 +1,7 @@
 // features/payment/pages/MyPaymentHistory.jsx
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { formatMoney } from '../../../shared/utils/formatMoney';
+import { currentSeoulMonth, SEOUL } from '../../../shared/utils/seoulMonth';
 import { documentDownloadMessage, downloadDocument, isDocumentDownload } from '../../chat/api/downloadDocument';
 import { paymentApi } from '../api/paymentApi';
 import styles from './MyPaymentHistory.module.css';
@@ -38,14 +39,18 @@ const TYPE_OPTIONS = [
   { value: 'order', label: '룸서비스' },
 ];
 
-const SEOUL = 'Asia/Seoul';
-const monthFormatter = new Intl.DateTimeFormat('ko-KR', { timeZone: SEOUL, year: 'numeric', month: 'numeric' });
 const dateParts = { timeZone: SEOUL, year: 'numeric', month: 'numeric', day: 'numeric' };
 const paymentDateFormat = new Intl.DateTimeFormat('ko-KR', { ...dateParts, hour: '2-digit', minute: '2-digit' });
 const paymentDetailDateFormat = new Intl.DateTimeFormat('ko-KR', {
   ...dateParts, hour: 'numeric', minute: '2-digit', second: '2-digit',
 });
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, i) => i + 1);
+
+function visiblePages(page, totalPages) {
+  if (totalPages <= 5) return Array.from({ length: totalPages }, (_, index) => index + 1);
+  const middle = Math.min(Math.max(page, 3), totalPages - 2);
+  return [1, middle - 1, middle, middle + 1, totalPages];
+}
 
 function formatPaymentDate(value, formatter, fallback) {
   if (typeof value !== 'string' || !value) return fallback;
@@ -56,14 +61,6 @@ function formatPaymentDate(value, formatter, fallback) {
   return Number.isFinite(timestamp) ? formatter.format(timestamp) : fallback;
 }
 
-function currentSeoulMonth() {
-  const parts = monthFormatter.formatToParts();
-  return {
-    year: Number(parts.find((part) => part.type === 'year').value),
-    month: Number(parts.find((part) => part.type === 'month').value),
-  };
-}
-
 function getPaymentAmount(payment, kind) {
   if (payment.paymentAmounts) return payment.paymentAmounts[kind];
   return kind === 'requested' ? payment.totalPrice : payment.capturedPrice;
@@ -71,6 +68,110 @@ function getPaymentAmount(payment, kind) {
 
 function getPaymentCurrency(payment) {
   return payment.paymentAmounts ? payment.paymentAmounts.currency ?? null : 'KRW';
+}
+
+function MonthlyTotals({ totals, items }) {
+  if (!Array.isArray(totals)) {
+    // Older servers only provide the current page.
+    const captured = new Map();
+    for (const payment of items) {
+      const currency = getPaymentCurrency(payment);
+      const amount = getPaymentAmount(payment, 'captured');
+      if (currency && amount != null && amount !== '' && Number.isFinite(Number(amount))) {
+        captured.set(currency, (captured.get(currency) ?? 0) + Number(amount));
+      }
+    }
+    return captured.size > 0 && (
+      <span className={styles.summaryAmount}>
+        이 페이지 실결제 합계 {Array.from(captured, ([currency, amount]) => formatMoney(amount, currency)).join(' · ')}
+      </span>
+    );
+  }
+  return totals.map(({ currency, captured, refunded, netPaid, unresolvedCount }) => (
+    <div key={currency} className={styles.currencyTotal}>
+      <dl className={styles.monthlyFigures} aria-label={`${currency} 월 합계`}>
+        <div><dt>실결제금액</dt><dd>{formatMoney(captured, currency)}</dd></div>
+        <div><dt>확정 환불액</dt><dd>{formatMoney(refunded, currency)}</dd></div>
+        <div><dt>환불 후 결제금액</dt><dd>{formatMoney(netPaid, currency)}</dd></div>
+      </dl>
+      {unresolvedCount > 0 && (
+        <p className={styles.unresolved}>금액 미확인 {unresolvedCount}건이 있어 환불액과 환불 후 합계를 표시할 수 없습니다.</p>
+      )}
+    </div>
+  ));
+}
+
+function PaymentListAmount({ payment }) {
+  const currency = getPaymentCurrency(payment);
+  const hasNet = Object.hasOwn(payment, 'netPaid');
+  const refunded = hasNet && payment.netPaid != null && Number(payment.paymentAmounts?.refunded) > 0;
+  return (
+    <span className={styles.itemAmount}>
+      {refunded && <span className={styles.itemRefund}>{Number(payment.netPaid) === 0 ? '전액 환불' : '부분 환불'}</span>}
+      {refunded ? '환불 후 ' : ''}{formatMoney(refunded ? payment.netPaid : getPaymentAmount(payment, 'captured'), currency)}
+      {hasNet && payment.netPaid == null && <span className={styles.itemRefund}>환불 후 금액 미확인</span>}
+    </span>
+  );
+}
+
+function MonthlyStatementDownload({ month, targetType }) {
+  const pending = useRef(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [count, setCount] = useState(null);
+
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function download() {
+    if (pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    setLoading(true);
+    setError('');
+    setCount(null);
+    try {
+      // Refunds can change after the list loaded. Request a fresh snapshot for every export.
+      const { data } = await paymentApi.createMonthlyStatement({ month, targetType }, request.signal);
+      if (request.signal.aborted) return;
+      const statement = data?.data;
+      if (statement?.month !== month || !Number.isInteger(statement.paymentCount) || statement.paymentCount < 1 ||
+          typeof statement.downloadUrl !== 'string' || !/^\/api\/files\/[1-9]\d*\/download$/.test(statement.downloadUrl)) {
+        setError('월별 내역을 확인하지 못했습니다. 다시 시도해 주세요.');
+        return;
+      }
+      await downloadDocument(statement.downloadUrl, request.signal);
+      if (!request.signal.aborted) setCount(statement.paymentCount);
+    } catch (e) {
+      if (request.signal.aborted) return;
+      const status = e?.response?.status;
+      if (status === 422) {
+        setError(targetType
+          ? '선택한 구분의 내역이 다운로드 한도인 2,000건을 초과했습니다.'
+          : '한 번에 최대 2,000건까지 다운로드할 수 있습니다. 결제 구분을 선택해 주세요.');
+      } else if (status === 503) {
+        setError('지금은 월별 내역을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.');
+      } else {
+        setError(documentDownloadMessage(e, '월별 내역을 다운로드하지 못했습니다. 다시 시도해 주세요.'));
+      }
+    } finally {
+      pending.current = null;
+      if (!request.signal.aborted) setLoading(false);
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className={styles.exportButton} onClick={download} disabled={loading}>
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none"
+          stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M10 2v10m-4-4 4 4 4-4M3 12v5h14v-5" />
+        </svg>
+        {loading ? '엑셀 준비 중…' : '월별 내역 엑셀 다운로드'}
+      </button>
+      {error && <p className={styles.exportError} role="alert">{error}</p>}
+      {count != null && <span className={styles.exportStatus}>결제 내역 {count}건의 다운로드를 시작했습니다.</span>}
+    </>
+  );
 }
 
 function PaymentSummaryDownload({ paymentId }) {
@@ -147,6 +248,9 @@ function PaymentDetailModal({ payment, onClose, inlineMode }) {
     ...(payment.paymentAmounts && Object.hasOwn(payment.paymentAmounts, 'refunded')
       ? [{ label: '확정 환불액', value: formatMoney(payment.paymentAmounts.refunded, currency) }]
       : []),
+    ...(Object.hasOwn(payment, 'netPaid')
+      ? [{ label: '환불 후 결제금액', value: formatMoney(payment.netPaid, currency) }]
+      : []),
     { label: '결제 수단', value: payment.provider ?? '-' },
     { label: '주문번호', value: payment.merchantUid ?? '-' },
     { label: 'PG 거래번호', value: payment.providerPaymentId ?? '-' },
@@ -160,7 +264,7 @@ function PaymentDetailModal({ payment, onClose, inlineMode }) {
     <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
       <div className={styles.modalHeader}>
         <h3 className={styles.modalTitle}>결제 상세</h3>
-        <button className={styles.modalClose} onClick={onClose}>
+        <button type="button" className={styles.modalClose} aria-label="결제 상세 닫기" onClick={onClose}>
           ✕
         </button>
       </div>
@@ -234,6 +338,7 @@ export default function MyPaymentHistory({ inlineMode = false }) {
   const SIZE = 10;
 
   const [items, setItems] = useState([]);
+  const [monthlyTotals, setMonthlyTotals] = useState(null);
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -243,15 +348,6 @@ export default function MyPaymentHistory({ inlineMode = false }) {
   const [openPaymentId, setOpenPaymentId] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const detailRequest = useRef(null);
-
-  const capturedTotals = new Map();
-  for (const payment of items) {
-    const currency = getPaymentCurrency(payment);
-    const captured = getPaymentAmount(payment, 'captured');
-    if (currency && captured != null && captured !== '' && Number.isFinite(Number(captured))) {
-      capturedTotals.set(currency, (capturedTotals.get(currency) ?? 0) + Number(captured));
-    }
-  }
 
   const closeDetail = useCallback(() => {
     detailRequest.current?.abort();
@@ -274,6 +370,7 @@ export default function MyPaymentHistory({ inlineMode = false }) {
         if (request.signal.aborted) return;
         const data = res?.data?.data ?? res?.data ?? {};
         setItems(data.content ?? []);
+        setMonthlyTotals(data.monthlyTotals ?? null);
         setTotalPages(data.totalPages ?? 1);
         setTotal(data.totalElements ?? 0);
       } catch (e) {
@@ -343,6 +440,7 @@ export default function MyPaymentHistory({ inlineMode = false }) {
 
   const isNextDisabled =
     year > today.year || (year === today.year && month >= today.month);
+  const selectedMonth = `${year}-${String(month).padStart(2, '0')}`;
 
   return (
     <div className={styles.wrap}>
@@ -366,7 +464,7 @@ export default function MyPaymentHistory({ inlineMode = false }) {
 
         {/* 월 네비게이터 */}
         <div className={styles.monthNav}>
-          <button type="button" className={styles.navBtn} onClick={prevMonth}>
+          <button type="button" aria-label="이전 달" className={styles.navBtn} onClick={prevMonth}>
             ‹
           </button>
           <div className={styles.monthSelectors}>
@@ -398,6 +496,7 @@ export default function MyPaymentHistory({ inlineMode = false }) {
           <button
             type="button"
             className={styles.navBtn}
+            aria-label="다음 달"
             onClick={nextMonth}
             disabled={isNextDisabled}
           >
@@ -407,17 +506,18 @@ export default function MyPaymentHistory({ inlineMode = false }) {
       </div>
 
       {/* ── 요약 ── */}
-      <div className={styles.summary}>
+      <div className={styles.summary} aria-live="polite" aria-busy={loading}>
         <span className={styles.summaryMonth}>
           {year}년 {month}월
         </span>
         {!loading && !error && <span className={styles.summaryCount}>총 {total}건</span>}
-        {!loading && !error && capturedTotals.size > 0 && (
-          <span className={styles.summaryAmount}>
-            이 페이지 실결제 합계&nbsp;
-            {Array.from(capturedTotals, ([currency, amount]) => formatMoney(amount, currency)).join(' · ')}
-          </span>
+        {!loading && !error && monthlyTotals?.length > 0 && (
+          <span className={styles.summaryNote}>환불은 원래 결제한 달에 반영됩니다.</span>
         )}
+        {!loading && !error && total > 0 && Array.isArray(monthlyTotals) && (
+          <MonthlyStatementDownload key={`${selectedMonth}-${targetType}`} month={selectedMonth} targetType={targetType} />
+        )}
+        {!loading && !error && <MonthlyTotals totals={monthlyTotals} items={items} />}
       </div>
 
       {/* ── 일반 모드: 오버레이 로딩 ── */}
@@ -461,9 +561,7 @@ export default function MyPaymentHistory({ inlineMode = false }) {
                     </span>
                   </span>
                   <span className={styles.itemRight}>
-                    <span className={styles.itemAmount}>
-                      {formatMoney(getPaymentAmount(p, 'captured'), getPaymentCurrency(p))}
-                    </span>
+                    <PaymentListAmount payment={p} />
                     <span
                       className={styles.itemStatus}
                       style={{ color: PAYMENT_ST_COLOR[p.paymentSt] ?? '#555' }}
@@ -489,34 +587,39 @@ export default function MyPaymentHistory({ inlineMode = false }) {
 
       {/* ── 페이지네이션 ── */}
       {!loading && !error && totalPages > 1 && (
-        <div className={styles.pagination}>
+        <nav className={styles.pagination} aria-label="결제 내역 페이지">
           <button
             type="button"
+            aria-label="이전 페이지"
             className={styles.pageBtn}
             disabled={page <= 1}
             onClick={() => setPage((p) => p - 1)}
           >
             ‹
           </button>
-          {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-            <button
-              key={p}
-              type="button"
-              className={`${styles.pageBtn} ${p === page ? styles.pageBtnActive : ''}`}
-              onClick={() => setPage(p)}
-            >
-              {p}
-            </button>
+          {visiblePages(page, totalPages).map((p, index, pages) => (
+            <React.Fragment key={p}>
+              {index > 0 && p > pages[index - 1] + 1 && <span aria-hidden="true">…</span>}
+              <button
+                type="button"
+                aria-current={p === page ? 'page' : undefined}
+                className={`${styles.pageBtn} ${p === page ? styles.pageBtnActive : ''}`}
+                onClick={() => setPage(p)}
+              >
+                {p}
+              </button>
+            </React.Fragment>
           ))}
           <button
             type="button"
+            aria-label="다음 페이지"
             className={styles.pageBtn}
             disabled={page >= totalPages}
             onClick={() => setPage((p) => p + 1)}
           >
             ›
           </button>
-        </div>
+        </nav>
       )}
 
     </div>

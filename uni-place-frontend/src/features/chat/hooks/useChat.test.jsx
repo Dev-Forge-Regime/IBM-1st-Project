@@ -7,10 +7,8 @@ vi.mock('../api/chatApi', () => ({
   loadHistory: () => [],
   saveHistory: vi.fn(),
   clearHistory: vi.fn(),
-  sendToGemini: vi.fn(),
   sendToBackend: vi.fn(),
   createOrderForm: vi.fn(),
-  SYSTEM_PROMPT: '',
 }));
 
 let recognizers;
@@ -42,7 +40,7 @@ afterEach(() => {
 });
 
 function renderChat() {
-  return renderHook(() => useChat({ useBackend: true, user: { userId: 'fixture-tenant' } }));
+  return renderHook(() => useChat({ user: { userId: 'fixture-tenant' } }));
 }
 
 function advance(milliseconds) {

@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { contractApi } from '../../contract/api/contractApi';
-import {
-  pickActiveTenantContract,
-  pickActiveTenantContracts,
-} from '../utils/tenantContract';
+import { pickActiveTenantContracts } from '../utils/tenantContract';
 
 export function useTenantContract({ autoFetch = true } = {}) {
   const [contracts, setContracts] = useState([]);
@@ -17,7 +14,7 @@ export function useTenantContract({ autoFetch = true } = {}) {
     try {
       const allContracts = await contractApi.myContracts();
       const activeContracts = pickActiveTenantContracts(allContracts);
-      const active = pickActiveTenantContract(allContracts);
+      const active = activeContracts[0] ?? null;
       setContracts(activeContracts);
       setContract(active);
       if (!active) {

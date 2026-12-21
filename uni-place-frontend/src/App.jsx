@@ -94,10 +94,6 @@ import Privacy from './shared/pages/Privacy';
 import Cookies from './shared/pages/Cookies';
 import SnsPage from './shared/pages/SnsPage';
 
-import {
-  GEMINI_API_KEY,
-  USE_BACKEND_AI,
-} from './features/chat/config/chatConfig';
 import { useAuth } from './features/user/hooks/useAuth';
 import { commerceApi } from './features/commerce/api/commerceApi';
 import {
@@ -170,6 +166,8 @@ export default function App() {
     if (!pendingPaymentId && !pendingOrderId) return;
     sessionStorage.removeItem('pending_kakao_payment_id');
     sessionStorage.removeItem('pending_kakao_order_id');
+    const outcome = new URLSearchParams(location.search).get('payment');
+    if (outcome === 'success' || outcome === 'pending') return;
     if (pendingPaymentId) {
       commerceApi
         .abandonPayment(Number(pendingPaymentId))
@@ -344,7 +342,7 @@ export default function App() {
                   element={<AdminRoomServiceOrderList />}
                 />
                 <Route path="room_products" element={<AdminProductList />} />
-                <Route index element={<Navigate to="room_orders" replace />} />
+                <Route index element={<Navigate to={{ pathname: 'room_orders', search: location.search }} replace />} />
               </Route>
 
               <Route path="support">
@@ -394,12 +392,7 @@ export default function App() {
       {chatRole === 'admin' ? (
         <AdminChatBot key={chatKey} user={user} />
       ) : (
-        <ChatBot
-          key={chatKey}
-          user={user}
-          geminiApiKey={GEMINI_API_KEY}
-          useBackend={USE_BACKEND_AI}
-        />
+        <ChatBot key={chatKey} user={user} />
       )}
     </>
   );

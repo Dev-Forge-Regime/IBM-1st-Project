@@ -50,7 +50,8 @@ public interface ProductService {
     /**
      * 빌딩별 재고 설정 (없으면 생성, 있으면 업데이트)
      */
-    ProductBuildingStockResponse upsertBuildingStock(Integer prodId, Integer buildingId, Integer stock);
+    ProductBuildingStockResponse upsertBuildingStock(Integer prodId, Integer buildingId, int stock,
+                                                     Integer expectedStock, boolean expectMissing);
 
     /**
      * 재고 차감 (주문 시 내부 호출)

@@ -25,6 +25,11 @@ spec:
           env:
             - name: TZ
               value: "Asia/Seoul"
+            - name: SPRING_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: ai-config
+                  key: SPRING_BASE_URL
             - name: PAYMENT_ORDER_OUTPUT_DIR
               value: "/var/lib/uniplace-ai/order-forms"
           envFrom:

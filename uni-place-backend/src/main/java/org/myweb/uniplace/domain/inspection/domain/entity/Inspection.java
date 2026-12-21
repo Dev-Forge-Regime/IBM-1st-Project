@@ -7,6 +7,8 @@ import org.myweb.uniplace.domain.inspection.domain.enums.InspectionStatus;
 import org.myweb.uniplace.global.common.BaseTimeEntity;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.UUID;
 
 /**
  * 점검 기록 엔티티 (inspection 테이블)
@@ -39,6 +41,9 @@ public class Inspection extends BaseTimeEntity {
     @Column(name = "space_id", nullable = false)
     private Integer spaceId;
 
+    @Column(name = "access_building_id", updatable = false)
+    private Integer accessBuildingId;
+
     /** 점검한 관리자의 user_id */
     @Column(name = "inspector_id", nullable = false, length = 50)
     private String inspectorId;
@@ -46,6 +51,11 @@ public class Inspection extends BaseTimeEntity {
     /** 이전 점검 이미지 file_id (첫 점검이면 NULL) */
     @Column(name = "before_file_id")
     private Integer beforeFileId;
+
+    /** Null is a valid fixed baseline for the first inspection in a space. */
+    @Builder.Default
+    @Column(name = "baseline_fixed", nullable = false)
+    private boolean baselineFixed = true;
 
     /** 이번 점검 이미지 file_id */
     @Column(name = "after_file_id", nullable = false)
@@ -71,4 +81,24 @@ public class Inspection extends BaseTimeEntity {
 
     @Column(name = "ai_summary", length = 1000)
     private String aiSummary;
+
+    @Column(name = "analysis_id", length = 32)
+    private String analysisId;
+
+    @Column(name = "analysis_started_at")
+    private LocalDateTime analysisStartedAt;
+
+    public void queueAnalysis() {
+        analysisId = UUID.randomUUID().toString().replace("-", "");
+        inspectionStatus = InspectionStatus.analysis_pending;
+        analysisStartedAt = null;
+        aiSummary = null;
+    }
+
+    public void cancelAnalysis(String attempt) {
+        if (inspectionStatus.active() && attempt.equals(analysisId)) {
+            inspectionStatus = InspectionStatus.analysis_cancelled;
+            analysisStartedAt = null;
+        }
+    }
 }

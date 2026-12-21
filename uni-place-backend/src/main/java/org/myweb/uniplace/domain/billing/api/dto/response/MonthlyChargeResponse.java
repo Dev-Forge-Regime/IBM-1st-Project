@@ -4,6 +4,7 @@ import lombok.Getter;
 import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 
 @Getter
 public class MonthlyChargeResponse {
@@ -15,8 +16,9 @@ public class MonthlyChargeResponse {
     private BigDecimal price;
     private String chargeSt;
     private Integer paymentId;
+    private LocalDate dueDate;
 
-    public MonthlyChargeResponse(MonthlyCharge monthlyCharge) {
+    public MonthlyChargeResponse(MonthlyCharge monthlyCharge, Integer paymentDay) {
         this.chargeId = monthlyCharge.getChargeId();
         this.contractId = monthlyCharge.getContractId();
         this.chargeType = monthlyCharge.getChargeType();
@@ -24,5 +26,6 @@ public class MonthlyChargeResponse {
         this.price = monthlyCharge.getPrice();
         this.chargeSt = monthlyCharge.getChargeSt();
         this.paymentId = monthlyCharge.getPaymentId();
+        this.dueDate = monthlyCharge.rentDueDate(paymentDay);
     }
 }

@@ -2,11 +2,18 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import { useCart } from '../hooks/useCart';
+import { commerceApi } from '../api/commerceApi';
 import { useOrderCreate } from '../hooks/useOrders';
 import { useTenantContract } from '../hooks/useTenantContract';
 import { authApi } from '../../user/api/authApi';
 import { api } from '../../../app/http/axiosInstance';
-import { commerceApi } from '../api/commerceApi';
+import {
+  checkCart,
+  checkoutStatus,
+  forgetOrderAttempt,
+  orderAttempt,
+} from '../utils/checkout';
+import { formatMoney } from '../../../shared/utils/formatMoney';
 import ConfirmModal from './components/ConfirmModal';
 import styles from './Checkout.module.css';
 import layoutStyles from '../../user/pages/MemberInfo.module.css';
@@ -15,13 +22,8 @@ import PaymentOptionPanel from '../../payment/components/PaymentOptionPanel';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import TourReservationList from '../../reservation/pages/TourReservationList';
 
-function fmt(price) {
-  return price == null ? '0' : Number(price).toLocaleString('ko-KR');
-}
-
 const ORDER_SERVICE_GOODS_ID = 1;
 const PAY_METHOD_DISPLAY_NAME = {
-  card: '카드',
   kakao: '카카오페이',
   toss: '토스페이',
   naver: '네이버페이',
@@ -30,10 +32,10 @@ const PAYMENT_OPTIONS = [
   {
     id: 'card',
     label: '카드결제',
-    description: '일반 카드 결제창으로 이동',
+    description: '준비 중',
     icon: '💳',
     tone: 'card',
-    available: true,
+    available: false,
   },
   {
     id: 'kakao',
@@ -46,7 +48,7 @@ const PAYMENT_OPTIONS = [
   {
     id: 'toss',
     label: '토스페이',
-    description: '토스페이 연동 준비 중',
+    description: '토스페이 결제창으로 이동',
     icon: '🔵',
     tone: 'toss',
     available: true,
@@ -54,7 +56,7 @@ const PAYMENT_OPTIONS = [
   {
     id: 'naver',
     label: '네이버페이',
-    description: '네이버페이 연동 준비 중',
+    description: '네이버페이 결제창으로 이동',
     icon: '🟢',
     tone: 'naver',
     available: true,
@@ -64,14 +66,14 @@ const PAYMENT_OPTIONS = [
 async function prepareEasyPay(orderId, provider) {
   try {
     const res = await api.post('/payments/prepare', {
-    serviceGoodsId: ORDER_SERVICE_GOODS_ID,
-    orderId,
-    provider,
-  });
-  const body = res?.data;
-  if (body?.success === false) {
-    throw new Error(body.message || '결제 준비에 실패했습니다.');
-  }
+      serviceGoodsId: ORDER_SERVICE_GOODS_ID,
+      orderId,
+      provider,
+    });
+    const body = res?.data;
+    if (body?.success === false) {
+      throw new Error(body.message || '결제 준비에 실패했습니다.');
+    }
     return body?.data ?? body;
   } catch (e) {
     const message =
@@ -110,16 +112,17 @@ export default function Checkout({
     error: tenantError,
   } = useTenantContract();
 
-  const { cart, clear } = useCart();
+  const { cart, loading: cartLoading, error: cartError, refetch } = useCart();
   const { createOrder } = useOrderCreate();
   const items = cart?.items ?? [];
-  const total = cart?.totalAmount ?? 0;
   const cartBuildingId = items[0]?.buildingId ?? null;
   const selectedBuildingId =
     fallbackBuildingId ??
     cartBuildingId ??
     tenantContracts[0]?.buildingId ??
     null;
+  const { total, problem } = checkCart(cart, selectedBuildingId);
+  const amountText = formatMoney(total, 'KRW', '금액 미확인');
   const selectedBuildingNm =
     fallbackBuildingNm ||
     tenantContracts.find((c) => c?.buildingId === selectedBuildingId)
@@ -145,6 +148,15 @@ export default function Checkout({
   const [methodModalOpen, setMethodModalOpen] = useState(false);
   const [methodModalError, setMethodModalError] = useState('');
   const [confirmModal, setConfirmModal] = useState(false);
+  const [recovery, setRecovery] = useState(null);
+  const attempt = useRef(null);
+  const submittingRef = useRef(false);
+  const blocked =
+    submitting ||
+    cartLoading ||
+    !!cartError ||
+    !!problem ||
+    (recovery && !recovery.retryable);
 
   useEffect(() => {
     authApi
@@ -189,7 +201,9 @@ export default function Checkout({
     }));
   };
 
+  const description = `[${form.roomNo}호] ${form.name.trim()} / ${form.phone.trim()}${form.desc.trim() ? ` / ${form.desc.trim()}` : ''}`;
   const validate = ({ requirePayMethod = true } = {}) => {
+    if (cartError || problem) return cartError || problem;
     if (tenantLoading) return '입주 계약 정보를 확인 중입니다.';
     if (!tenantContracts.length) {
       return (
@@ -211,7 +225,15 @@ export default function Checkout({
     if (!form.phone.trim()) {
       return '전화번호를 입력해주세요.';
     }
-    if (requirePayMethod && !payMethod) {
+    if (description.length > 200) {
+      return '호실, 이름, 전화번호와 요청사항을 합쳐 200자 이내로 입력해 주세요.';
+    }
+    if (
+      requirePayMethod &&
+      !PAYMENT_OPTIONS.some(
+        (option) => option.id === payMethod && option.available
+      )
+    ) {
       return '결제 수단을 선택해주세요.';
     }
     return null;
@@ -232,50 +254,91 @@ export default function Checkout({
     PAY_METHOD_DISPLAY_NAME[payMethod] || '결제수단';
   const selectedPayLabel = payMethod ? selectedPayMethodName : '선택 안됨';
 
-  const submittingRef = useRef(false);
+  const resetAttempt = () => {
+    forgetOrderAttempt(attempt.current);
+    attempt.current = null;
+    setRecovery(null);
+    setError('');
+  };
+
   const handleConfirmPay = async () => {
-    if (submittingRef.current) return;
+    if (submittingRef.current || blocked) return;
+    const validationError = validate();
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
     submittingRef.current = true;
     setSubmitting(true);
+    setRecovery(null);
     setError('');
+    let order;
     try {
-      const desc = `[${form.roomNo}호] ${form.name} / ${form.phone}${form.desc ? ` / ${form.desc}` : ''}`;
+      const entry = orderAttempt(cart.userId, payMethod, attempt.current);
+      attempt.current = entry;
+      if (entry.method !== payMethod) {
+        setRecovery({});
+        setError(
+          '이전에 요청한 결제 수단과 다릅니다. 주문 내역을 먼저 확인해 주세요.'
+        );
+        return;
+      }
       const orderItems = items.map((item) => ({
         prodId: item.prodId,
         orderQuantity: item.orderQuantity,
       }));
 
-      if (payMethod === 'card') {
-        await createOrder({
-          buildingId: selectedBuildingId,
-          roomId: selectedRoomId,
-          items: orderItems,
-          roomServiceDesc: desc,
+      order = await createOrder({
+        buildingId: selectedBuildingId,
+        roomId: selectedRoomId,
+        items: orderItems,
+        roomServiceDesc: description,
+        expectedTotalPrice: total,
+        expectedCartRevision: cart.cartRevision,
+        idempotencyKey: entry.key,
+      });
+      if (!Number.isInteger(order?.orderId) || order.orderId <= 0) {
+        throw new Error(
+          '주문 결과를 확인할 수 없습니다. 같은 내용으로 다시 시도해 주세요.'
+        );
+      }
+      const status = checkoutStatus(order);
+      if (status !== 'ordered' || Number(order.totalPrice) !== total) {
+        setRecovery({
+          orderId: order.orderId,
+          awaitingApproval: status === 'payment_pending',
         });
-        await clear();
-        go('/commerce/orders', {
-          toastMsg: '주문이 완료되었습니다. 곧 배달해드릴게요.',
-        });
-      } else if (['kakao', 'naver', 'toss'].includes(payMethod)) {
-        const order = await createOrder({
-          buildingId: selectedBuildingId,
-          roomId: selectedRoomId,
-          items: orderItems,
-          roomServiceDesc: desc,
-        });
-        const providerMap = {
-          kakao: 'KAKAO',
-          naver: 'NAVER',
-          toss: 'TOSS',
-        };
-        const provider = providerMap[payMethod];
-        if (!provider) throw new Error('지원하지 않는 결제 수단입니다.');
-        const pay = await prepareEasyPay(order.orderId, provider);
-        sessionStorage.setItem('pending_kakao_order_id', String(order.orderId));
-        const url = pay.redirectPcUrl || pay.redirectMobileUrl || pay.redirectAppUrl;
-        if (!url) throw new Error('선택한 결제수단의 결제 URL을 받지 못했습니다.');
-        await clear();
-        // 결제창 이탈(뒤로가기) 대비 — orderId + paymentId 저장
+        setError(
+          status === 'payment_pending'
+            ? '이전 주문의 결제를 확인 중입니다. 주문 내역을 확인해 주세요.'
+            : ['cancelled', 'failed'].includes(status)
+              ? '이전 주문이 취소되었거나 결제에 실패했습니다. 주문 내역을 확인해 주세요.'
+              : '이전 주문의 금액 또는 상태가 변경되었습니다. 주문 내역을 확인해 주세요.'
+        );
+        return;
+      }
+      const pay = await prepareEasyPay(order.orderId, payMethod.toUpperCase());
+      const url =
+        pay?.redirectPcUrl || pay?.redirectMobileUrl || pay?.redirectAppUrl;
+      if (!url)
+        throw new Error('선택한 결제수단의 결제 URL을 받지 못했습니다.');
+      // The payment belongs to the confirmed order. A later cart edit belongs
+      // to the next checkout and must never trigger an unconditional clear.
+      let changed = false;
+      try {
+        await commerceApi.clearCart(cart.cartRevision);
+      } catch (err) {
+        if (err.errorCode !== 'CART_CHANGED') throw err;
+        changed = true;
+      }
+      resetAttempt();
+      setRecovery({ orderId: order.orderId, awaitingApproval: true });
+      if (changed) {
+        setError(
+          '주문 후 변경된 장바구니를 그대로 두고 결제창으로 이동합니다.'
+        );
+      }
+      try {
         sessionStorage.setItem('pending_kakao_order_id', String(order.orderId));
         if (pay.paymentId) {
           sessionStorage.setItem(
@@ -283,18 +346,45 @@ export default function Checkout({
             String(pay.paymentId)
           );
         }
-        if (document.body) {
-          document.body.style.transform = '';
-          document.body.style.transformOrigin = '';
-          document.body.style.zoom = '';
-        }
-        if (document.documentElement) {
-          document.documentElement.style.zoom = '';
-        }
-        window.location.href = url;
+      } catch {
+        /* Still open the payment page when storage is unavailable. */
       }
+      if (document.body) {
+        document.body.style.transform = '';
+        document.body.style.transformOrigin = '';
+        document.body.style.zoom = '';
+      }
+      if (document.documentElement) document.documentElement.style.zoom = '';
+      window.location.href = url;
     } catch (e) {
-      setError(e.message || '결제 중 오류가 발생했습니다.');
+      if (e.errorCode === 'CART_CHANGED' && !order) {
+        resetAttempt();
+        setError(
+          '장바구니가 변경되었습니다. 최신 상품과 수량을 확인하고 다시 주문해 주세요.'
+        );
+        await refetch();
+      } else if (
+        e.errorCode === 'ORDER_SELECTION_CHANGED' ||
+        e.errorCode === 'PAYMENT_AMOUNT_TOO_LARGE'
+      ) {
+        resetAttempt();
+        setError(
+          '상품 금액이 변경되었습니다. 최신 금액을 확인하고 다시 주문해 주세요.'
+        );
+        await refetch();
+      } else if (e.errorCode === 'ORDER_REQUEST_CONFLICT') {
+        setRecovery({});
+        setError(
+          '이전 요청과 겹치거나 주문 내용이 변경되었습니다. 기존 주문 내역을 먼저 확인해 주세요.'
+        );
+      } else if (order?.orderId) {
+        setRecovery({ orderId: order.orderId, retryable: true });
+        setError(
+          `주문 #${order.orderId} · ${e.message || '결제 중 오류가 발생했습니다.'} 같은 내용으로 다시 시도하거나 주문 상세에서 상태를 확인해 주세요.`
+        );
+      } else {
+        setError(e.message || '결제 중 오류가 발생했습니다.');
+      }
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -326,12 +416,14 @@ export default function Checkout({
               <div key={item.cartItemId} className={styles.orderItem}>
                 <span className={styles.oiName}>{item.prodNm}</span>
                 <span className={styles.oiQty}>× {item.orderQuantity}</span>
-                <span className={styles.oiAmt}>{fmt(item.lineTotal)}원</span>
+                <span className={styles.oiAmt}>
+                  {formatMoney(item.lineTotal, 'KRW', '금액 미확인')}
+                </span>
               </div>
             ))}
             <div className={styles.orderTotalRow}>
               <span className={styles.oTotalLabel}>합계</span>
-              <span className={styles.oTotalAmt}>{fmt(total)}원</span>
+              <span className={styles.oTotalAmt}>{amountText}</span>
             </div>
           </div>
         </section>
@@ -425,11 +517,11 @@ export default function Checkout({
               />
             </div>
 
-            <div
-              className={styles.fieldRow}
-              style={{ alignItems: 'stretch' }}
-            >
-              <label className={styles.label} style={{ display: 'flex', alignItems: 'center' }}>
+            <div className={styles.fieldRow} style={{ alignItems: 'stretch' }}>
+              <label
+                className={styles.label}
+                style={{ display: 'flex', alignItems: 'center' }}
+              >
                 기타 요청사항
               </label>
               <textarea
@@ -456,37 +548,67 @@ export default function Checkout({
                 setMethodModalError('');
                 setMethodModalOpen(true);
               }}
-              disabled={submitting}
+              disabled={blocked}
               type="button"
             >
               <span className={styles.payEmoji}>🎛️</span>
               <div className={styles.payText}>
                 <span className={styles.payName}>결제 옵션 선택창</span>
-                <span className={styles.paySubtitle}>현재 선택: {selectedPayLabel}</span>
+                <span className={styles.paySubtitle}>
+                  현재 선택: {selectedPayLabel}
+                </span>
               </div>
             </button>
           </div>
         </section>
 
-        {error && (
-          <div className={styles.errorBox}>
-            <span>⚠️</span> {error}
+        {!cartLoading && (cartError || problem || error) && (
+          <div role="alert" className={styles.errorBox}>
+            {cartError || problem || error}
+          </div>
+        )}
+        {recovery && (
+          <div className={styles.payMethods}>
+            <button
+              type="button"
+              className={styles.payBtn}
+              onClick={() =>
+                go(
+                  recovery.orderId
+                    ? '/commerce/orders/' + recovery.orderId
+                    : '/commerce/orders'
+                )
+              }
+            >
+              {recovery.orderId ? '주문 상세 확인' : '주문 내역 확인'}
+            </button>
+            {!recovery.retryable && !recovery.awaitingApproval && (
+              <button
+                type="button"
+                className={styles.payCard}
+                onClick={() => {
+                  resetAttempt();
+                  setPayMethod(null);
+                  refetch();
+                }}
+              >
+                새 주문 시작
+              </button>
+            )}
           </div>
         )}
 
         <button
           className={`${styles.payBtn} ${payMethod === 'kakao' ? styles.payBtnKakao : ''}`}
           onClick={handleClickPay}
-          disabled={submitting || !items.length || tenantLoading}
+          disabled={blocked || tenantLoading}
           type="button"
         >
           {submitting
             ? '처리 중...'
-            : payMethod === 'card'
-              ? `💵 ${fmt(total)}원 만나서 결제로 주문하기`
-              : ['kakao', 'toss', 'naver'].includes(payMethod)
-                ? `💳 ${fmt(total)}원 ${selectedPayMethodName}로 결제하기`
-                : `${fmt(total)}원 결제 수단 선택 후 진행`}
+            : ['kakao', 'toss', 'naver'].includes(payMethod)
+              ? `💳 ${amountText} ${selectedPayMethodName}로 결제하기`
+              : `${amountText} 결제 수단 선택 후 진행`}
         </button>
       </div>
     </div>
@@ -496,17 +618,9 @@ export default function Checkout({
     <>
       {confirmModal && (
         <ConfirmModal
-          title={
-            payMethod === 'card'
-              ? '카드 결제로 주문할까요?'
-              : `${selectedPayMethodName} 결제를 진행할까요?`
-          }
-          desc={
-            payMethod === 'card'
-              ? `${selectedBuildingNm} · ${form.roomNo}호 · ${form.name} · ${fmt(total)}원\n카드로 결제됩니다.`
-              : `${selectedBuildingNm} · ${form.roomNo}호 · ${form.name} · ${fmt(total)}원\n${selectedPayMethodName} 결제창으로 이동합니다.`
-          }
-          confirmLabel={payMethod === 'card' ? '주문하기' : '결제하기'}
+          title={`${selectedPayMethodName} 결제를 진행할까요?`}
+          desc={`${selectedBuildingNm} · ${form.roomNo}호 · ${form.name} · ${amountText}\n${selectedPayMethodName} 결제창으로 이동합니다.`}
+          confirmLabel="결제하기"
           cancelLabel="다시 확인"
           danger={false}
           onConfirm={async () => {
@@ -526,7 +640,7 @@ export default function Checkout({
         <PaymentOptionPanel
           options={PAYMENT_OPTIONS}
           selectedOption={payMethod}
-          amountText={`${fmt(total)}원`}
+          amountText={amountText}
           subtitle={`${selectedBuildingNm} · ${form.roomNo || '-'}호 · ${form.name || '-'}`}
           error={methodModalError}
           onSelect={(method) => {

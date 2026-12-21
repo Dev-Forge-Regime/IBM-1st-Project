@@ -46,6 +46,8 @@ public class Reply {
     @Column(name = "anonymity", nullable = false, length = 1)
     private String anonymity;
 
+    public boolean isAnonymous() { return "Y".equalsIgnoreCase(anonymity); }
+
     @PrePersist
     public void prePersist() {
         LocalDateTime now = LocalDateTime.now();

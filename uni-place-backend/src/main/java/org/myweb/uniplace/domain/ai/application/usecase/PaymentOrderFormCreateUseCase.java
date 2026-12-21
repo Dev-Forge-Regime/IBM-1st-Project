@@ -9,7 +9,6 @@ import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.property.repository.BuildingRepository;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 @Component
 public class PaymentOrderFormCreateUseCase extends AbstractForwardUseCase {
@@ -22,7 +21,6 @@ public class PaymentOrderFormCreateUseCase extends AbstractForwardUseCase {
     }
 
     @Override
-    @Transactional(readOnly = true)
     public AiGatewayResponse execute(AiGatewayRequest request) {
         Map<String, Object> slots = new HashMap<>();
         if (request.getSlots() != null) {
@@ -53,6 +51,8 @@ public class PaymentOrderFormCreateUseCase extends AbstractForwardUseCase {
                 .prompt(request.getPrompt())
                 .slots(slots)
                 .build();
+        // Keep the building read transaction scoped to the repository. FastAPI calls
+        // back into Spring to save the notice before completing this request.
         return super.execute(enriched);
     }
 

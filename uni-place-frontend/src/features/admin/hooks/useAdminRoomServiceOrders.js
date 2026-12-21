@@ -1,43 +1,4 @@
-// src/features/admin/hooks/useAdminRoomServiceOrders.js
-//
-// 관리자 룸서비스 주문 관리 훅
-// 백엔드: AdminRoomServiceOrderController (/admin/room-services)
-//
-// ── 엔드포인트 ────────────────────────────────────────────────────────────────
-// GET   /admin/room-services              → 전체 룸서비스 주문 목록 (Page, sort: createdAt)
-// PATCH /admin/room-services/{id}/status  → 주문 상태 변경
-//                                           body: RoomServiceOrderStatusRequest = { status }
-//
-// ── 응답 구조 ─────────────────────────────────────────────────────────────────
-// RoomServiceOrderResponse:
-//   orderId: number
-//   parentOrderId: number | null   — 부모 Order ID
-//   userId: number
-//   roomId: number
-//   roomNo: string                 — 방 호실 번호
-//   totalPrice: number
-//   orderSt: string                — 주문 상태
-//   roomServiceDesc: string | null — 요청사항
-//   createdAt: string              — ISO 날짜 문자열
-//   updatedAt: string              — ISO 날짜 문자열
-//
-// ── 주문 상태 (orderSt) ────────────────────────────────────────────────────────
-// RoomServiceOrderStatusRequest.status 값은 백엔드 enum 확인 필요
-// 일반적으로: 'PENDING' | 'IN_PROGRESS' | 'DELIVERED' | 'CANCELLED'
-//
-// ── 페이지네이션 ──────────────────────────────────────────────────────────────
-// Spring Pageable: page는 0-base (첫 페이지 = 0)
-// 훅 내부에서 1-base로 변환해서 노출
-//
-// [사용 예시]
-// const { orders, pagination, loading, error, goToPage, refetch } = useAdminRoomServiceOrders();
-// goToPage(2) // 2페이지로 이동 (1-base)
-//
-// [상태 변경]
-// const { updateStatus, loading, error } = useAdminRoomServiceOrderStatus();
-// await updateStatus(orderId, { status: 'DELIVERED' });
-
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { adminApi } from '../api/adminApi';
 
 // ─── 관리자 전체 룸서비스 주문 목록 훅 ───────────────────────────────────────
@@ -45,7 +6,9 @@ export function useAdminRoomServiceOrders({
   initialPage = 1, // 1-base
   size = 20,
   sort = 'createdAt',
+  orderId = null,
 } = {}) {
+  const lastRequest = useRef(0);
   const [orders, setOrders] = useState([]);
   const [pagination, setPagination] = useState({
     currentPage: initialPage, // 1-base
@@ -61,18 +24,36 @@ export function useAdminRoomServiceOrders({
    */
   const fetchOrders = useCallback(
     async (page = initialPage) => {
+      const request = ++lastRequest.current;
       setLoading(true);
       setError(null);
       try {
-        // API 호출은 0-base
-        // 반환: Page<RoomServiceOrderResponse>
-        //   { content, totalElements, totalPages, number (0-base), size }
-        const data = await adminApi.getAllRoomServiceOrders({
-          page: page - 1, // 0-base 변환
-          size,
-          sort,
-        });
-
+        let data;
+        if (orderId === null) {
+          data = await adminApi.getAllRoomServiceOrders({
+            page: page - 1,
+            size,
+            sort,
+          });
+        } else {
+          if (
+            !Number.isInteger(orderId) ||
+            orderId < 1 ||
+            orderId > 2147483647
+          ) {
+            throw new Error('올바르지 않은 주문번호입니다.');
+          }
+          const order = await adminApi.getRoomServiceOrderById(orderId);
+          if (order?.orderId !== orderId)
+            throw new Error('해당 주문을 찾을 수 없습니다.');
+          data = {
+            content: [order],
+            totalElements: 1,
+            totalPages: 1,
+            number: 0,
+          };
+        }
+        if (request !== lastRequest.current) return;
         setOrders(data?.content ?? []);
         setPagination({
           currentPage: (data?.number ?? 0) + 1, // 0-base → 1-base
@@ -81,13 +62,22 @@ export function useAdminRoomServiceOrders({
           totalPages: data?.totalPages ?? 0,
         });
       } catch (err) {
-        setError(err?.message || '룸서비스 주문 목록을 불러오는 데 실패했습니다.');
+        if (request !== lastRequest.current) return;
+        setError(
+          err?.message || '룸서비스 주문 목록을 불러오는 데 실패했습니다.'
+        );
         setOrders([]);
+        setPagination({
+          currentPage: page,
+          size,
+          totalElements: 0,
+          totalPages: 0,
+        });
       } finally {
-        setLoading(false);
+        if (request === lastRequest.current) setLoading(false);
       }
     },
-    [initialPage, size, sort]
+    [initialPage, size, sort, orderId]
   );
 
   useEffect(() => {
@@ -111,11 +101,11 @@ export function useAdminRoomServiceOrders({
   );
 
   return {
-    orders,     // RoomServiceOrderResponse[]
+    orders, // RoomServiceOrderResponse[]
     pagination, // { currentPage(1-base), size, totalElements, totalPages }
     loading,
     error,
-    goToPage,   // goToPage(page: number) — 1-base
+    goToPage, // goToPage(page: number) — 1-base
     refetch,
   };
 }
@@ -128,8 +118,7 @@ export function useAdminRoomServiceOrderStatus() {
 
   /**
    * @param {number} orderId
-   * @param {{ status: string }} body — RoomServiceOrderStatusRequest
-   *   status: 'PENDING' | 'IN_PROGRESS' | 'DELIVERED' | 'CANCELLED' (백엔드 enum 확인)
+   * @param {{ orderSt: 'delivered' | 'cancelled' }} body — RoomServiceOrderStatusRequest
    * @returns {Promise<RoomServiceOrderResponse>}
    */
   const updateStatus = useCallback(async (orderId, body) => {
@@ -147,7 +136,7 @@ export function useAdminRoomServiceOrderStatus() {
   }, []);
 
   return {
-    updateStatus, // updateStatus(orderId, { status }) → RoomServiceOrderResponse
+    updateStatus, // updateStatus(orderId, { orderSt }) → RoomServiceOrderResponse
     loading,
     error,
   };

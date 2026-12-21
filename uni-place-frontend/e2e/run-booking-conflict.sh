@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Requires Docker, JDK 21, npm ci, Chromium and the UniPlace AI service.
+# Requires Docker, JDK 21, npm ci and Chromium. --room-service needs FastAPI callbacks through the Vite proxy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 frontend=$PWD
@@ -8,9 +8,14 @@ results=$(mktemp -d "${TMPDIR:-/tmp}/uniplace-booking.XXXXXX")
 echo "Test logs: $results"
 export AI_FASTAPI_BASE_URL=${AI_FASTAPI_BASE_URL:-http://127.0.0.1:3107}
 export AI_INTERNAL_TOKEN=booking-fixture-internal-token
-ai_filter=(--grep-invert @ai-offline)
-if [[ ${BOOKING_E2E_AI_OFFLINE:-0} == 1 ]]; then
-    ai_filter=(--grep @ai-offline)
+test_filter=(--grep-invert '@ai-offline|@room-service')
+if [[ ${1:-} == --contracts ]]; then
+    test_filter=(--grep @contracts)
+elif [[ ${1:-} == --room-service ]]; then
+    test_filter=(--grep @room-service)
+    curl --max-time 5 -fsS "$AI_FASTAPI_BASE_URL/openapi.json" -o /dev/null
+elif [[ ${BOOKING_E2E_AI_OFFLINE:-0} == 1 ]]; then
+    test_filter=(--grep @ai-offline)
 else
     curl --max-time 5 -fsS "$AI_FASTAPI_BASE_URL/openapi.json" -o /dev/null
 fi
@@ -39,24 +44,59 @@ export APP_UPLOAD_DIR="$results/uploads" SERVER_PORT=0 SERVER_ADDRESS=127.0.0.1
 jar=$(find "$backend/build/libs" -name '*.jar' ! -name '*-plain.jar' -print -quit)
 (cd "$results" && exec java -Duser.timezone=Asia/Seoul -Xmx768m -jar "$jar") >"$results/spring.log" 2>&1 &
 spring_pid=$!
-for ((i=0; i<90; i++)); do
+for ((i=0; i<240; i++)); do
     if grep -q 'Started Application in' "$results/spring.log"; then break; fi
     kill -0 "$spring_pid" || { tail -30 "$results/spring.log"; exit 1; }
     sleep 1
 done
 spring_port=$(sed -n 's/.*Tomcat started on port \([0-9]*\).*/\1/p' "$results/spring.log" | tail -1)
-test -n "$spring_port"
+if [[ -z $spring_port ]] || ! grep -q 'Started Application in' "$results/spring.log"; then
+    echo "Spring did not start within 240 seconds. See $results/spring.log" >&2
+    exit 1
+fi
 db < e2e/booking-tenants.sql
+if [[ ${1:-} == --room-service ]]; then
+    db < e2e/room-service-history.sql
+fi
 FRONTEND_PROXY_TARGET="http://127.0.0.1:$spring_port" VITE_BACKEND_BASE_URL=/api \
     node_modules/.bin/vite --host 127.0.0.1 --port 14174 --strictPort >"$results/vite.log" 2>&1 &
 vite_pid=$!
 for ((i=0; i<30; i++)); do
-    if grep -q 'Local:' "$results/vite.log"; then break; fi
+    if [[ -f $results/vite.log ]] && grep -q 'Local:' "$results/vite.log"; then break; fi
     kill -0 "$vite_pid" || { cat "$results/vite.log"; exit 1; }
     sleep 1
 done
 grep -q 'Local:' "$results/vite.log"
-node_modules/.bin/playwright test e2e/booking-conflict.spec.js --workers=1 --output="$results/playwright" "${ai_filter[@]}"
+node_modules/.bin/playwright test e2e/booking-conflict.spec.js --workers=1 --output="$results/playwright" "${test_filter[@]}"
+if [[ ${1:-} == --room-service ]]; then
+    stock=$(db -e "SELECT stock FROM product_building_stock WHERE prod_id=976890 AND building_id=1")
+    [[ $stock == 10 ]] || { echo "Unexpected room service stock: $stock"; exit 1; }
+    exit 0
+fi
+if [[ ${BOOKING_E2E_AI_OFFLINE:-0} != 1 ]]; then
+    checkout=$(db -e "SELECT o.order_st, s.order_st, o.total_price, stock.stock FROM orders o
+        LEFT JOIN room_service_order s ON s.parent_order_id=o.order_id
+        JOIN product_building_stock stock ON stock.prod_id=976890 AND stock.building_id=1
+        WHERE o.user_id='booking-cart'")
+    [[ $checkout == $'cancelled\tcancelled\t7000\t10' ]] || { echo "Unexpected checkout state: $checkout"; exit 1; }
+    echo "Verified one cancelled order and restored building stock after checkout retry."
+fi
+if [[ ${1:-} == --contracts ]]; then
+    review=$(db < ../DB/contract_rent_type_audit.sql)
+    [[ $review == *$'976801\tended\tstay\tmonthly_rent'* && $review != *'976802'* ]] || {
+        echo "The contract review query returned unexpected records"; exit 1;
+    }
+    leases=$(db -e "SELECT GROUP_CONCAT(rent_type ORDER BY contract_id) FROM contract WHERE user_id='booking-review'")
+    [[ $leases == 'stay,monthly_rent' ]] || { echo "Review changed a contract type"; exit 1; }
+    bills=$(db -e "SELECT COUNT(*), SUM(price), MIN(contract_id) FROM monthly_charge
+        WHERE contract_id IN (976801,976802) AND charge_type='rent'")
+    [[ $bills == $'1\t70000\t976802' ]] || { echo "Unexpected rent charges: $bills"; exit 1; }
+    echo "Verified both original lease types and a single 70,000 won rent invoice."
+    adjusted=$(db -e "SELECT GROUP_CONCAT(CONCAT(billing_dt,'=',price) ORDER BY billing_dt)
+        FROM monthly_charge WHERE contract_id=976803 AND charge_type='rent'")
+    [[ $adjusted == '2040-02=0,2040-03=71000' ]] || { echo "Unexpected adjusted rent: $adjusted"; exit 1; }
+    exit 0
+fi
 if [[ ${BOOKING_E2E_AI_OFFLINE:-0} == 1 ]]; then
     state=$(db -e "SELECT sr_st FROM space_reservations WHERE user_id = 'booking-dates'")
     [[ $state == cancelled ]] || { echo "Unexpected offline booking state: $state"; exit 1; }

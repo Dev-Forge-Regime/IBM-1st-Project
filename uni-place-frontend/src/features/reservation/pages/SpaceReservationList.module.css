@@ -178,6 +178,11 @@
   box-shadow: 0 6px 20px rgba(58, 46, 32, 0.09);
   transform: translateY(-1px);
 }
+.card:focus-visible,
+:is(.page, .inlineWrap) button:focus-visible {
+  outline: 2px solid #725021;
+  outline-offset: 2px;
+}
 
 .cardTop {
   display: flex;
@@ -352,4 +357,30 @@
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+@media (max-width: 600px) {
+  .inlineWrap {
+    padding: 16px 4px 8px;
+  }
+  .topRow,
+  .cardTop {
+    flex-wrap: wrap;
+  }
+  .cardList {
+    padding: 16px;
+  }
+  .inlineWrap .cardList {
+    padding-inline: 0;
+  }
+  .card {
+    padding: 14px;
+    overflow-wrap: anywhere;
+  }
+  .cardBody {
+    gap: 8px;
+  }
+  .cancelBtn {
+    min-height: 44px;
+  }
 }

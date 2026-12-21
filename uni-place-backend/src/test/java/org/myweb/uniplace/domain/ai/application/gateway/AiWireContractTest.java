@@ -29,6 +29,7 @@ import org.myweb.uniplace.domain.ai.api.dto.response.RoomSearchResponse;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.application.usecase.CommonSpaceRecommendUseCase;
+import org.myweb.uniplace.domain.ai.application.usecase.ContractAnomalyUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.ContractRenewalRecommendUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.MyTourUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.PaymentStatusUseCase;
@@ -36,6 +37,9 @@ import org.myweb.uniplace.domain.ai.application.usecase.PaymentSummaryUseCase;
 import org.myweb.uniplace.domain.ai.application.usecase.RoomAvailabilityUseCase;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
+import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
+import org.myweb.uniplace.domain.buildingaccess.BuildingAccess;
+import org.myweb.uniplace.domain.buildingaccess.BuildingStatusClient;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
@@ -292,6 +296,28 @@ class AiWireContractTest {
     }
 
     @Test
+    @EnabledIfEnvironmentVariable(named = "UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN", matches = ".+")
+    void buildingSummaryHandlesCountsAndAnOlderServiceWithoutTheEndpoint() {
+        var http = new AiClientConfig().aiRecommendationRestClient(client, properties);
+        var summaries = new BuildingStatusClient(http, System.getenv("UNIPLACE_AI_CONTRACT_INTERNAL_TOKEN"));
+        var contracts = new BuildingAccess.Counts(BuildingAccess.Scope.CONTRACT_READ, Map.of("active", 2L, "requested", 1L));
+        var paths = client.get().uri("/openapi.json").retrieve().body(JsonNode.class).path("paths");
+        if (!paths.has(BuildingStatusClient.PATH)) {
+            // During a rolling upgrade the ordinary lists must still work. The pair smoke test requires summaries.
+            assertThatThrownBy(() -> summaries.summarize(contracts)).isInstanceOfSatisfying(BusinessException.class,
+                    error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.BUILDING_SUMMARY_UNAVAILABLE));
+            return;
+        }
+        assertThat(paths.path(BuildingStatusClient.PATH).has("post")).isTrue();
+        assertThat(summaries.summarize(contracts).answer()).isEqualTo("계약 총 3건입니다. 신청 1건, 진행 중 2건입니다.");
+        var empty = new BuildingAccess.Counts(BuildingAccess.Scope.INSPECTION_READ, Map.of());
+        assertThat(summaries.summarize(empty).answer()).isEqualTo("이 건물에 조회할 점검 기록이 없습니다.");
+        assertThatThrownBy(() -> new BuildingStatusClient(http, "wrong-token").summarize(contracts))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.BUILDING_SUMMARY_UNAVAILABLE));
+    }
+
+    @Test
     void deployedOpenApiIncludesThePathsUsedBySpring() {
         var paths = client.get().uri("/openapi.json").retrieve().body(JsonNode.class).path("paths");
         for (String path : List.of(
@@ -314,12 +340,30 @@ class AiWireContractTest {
     }
 
     @Test
+    void contractRiskIgnoresCallerScoresAndHistoryEvenWhenThereAreNoContracts() {
+        var contracts = mock(ContractRepository.class);
+        var risk = new ContractAnomalyUseCase(gateway, contracts, Clock.system(SEOUL));
+        var supplied = Map.<String, Object>of("user_id", "unrelated", "contractCount", 40,
+                "pattern_score", 1.0, "items", List.of(Map.of("contract_st", "requested")));
+        assertThatThrownBy(() -> risk.execute(AiGatewayRequest.builder().intent(CONTRACT_ANOMALY_DETECTION)
+                .slots(supplied).build())).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.UNAUTHORIZED));
+        verifyNoInteractions(contracts);
+        var result = risk.execute(request(CONTRACT_ANOMALY_DETECTION, supplied));
+        verify(contracts).findTop30ByUser_UserIdOrderByCreatedAtDescContractIdDesc(USER);
+        assertThat(result.getConfidence()).isEqualTo(0.35);
+        assertThat(result.getMetadata()).containsEntry("action", "ALLOW");
+    }
+
+    @Test
     void structuredLookupsReturnSpringDataWithTheModelDisabled() {
         assertThat(gateway.execute(request(BUILDING_LIST, Map.of("items", List.of(
             Map.of("building_nm", "합성 건물 A"), Map.of("building_nm", "합성 건물 B")
         )))).getAnswer()).contains("합성 건물 A", "합성 건물 B");
-        assertThat(gateway.execute(request(REVIEW_INFO, Map.of("items", List.of(Map.of("title", "합성 후기")))))
-            .getAnswer()).contains("합성 후기");
+        assertThat(gateway.execute(request(REVIEW_INFO, Map.of("sort_by", "like_count", "items", List.of(
+            Map.of("title", "합성 후기", "building_nm", "한빛관", "room_no", 305, "rating", 4,
+                "like_count", 2, "read_count", 0, "user_id", "hidden-author")
+        )))).getAnswer()).contains("합성 후기", "한빛관 305호", "조회수: 0", "좋아요: 2").doesNotContain("hidden-author");
         assertThat(gateway.execute(request(TOUR_INFO, Map.of("items", List.of(
             Map.of("date", "2040-01-03", "start_time", "2040-01-03T10:00", "available", true)
         )))).getAnswer()).contains("2040-01-03 10:00 예약 가능");
@@ -546,7 +590,11 @@ class AiWireContractTest {
             .paymentSt("paid").paidAt(paidAt).totalPrice(new BigDecimal("2147483648"))
             .capturedPrice(BigDecimal.ZERO).build();
         when(payments.findByPaymentIdAndUserId(42, USER)).thenReturn(Optional.of(payment));
-        when(charges.findOwnedChargeStatus(75, USER)).thenReturn(Optional.of("paid"));
+        var row = mock(MonthlyChargeRepository.BillingRow.class);
+        when(row.getCharge()).thenReturn(MonthlyCharge.builder().chargeId(75).chargeType("rent")
+                .billingDt("2026-11").chargeSt("paid").build());
+        when(row.getPaymentDay()).thenReturn(31);
+        when(charges.findOwnedCharges(List.of(75), USER)).thenReturn(List.of(row));
 
         var response = AiChatResponse.from(new PaymentStatusUseCase(gateway, payments, charges, paymentAmounts).execute(
             request(PAYMENT_STATUS_SUMMARY, Map.of("paymentId", 42, "userId", "synthetic-other",
@@ -557,7 +605,7 @@ class AiWireContractTest {
         assertThat(status.path("payment_id").intValue()).isEqualTo(42);
         assertThat(status.path("payment_amounts")).isEqualTo(json.valueToTree(PaymentAmounts.from(payment, BigDecimal.ZERO)));
         assertThat(status.path("charge_status").asText()).isEqualTo("PAID");
-        assertThat(status.path("due_text").asText()).isEqualTo("N/A");
+        assertThat(status.path("due_text").asText()).isEqualTo("납부 완료");
     }
 
     @Test

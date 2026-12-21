@@ -26,5 +26,6 @@ public class ReviewCreateRequest {
     @Size(max = 3000, message = "내용은 3000자 이내로 작성해 주세요.")
     private String reviewCtnt;
 
+    @Size(max = 20)
     private String code;
 }

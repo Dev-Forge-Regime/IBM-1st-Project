@@ -11,6 +11,9 @@ FROM (SELECT 'booking-a' id, '01000000001' tel UNION ALL SELECT 'booking-b', '01
       UNION ALL SELECT 'booking-chat-other', '01000000005'
       UNION ALL SELECT 'booking-deep', '01000000006'
       UNION ALL SELECT 'booking-filter', '01000000008'
+      UNION ALL SELECT 'booking-review', '01000000010'
+      UNION ALL SELECT 'booking-bill', '01000000011'
+      UNION ALL SELECT 'booking-cart', '01000000012'
       UNION ALL SELECT 'booking-filter-other', '01000000009') tenants;
 
 INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role, first_sign)
@@ -20,6 +23,12 @@ VALUES ('booking-admin', 'Booking admin', 'booking-admin@example.invalid',
 
 -- Synthetic identifier for comparing public and administrator property responses.
 UPDATE building SET building_lessor_rrn = '000000-1234567' WHERE building_id = 1;
+
+INSERT INTO board(board_id, board_title, user_id, board_ctnt, code, anonymity, read_count, reply_ck)
+VALUES (976811, 'Private community fixture', 'booking-a', '<strong>Anonymous post</strong>',
+        'BOARD_FREE', 'Y', 99001, 'Y');
+INSERT INTO reply(reply_id, board_id, user_id, reply_ctnt, anonymity)
+VALUES (976812, 976811, 'booking-b', 'Anonymous answer', 'Y');
 
 -- Push the contracted buildings out of the first page of the public directory.
 INSERT INTO building (building_id, building_nm, building_addr)
@@ -41,14 +50,29 @@ FROM tour_room_numbers;
 INSERT INTO rooms (room_id, building_id, room_no, floor, room_size, rent_price, room_st)
 VALUES (9250, 8050, 1, 1, 20.00, 100000, 'available');
 
+-- The same room was offered as a short stay before the current monthly lease.
+INSERT INTO contract (contract_id, user_id, room_id, contract_start, contract_end, rent_price, payment_day,
+                      rent_type, contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
+VALUES (976801, 'booking-review', 9202, '2020-02-01', '2020-02-29', 40000, 1,
+        'stay', 'ended', 'Review', '000', 'Review', 'test'),
+       (976802, 'booking-review', 9202, CURDATE(), CURDATE() + INTERVAL 15 DAY, 70000,
+        DAY(CURDATE() + INTERVAL 3 DAY), 'monthly_rent', 'active', 'Review', '000', 'Review', 'test'),
+       (976803, 'booking-bill', 9202, '2040-02-15', '2040-03-31', 70000, 31,
+        'monthly_rent', 'approved', 'Billing', '000', 'Billing', 'test');
+
 INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price, payment_day,
                       contract_st, lessor_nm, lessor_tel, lessor_addr, lessor_rrn)
 SELECT u.user_id, r.room_id, CURDATE() - INTERVAL 1 DAY, CURDATE() + INTERVAL 1 MONTH,
        100, 1, 'active', 'Test', '000', 'Test', 'test'
 FROM (SELECT 'booking-a' user_id, 1 room_num UNION ALL SELECT 'booking-b', 2
-      UNION ALL SELECT 'booking-chat', 4 UNION ALL SELECT 'booking-chat-other', 5) u
+      UNION ALL SELECT 'booking-chat', 4 UNION ALL SELECT 'booking-chat-other', 5
+      UNION ALL SELECT 'booking-cart', 6) u
 JOIN (SELECT room_id, ROW_NUMBER() OVER (ORDER BY room_id) room_num
       FROM rooms WHERE building_id = 1) r USING (room_num);
+
+INSERT INTO product(prod_id,prod_nm,prod_price,prod_stock,code,prod_desc)
+SELECT 976890, 'Room checkout fixture', 3500, 10, code, 'test' FROM product ORDER BY prod_id LIMIT 1;
+INSERT INTO product_building_stock(prod_id,building_id,stock) VALUES (976890,1,10);
 
 -- Future boundaries keep all four UI dates selectable. Other tests use their own two tenants.
 INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price, payment_day,

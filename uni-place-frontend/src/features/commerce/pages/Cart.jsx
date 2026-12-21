@@ -1,16 +1,13 @@
 // src/features/commerce/pages/Cart.jsx
 // inlineMode: MemberInfo 탭 내에서 사용 시 true
 
-import React, {
-  useState,
-  useEffect,
-  useMemo,
-  useRef,
-  useCallback,
-} from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
+import { checkCart } from '../utils/checkout';
+import { formatMoney } from '../../../shared/utils/formatMoney';
 import { useCart } from '../hooks/useCart';
+import { buildingStock, stockConflict } from '../utils/buildingStock';
 import { commerceApi } from '../api/commerceApi';
 import ConfirmModal from './components/ConfirmModal';
 import styles from './Cart.module.css';
@@ -23,27 +20,7 @@ function fmt(price) {
   return price == null ? '0' : Number(price).toLocaleString('ko-KR');
 }
 
-function extractStockMap(products, buildingId) {
-  if (!products || !buildingId) return {};
-  const m = {};
-  products.forEach((p) => {
-    const stock =
-      p.buildingStocks?.[Number(buildingId)] ??
-      p.buildingStocks?.[buildingId] ??
-      null;
-    m[p.prodId] = stock;
-  });
-  return m;
-}
-
-function CartItemRow({
-  item,
-  stock,
-  applying,
-  onChangeQty,
-  onRemove,
-  actionLoading,
-}) {
+function CartItemRow({ item, stock, onChangeQty, onRemove, actionLoading }) {
   const localQty = item.orderQuantity;
   const [inputStr, setInputStr] = useState(String(localQty));
   const isFocused = useRef(false);
@@ -51,8 +28,8 @@ function CartItemRow({
     if (!isFocused.current) setInputStr(String(localQty));
   }, [localQty]);
 
-  const maxQty = stock != null ? stock : 9999;
-  const atMax = stock != null && localQty >= stock;
+  const maxQty = stock ?? 0;
+  const atMax = localQty >= maxQty;
   const lineTotal = Number(item.orderPrice) * localQty;
 
   const setQty = (v) => {
@@ -69,13 +46,14 @@ function CartItemRow({
         {stock != null && stock > 0 && stock <= 5 && (
           <span className={styles.stockWarn}>재고 {stock}개 남음</span>
         )}
+        {stock === null && <span className={styles.stockOut}>판매 중단</span>}
         {stock === 0 && <span className={styles.stockOut}>품절</span>}
       </div>
       <div className={styles.qtyWrap}>
         <button
           className={styles.qtyBtn}
           onClick={() => setQty(localQty - 1)}
-          disabled={actionLoading || applying || localQty <= 1}
+          disabled={actionLoading || !maxQty || localQty <= 1}
         >
           −
         </button>
@@ -102,7 +80,7 @@ function CartItemRow({
           onKeyDown={(e) => {
             if (e.key === 'Enter') e.target.blur();
           }}
-          disabled={actionLoading || applying || stock === 0}
+          disabled={actionLoading || !maxQty}
         />
         <button
           className={styles.qtyBtn}
@@ -113,7 +91,7 @@ function CartItemRow({
             }
             setQty(localQty + 1);
           }}
-          disabled={actionLoading || applying || atMax || stock === 0}
+          disabled={actionLoading || atMax}
         >
           +
         </button>
@@ -122,7 +100,7 @@ function CartItemRow({
       <button
         className={styles.removeBtn}
         onClick={() => onRemove(item)}
-        disabled={actionLoading || applying}
+        disabled={actionLoading}
       >
         ✕
       </button>
@@ -146,54 +124,66 @@ export default function Cart({
     else navigate(path, state ? { state } : undefined);
   };
 
-  const selectedBuildingId =
-    propBuildingId ?? location.state?.selectedBuildingId ?? null;
-  const selectedBuildingNm =
-    propBuildingNm ?? location.state?.selectedBuildingNm ?? '';
-
-  const { cart, loading, error, actionLoading, updateItem, removeItem, clear } =
-    useCart();
+  const {
+    cart,
+    loading,
+    error,
+    actionLoading,
+    updateItem,
+    removeItem,
+    clear,
+    refetch,
+  } = useCart();
   const items = useMemo(() => cart?.items ?? [], [cart]);
+  const routeBuildingId = propBuildingId ?? location.state?.selectedBuildingId;
+  const selectedBuildingId = items[0]?.buildingId ?? routeBuildingId ?? null;
+  const selectedBuildingNm =
+    routeBuildingId === selectedBuildingId
+      ? (propBuildingNm ?? location.state?.selectedBuildingNm ?? '')
+      : '';
 
-  const [stockMap, setStockMap] = useState({});
-  const [stockLoading, setStockLoading] = useState(false);
-
-  const loadStockMap = useCallback((buildingId) => {
-    if (!buildingId) return;
-    setStockLoading(true);
-    commerceApi
-      .getProducts()
-      .then((data) => setStockMap(extractStockMap(data ?? [], buildingId)))
-      .catch(() => setStockMap({}))
-      .finally(() => setStockLoading(false));
-  }, []);
+  const [stockMap, setStockMap] = useState(null);
+  const [stockError, setStockError] = useState(false);
+  const [stockRetry, setStockRetry] = useState(0);
+  const retryStock = () => setStockRetry((n) => n + 1);
+  const stockLoading =
+    !!selectedBuildingId && items.length > 0 && !stockMap && !stockError;
 
   useEffect(() => {
-    loadStockMap(selectedBuildingId);
-  }, [selectedBuildingId, loadStockMap]);
+    if (!selectedBuildingId) return;
+    let stale = false;
+    setStockMap(null);
+    setStockError(false);
+    commerceApi
+      .getProducts()
+      .then((products) => {
+        if (stale) return;
+        setStockMap(
+          Object.fromEntries(
+            products.map((p) => [
+              p.prodId,
+              buildingStock(p, selectedBuildingId),
+            ])
+          )
+        );
+      })
+      .catch(() => {
+        if (!stale) setStockError(true);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [selectedBuildingId, stockRetry]);
 
-  // 10초마다 자동 새로고침
-
-  const [applyingId, setApplyingId] = useState(null);
-
-  const handleChangeQty = useCallback(
-    async (item, newQty) => {
-      const stock = stockMap[item.prodId] ?? null;
-      if (stock !== null && newQty > stock) {
-        alert(`[${item.prodNm}] 재고 초과입니다. (재고: ${stock}개)`);
-        return;
-      }
-      setApplyingId(item.cartItemId);
-      try {
-        await updateItem(item.cartItemId, { quantity: newQty });
-      } catch (e) {
-        alert(e.message || '수량 변경에 실패했습니다.');
-      } finally {
-        setApplyingId(null);
-      }
-    },
-    [stockMap, updateItem]
-  );
+  const handleChangeQty = async (item, newQty) => {
+    if (!stockMap?.[item.prodId] || newQty > stockMap[item.prodId]) return;
+    try {
+      await updateItem(item.cartItemId, { quantity: newQty });
+    } catch (e) {
+      if (stockConflict(e) || e.errorCode === 'CART_CHANGED') retryStock();
+      alert(e.message || '수량 변경에 실패했습니다.');
+    }
+  };
 
   const [modal, setModal] = useState(null);
   const handleRemove = (item) =>
@@ -222,16 +212,14 @@ export default function Cart({
     go('/commerce/checkout', { selectedBuildingId, selectedBuildingNm });
   };
 
-  const { localTotalQty, localTotalAmt } = useMemo(() => {
-    let qty = 0,
-      amt = 0;
-    items.forEach((i) => {
-      const q = i.orderQuantity;
-      qty += q;
-      amt += Number(i.orderPrice) * q;
-    });
-    return { localTotalQty: qty, localTotalAmt: amt };
-  }, [items]);
+  const localTotalQty = items.reduce(
+    (sum, item) => sum + Number(item.orderQuantity),
+    0
+  );
+  const { total, problem } = checkCart(cart, selectedBuildingId);
+  const insufficientStock =
+    stockMap &&
+    items.some((item) => item.orderQuantity > (stockMap[item.prodId] ?? 0));
 
   const inner = (
     <div>
@@ -266,8 +254,12 @@ export default function Cart({
           <span className={styles.spin} />
         </div>
       )}
-      {error && <p className={styles.errMsg}>{error}</p>}
-      {!loading && items.length === 0 && (
+      {error && (
+        <div className={styles.errMsg} role="alert">
+          {error} <button onClick={refetch}>장바구니 다시 조회</button>
+        </div>
+      )}
+      {!loading && !error && items.length === 0 && (
         <div className={styles.empty}>
           <div className={styles.emptyIcon}>🛒</div>
           <p className={styles.emptyText}>장바구니가 비어 있어요</p>
@@ -286,8 +278,7 @@ export default function Cart({
               <CartItemRow
                 key={item.cartItemId}
                 item={item}
-                stock={stockMap[item.prodId] ?? null}
-                applying={applyingId === item.cartItemId}
+                stock={stockMap ? (stockMap[item.prodId] ?? null) : undefined}
                 onChangeQty={handleChangeQty}
                 onRemove={handleRemove}
                 actionLoading={actionLoading}
@@ -296,12 +287,34 @@ export default function Cart({
           </div>
           <div className={styles.totalBox}>
             <span className={styles.totalLabel}>총 {localTotalQty}개</span>
-            <span className={styles.totalAmt}>{fmt(localTotalAmt)}원</span>
+            <span className={styles.totalAmt}>
+              {formatMoney(total, 'KRW', '금액 미확인')}
+            </span>
           </div>
+          {problem && (
+            <p className={styles.errMsg} role="alert">
+              {problem}
+            </p>
+          )}
+          {!problem && (stockError || insufficientStock) && (
+            <div className={styles.errMsg} role="alert">
+              {stockError
+                ? '재고를 확인하지 못했습니다.'
+                : '주문 가능한 재고가 부족합니다. 수량을 줄이거나 상품을 삭제해 주세요.'}
+              <button onClick={retryStock}>재고 다시 조회</button>
+            </div>
+          )}
           <button
             className={styles.nextBtn}
             onClick={handleGoCheckout}
-            disabled={actionLoading || !!applyingId}
+            disabled={
+              !!problem ||
+              actionLoading ||
+              loading ||
+              stockLoading ||
+              stockError ||
+              insufficientStock
+            }
           >
             주문 정보 입력 →
           </button>
@@ -317,8 +330,14 @@ export default function Cart({
           title={modal.title}
           desc={modal.desc}
           onConfirm={async () => {
-            await modal.onConfirm();
-            setModal(null);
+            try {
+              await modal.onConfirm();
+            } catch (err) {
+              if (err.errorCode === 'CART_CHANGED') retryStock();
+              alert(err.message || '장바구니를 변경하지 못했습니다.');
+            } finally {
+              setModal(null);
+            }
           }}
           onCancel={() => setModal(null)}
         />

@@ -80,6 +80,9 @@ function buildQuery(params = {}) {
 }
 
 export const propertyApi = {
+  getWeather: (nx, ny, signal) =>
+    request(`/buildings/weather${buildQuery({ nx, ny })}`, { signal }),
+
   // ===== BuildingController (/buildings) =====
 
   /**

@@ -1,7 +1,12 @@
 // 경로: org/myweb/uniplace/domain/review/repository/ReviewRepository.java
 package org.myweb.uniplace.domain.review.repository;
 
+import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
+
+import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
+import org.myweb.uniplace.domain.review.api.dto.response.ReviewRoomOption;
 
 import org.myweb.uniplace.domain.review.domain.entity.Review;
 import org.springframework.data.domain.Page;
@@ -29,34 +34,31 @@ public interface ReviewRepository extends JpaRepository<Review, Integer> {
     /** 방별 리뷰 수 */
     long countByRoomId(Integer roomId);
 
-    /** 중복 작성 체크 */
-    boolean existsByUserIdAndRoomId(String userId, Integer roomId);
+    // 계약 갱신이나 재입주 이력이 있어도 방마다 한 행만 반환한다.
+    @Query("""
+        select new org.myweb.uniplace.domain.review.api.dto.response.ReviewRoomOption(
+            rm.roomId, b.buildingNm, rm.roomNo, review.reviewId)
+          from Room rm
+          join rm.building b
+          left join Review review on review.roomId = rm.roomId and review.userId = :userId
+         where rm.deleteYn = 'N' and b.deleteYn = 'N'
+           and (:roomId is null or rm.roomId = :roomId)
+           and exists (select 1 from Contract c
+                        where c.user.userId = :userId
+                          and c.room.roomId = rm.roomId
+                          and c.contractStart <= :today
+                          and c.contractSt in :statuses)
+         order by b.buildingNm, rm.roomNo, rm.roomId
+        """)
+    List<ReviewRoomOption> findReviewRooms(@Param("userId") String userId, @Param("roomId") Integer roomId,
+            @Param("today") LocalDate today, @Param("statuses") List<ContractStatus> statuses);
 
     /** 조회수 1 증가 */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update Review r set r.readCount = r.readCount + 1 where r.reviewId = :reviewId")
     void incrementReadCount(@Param("reviewId") int reviewId);
 
-    /**
-     * AI 챗봇용 필터 + 정렬 검색.
-     * - roomId, buildingNm, minRating, maxRating 조건 지원
-     * - Pageable 로 sort_by / sort_order / limit 제어
-     */
-    @Query("""
-        select r from Review r
-         join Room rm on rm.roomId = r.roomId
-         join rm.building b
-         where (:roomId     is null or r.roomId  = :roomId)
-           and (:minRating  is null or r.rating >= :minRating)
-           and (:maxRating  is null or r.rating <= :maxRating)
-           and (:buildingNm is null or :buildingNm = ''
-                or lower(b.buildingNm) like lower(concat('%', :buildingNm, '%')))
-    """)
-    Page<Review> searchWithFilters(
-            @Param("roomId")     Integer roomId,
-            @Param("minRating")  Integer minRating,
-            @Param("maxRating")  Integer maxRating,
-            @Param("buildingNm") String  buildingNm,
-            Pageable pageable
-    );
+    @Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from Review r where r.reviewId = :id")
+    Optional<Review> findForUpdate(@Param("id") int id);
 }

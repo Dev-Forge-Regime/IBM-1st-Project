@@ -2,6 +2,9 @@ package org.myweb.uniplace.domain.ai.application.tool;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
+import org.myweb.uniplace.domain.contract.domain.RentDueDates;
+import org.myweb.uniplace.domain.user.domain.entity.User;
 import org.myweb.uniplace.domain.user.domain.enums.UserRole;
 import org.myweb.uniplace.domain.user.repository.UserRepository;
 import org.myweb.uniplace.domain.property.repository.RoomRepository;
@@ -58,6 +61,7 @@ public class AiToolExecutor {
                 case "query_database"              -> executePublicSql(args);
                 case "query_database_admin"        -> executeAdminSql(args, userId);   // AI 내부 집계용: requiresAuth 우회, userId 필요
                 case "query_my_data"               -> executePrivateSql(args, userId);
+                case "recommend_room_service"      -> recommendRoomService(args, userId);
                 case "get_tour_available_slots"    -> getTourSlots(args);
                 case "search_community_posts"      -> rows(publicReads.searchCommunityPosts(
                                                         getString(args, "keyword"), intOr(args, "limit", 5)));
@@ -100,6 +104,12 @@ public class AiToolExecutor {
             period.plusMonths(1).atDay(1).atStartOfDay(), building, building);
         if (charges.size() > AiBillingReportQueries.MAX_ROWS || payments.size() > AiBillingReportQueries.MAX_ROWS) {
             return AiToolResponse.fail("BILLING_REPORT_TOO_LARGE");
+        }
+        for (var charge : charges) {
+            var day = (Integer) charge.remove("payment_day");
+            if (MonthlyCharge.isRentType((String) charge.get("charge_type"))) {
+                charge.put("due_date", RentDueDates.forMonth(period, day));
+            }
         }
         return AiToolResponse.ok(List.of(), Map.of("charges", convertRows(charges), "payments", convertRows(payments)));
     }
@@ -171,10 +181,18 @@ public class AiToolExecutor {
 
     // ── 개인 SQL 실행 (user_id 강제 치환) ────────────────────────────────────
 
+    private boolean activeAccount(String userId) {
+        return userId != null && !userId.isBlank() && userRepository.findById(userId).filter(User::canLogin).isPresent();
+    }
+
+    private AiToolResponse recommendRoomService(Map<String, Object> args, String userId) {
+        if (!activeAccount(userId)) return AiToolResponse.authRequired();
+        if (!args.isEmpty()) return AiToolResponse.fail("UNEXPECTED_ARGUMENTS");
+        return rows(jdbcTemplate.queryForList(AiRoomServiceQuery.AVAILABLE, userId, LocalDate.now(bookingClock), userId));
+    }
+
     private AiToolResponse executePrivateSql(Map<String, Object> args, String userId) {
-        if (userId == null || userId.isBlank()) {
-            return AiToolResponse.authRequired();
-        }
+        if (!activeAccount(userId)) return AiToolResponse.authRequired();
 
         String sql  = getString(args, "sql");
         String desc = getString(args, "description");

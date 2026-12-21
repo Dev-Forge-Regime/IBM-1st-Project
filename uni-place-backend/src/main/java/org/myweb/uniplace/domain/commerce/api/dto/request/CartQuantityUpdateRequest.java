@@ -9,4 +9,5 @@ import lombok.*;
 @Builder
 public class CartQuantityUpdateRequest {
     private Integer quantity;
+    private String expectedRevision;
 }

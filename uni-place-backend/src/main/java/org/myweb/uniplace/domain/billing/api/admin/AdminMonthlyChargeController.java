@@ -6,7 +6,6 @@ import org.myweb.uniplace.domain.billing.api.dto.request.MonthlyChargeCreateRequ
 import org.myweb.uniplace.domain.billing.api.dto.response.MonthlyChargeDetailResponse;
 import org.myweb.uniplace.domain.billing.api.dto.response.MonthlyChargeResponse;
 import org.myweb.uniplace.domain.billing.application.MonthlyChargeService;
-import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
@@ -14,7 +13,6 @@ import org.myweb.uniplace.global.response.ApiResponse;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.Comparator;
 import java.util.List;
 
 @RestController
@@ -29,14 +27,8 @@ public class AdminMonthlyChargeController {
     public ResponseEntity<ApiResponse<List<MonthlyChargeResponse>>> list(
             @RequestParam(value = "contractId", required = false) Integer contractId
     ) {
-        List<MonthlyCharge> charges = contractId == null
-                ? monthlyChargeRepository.findAll().stream()
-                .sorted(Comparator.comparing(MonthlyCharge::getChargeId).reversed())
-                .toList()
-                : monthlyChargeRepository.findByContractIdOrderByBillingDtDesc(contractId);
-
-        List<MonthlyChargeResponse> data = charges.stream()
-                .map(MonthlyChargeResponse::new)
+        List<MonthlyChargeResponse> data = monthlyChargeRepository.findAdminList(contractId).stream()
+                .map(row -> new MonthlyChargeResponse(row.getCharge(), row.getPaymentDay()))
                 .toList();
         return ResponseEntity.ok(ApiResponse.ok(data));
     }
@@ -45,10 +37,10 @@ public class AdminMonthlyChargeController {
     public ResponseEntity<ApiResponse<MonthlyChargeDetailResponse>> detail(
             @PathVariable("chargeId") Integer chargeId
     ) {
-        MonthlyCharge charge = monthlyChargeRepository.findById(chargeId)
+        var row = monthlyChargeRepository.findDetails(chargeId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.BILLING_CHARGE_NOT_FOUND));
 
-        return ResponseEntity.ok(ApiResponse.ok(new MonthlyChargeDetailResponse(charge)));
+        return ResponseEntity.ok(ApiResponse.ok(new MonthlyChargeDetailResponse(row.getCharge(), row.getPaymentDay())));
     }
 
     @PostMapping

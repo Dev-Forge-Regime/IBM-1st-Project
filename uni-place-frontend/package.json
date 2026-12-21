@@ -5,6 +5,7 @@
   "dependencies": {
     "@vladmandic/face-api": "^1.7.15",
     "axios": "^1.22.0",
+    "dompurify": "3.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-redux": "^9.3.1",

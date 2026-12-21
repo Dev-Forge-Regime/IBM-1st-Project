@@ -84,16 +84,26 @@ export const commerceApi = {
 
   getCart: () => request('/cart', { auth: true }),
 
-  addCartItem: (body) =>
-    request('/cart/items', { method: 'POST', body, auth: true }),
+  addCartItems: (body) =>
+    request('/cart/items/batch', { method: 'POST', body, auth: true }),
 
   updateCartItem: (cartItemId, body) =>
     request(`/cart/items/${cartItemId}`, { method: 'PATCH', body, auth: true }),
 
-  removeCartItem: (cartItemId) =>
-    request(`/cart/items/${cartItemId}`, { method: 'DELETE', auth: true }),
+  removeCartItem: (cartItemId, revision) =>
+    request(
+      `/cart/items/${cartItemId}?expectedRevision=${encodeURIComponent(revision)}`,
+      {
+        method: 'DELETE',
+        auth: true,
+      }
+    ),
 
-  clearCart: () => request('/cart/clear', { method: 'DELETE', auth: true }),
+  clearCart: (revision) =>
+    request(`/cart/clear?expectedRevision=${encodeURIComponent(revision)}`, {
+      method: 'DELETE',
+      auth: true,
+    }),
 
   // ===== OrderController (/orders) 관련 API =====
 

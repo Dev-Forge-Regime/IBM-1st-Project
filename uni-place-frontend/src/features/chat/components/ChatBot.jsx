@@ -213,6 +213,9 @@ function ActionButtons({ buttons, onAction, allMessages, buttonMessage }) {
               } else if (pathOnly === '/spaces') {
                 if (onAction) onAction(null, { type: 'space_list' });
               } else {
+                if (pathOnly === '/me' && urlParams.get('tab') === 'roomservice') {
+                  onAction?.(null, { type: 'room_service' });
+                }
                 navigate(normalizedUrl);
               }
             }}
@@ -353,7 +356,7 @@ function ModeBanner({ mode, listening, onExit }) {
   );
 }
 
-export default function ChatBot({ user, geminiApiKey, useBackend }) {
+export default function ChatBot({ user }) {
   var openState = React.useState(false);
   var open = openState[0];
   var setOpen = openState[1];
@@ -393,11 +396,7 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
   var textareaRef = useRef(null);
   var navigate = useNavigate();
 
-  var chat = useChat({
-    user: user,
-    geminiApiKey: geminiApiKey,
-    useBackend: useBackend || false,
-  });
+  var chat = useChat({ user });
   var messages = chat.messages;
   var input = chat.input;
   var setInput = chat.setInput;
@@ -424,6 +423,13 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
     [messages, open]
   );
 
+  // Focus once when the panel mounts, before the user can move to booking fields.
+  React.useLayoutEffect(() => {
+    if (!open) return;
+    textareaRef.current?.focus();
+    bottomRef.current?.scrollIntoView?.({ behavior: 'auto' });
+  }, [open, bottomRef]);
+
   // ── 건물 상세에서 "AI에게 물어보기" 이벤트 수신 ──────────────
   React.useEffect(
     function () {
@@ -431,13 +437,8 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
         var detail = e.detail || {};
         setOpen(true);
         setHasUnread(false);
-        setTimeout(function () {
-          if (textareaRef.current) textareaRef.current.focus();
-          var nm = detail.buildingNm || '';
-          if (nm) {
-            setInput(nm + ' 건물에 대해 알려줘');
-          }
-        }, 100);
+        if (detail.buildingNm) setInput(detail.buildingNm + ' 건물에 대해 알려줘');
+        textareaRef.current?.focus();
       }
       window.addEventListener('open-chatbot', handleOpenChatbot);
       return function () {
@@ -450,11 +451,6 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
   function onOpen() {
     setOpen(true);
     setHasUnread(false);
-    setTimeout(function () {
-      if (textareaRef.current) textareaRef.current.focus();
-      if (bottomRef.current)
-        bottomRef.current.scrollIntoView({ behavior: 'auto' });
-    }, 80);
   }
 
   function onClose() {
@@ -472,6 +468,10 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
   // ── 액션 버튼 핸들러 ─────────────────────────────────────────
   function onActionClick(msg, action) {
     if (!action) return;
+    if (action.type === 'room_service') {
+      onClose();
+      return;
+    }
 
     // 기존 발주서 액션
     if (handleAction) handleAction(msg, action);
@@ -707,7 +707,7 @@ export default function ChatBot({ user, geminiApiKey, useBackend }) {
               ))}
             </div>
           )}
-          {!mode && useBackend && userRole === 'tenant' && (
+          {!mode && userRole === 'tenant' && (
             <form
               className={styles.bookingCriteria}
               aria-label="공용공간 추천 조건"

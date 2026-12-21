@@ -23,7 +23,7 @@ class PaymentOrderService {
     }
 
     void fail(Payment payment) {
-        openOrder(payment).ifPresent(Order::markFailed);
+        openOrder(payment).ifPresent(order -> orderService.failOrder(payment.getUserId(), order.getOrderId()));
     }
 
     private Optional<Order> openOrder(Payment payment) {

@@ -35,7 +35,6 @@ import org.myweb.uniplace.domain.reservation.repository.SpaceReservationReposito
 import org.myweb.uniplace.domain.file.application.FileService;
 import org.myweb.uniplace.domain.notification.application.NotificationService;
 import org.myweb.uniplace.domain.notification.domain.enums.TargetType;
-import org.myweb.uniplace.domain.property.application.SpaceServiceImpl;
 import org.myweb.uniplace.domain.reservation.api.dto.request.CreateSpaceReservationRequest;
 import org.myweb.uniplace.domain.reservation.api.dto.response.SpaceReservableResponse;
 import org.myweb.uniplace.domain.reservation.domain.enums.SpaceReservationStatus;
@@ -50,6 +49,8 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -69,7 +70,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 @DataJpaTest(showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({SpaceSlotAvailability.class, SpaceReservationServiceImpl.class, SpaceServiceImpl.class, ReservationValidator.class,
+@Import({SpaceSlotAvailability.class, SpaceReservationServiceImpl.class, ReservationValidator.class,
         SpaceReservationConflictPolicyImpl.class})
 @Testcontainers(disabledWithoutDocker = true)
 class SpaceBookingMySqlTest {
@@ -140,6 +141,44 @@ class SpaceBookingMySqlTest {
         assertThat(available()).doesNotContain(start).contains(start.plusHours(2));
         reservations.cancel(TENANT, booking.getReservationId());
         assertThat(available()).contains(start);
+    }
+
+    @Test void timetableUsesOnlyTheRequestedSpaceFieldsAndKeepsLiteralNameFilters() {
+        addContract();
+        for (int i = 0; i < 51; i++) {
+            jdbc.update("""
+                    INSERT INTO common_space (space_id,space_nm,building_id,space_capacity,space_floor)
+                    VALUES (?,?,?, ?,1)
+                    """, 81000 + i, i == 50 ? "Study_50%" : "StudyX500", building, i == 50 ? null : 6);
+        }
+        var day = start.toLocalDate();
+        var stats = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        boolean enabled = stats.isStatisticsEnabled();
+        stats.setStatisticsEnabled(true);
+        try {
+            for (int size : List.of(5, 50)) {
+                entityManager.clear();
+                long before = stats.getPrepareStatementCount();
+                var page = reservations.reservableSpaces(TENANT, building, day, "   ",
+                        PageRequest.of(0, size, Sort.Direction.DESC, "spaceId"));
+                long statements = stats.getPrepareStatementCount() - before;
+                assertThat(statements).isLessThanOrEqualTo(5L);
+                assertThat(page.getContent()).hasSize(size);
+                assertThat(page.getTotalElements()).isGreaterThan(50L);
+                var first = page.getContent().getFirst();
+                assertThat(first.getSpaceId()).isEqualTo(81050);
+                assertThat(first.getBuildingId()).isEqualTo(building);
+                assertThat(first.getSpaceCapacity()).isNull();
+                assertThat(first.getAvailableSlots()).hasSize(6);
+            }
+        } finally {
+            stats.setStatisticsEnabled(enabled);
+        }
+        var filtered = reservations.reservableSpaces(TENANT, building, day, "  stUDy_50%  ", Pageable.unpaged());
+        assertThat(filtered.getContent()).extracting(SpaceReservableResponse::getSpaceId).containsExactly(81050);
+        assertThat(reservations.reservableSpace(TENANT, building, 81050, day))
+                .usingRecursiveComparison().isEqualTo(filtered.getContent().getFirst());
+        verifyNoInteractions(files);
     }
 
     @Test void requestLookupReadsAStoredBookingWithoutRecreatingIt() {

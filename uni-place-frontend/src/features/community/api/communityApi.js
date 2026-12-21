@@ -44,9 +44,8 @@ async function parseApiResponse(res) {
 
 async function request(path, { method = 'GET', body, auth = true } = {}) {
   const headers = { 'Content-Type': 'application/json' };
-  // auth=true면 토큰 필수, auth=false여도 토큰이 있으면 포함
-  // (permitAll 엔드포인트도 토큰 있으면 백엔드가 likedByMe 등 개인화 정보를 반환)
-  const token = getAccessToken();
+  // Only request personalized fields once the current session is known.
+  const token = auth && getAccessToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const res = await fetchWithAuthRetry(
@@ -96,7 +95,7 @@ export const communityApi = {
     return request(`/boards?${qs}`, { auth });
   },
 
-  // 커뮤니티 검색 (title 또는 userId)
+  // 커뮤니티 검색 (제목 또는 닉네임)
   searchBoards: ({
     page = 1,
     size = 10,

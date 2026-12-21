@@ -34,6 +34,11 @@
 .backBtn:hover {
   background: rgba(217, 173, 91, 0.12);
 }
+.reviewLink {
+  color: #d9ad5b;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .title {
   flex: 1;
   margin: 0;

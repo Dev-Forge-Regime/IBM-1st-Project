@@ -1,9 +1,5 @@
 // src/features/support/api/supportApi.js
-import { fetchWithAuthRetry, withApiPrefix } from '../../../app/http/apiBase';
-
-function getAccessToken() {
-  return localStorage.getItem('access_token') || '';
-}
+import { fetchWithAuthRetry } from '../../../app/http/apiBase';
 
 function normalizeSupportCode(value) {
   const raw = String(value ?? '').trim();
@@ -22,17 +18,17 @@ function normalizeSupportCode(value) {
 
 async function request(
   path,
-  { method = 'GET', body, headers = {}, auth = false } = {}
+  { method = 'GET', body, headers = {}, auth = false, signal } = {}
 ) {
   const res = await fetchWithAuthRetry(
     path,
     {
       method,
+      signal,
+      cache: auth ? 'no-store' : 'default',
+      redirect: auth ? 'error' : 'follow',
       headers: {
         'Content-Type': 'application/json',
-        ...(auth && getAccessToken()
-          ? { Authorization: `Bearer ${getAccessToken()}` }
-          : {}),
         ...headers,
       },
       credentials: 'same-origin',
@@ -79,57 +75,77 @@ function buildQuery(params = {}) {
   return '?' + new URLSearchParams(entries).toString();
 }
 
-// ===== 파일 업로드 유틸 =====
-async function uploadFiles(fileParentType, fileParentId, files) {
-  const formData = new FormData();
-  formData.append('fileParentType', fileParentType);
-  formData.append('fileParentId', String(fileParentId));
-  files.forEach((f) => formData.append('files', f));
-
-  const token = localStorage.getItem('access_token') || '';
-  const res = await fetchWithAuthRetry(
-    withApiPrefix('/files'),
-    {
-      method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      body: formData,
-      credentials: 'same-origin',
-    },
-    { auth: true }
-  );
-  const payload = await res.json().catch(() => null);
-  if (!res.ok) {
-    throw new Error(payload?.message || '파일 업로드에 실패했습니다.');
-  }
-  return payload?.data ?? payload;
+// Keep bearer tokens on our own API paths. Storage and view URLs from file
+// metadata are never used as request destinations.
+function positiveId(value) {
+  if (!Number.isSafeInteger(value) || value < 1)
+    throw new Error('잘못된 파일 또는 게시글 번호입니다.');
+  return value;
 }
 
-async function getFilesByParent(fileParentType, fileParentId) {
-  const token = localStorage.getItem('access_token') || '';
+async function uploadFiles(fileParentType, fileParentId, files, signal) {
+  const formData = new FormData();
+  formData.append('fileParentType', fileParentType);
+  formData.append('fileParentId', String(positiveId(fileParentId)));
+  files.forEach((f) => formData.append('files', f));
+
   const res = await fetchWithAuthRetry(
-    withApiPrefix(
-      `/files?fileParentType=${fileParentType}&fileParentId=${fileParentId}`
-    ),
-    {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      credentials: 'same-origin',
-    },
+    '/files',
+    { method: 'POST', body: formData, signal, redirect: 'error' },
     { auth: true }
   );
   const payload = await res.json().catch(() => null);
-  if (!res.ok) return [];
-  return payload?.data ?? payload ?? [];
+  const data = payload?.data ?? payload;
+  if (
+    !res.ok ||
+    payload?.success === false ||
+    data?.files?.length !== files.length
+  ) {
+    throw new Error('사진 업로드를 확인할 수 없습니다.');
+  }
+  return data;
+}
+
+async function getFilesByParent(fileParentType, fileParentId, signal) {
+  const query = buildQuery({
+    fileParentType,
+    fileParentId: positiveId(fileParentId),
+  });
+  const files = await request(`/files${query}`, { auth: true, signal });
+  if (!Array.isArray(files)) throw new Error('첨부파일을 불러오지 못했습니다.');
+  return files.filter(
+    (file) =>
+      Number.isSafeInteger(file?.fileId) &&
+      file.fileId > 0 &&
+      (file.fileParentId == null || file.fileParentId === fileParentId) &&
+      (file.fileParentType == null || file.fileParentType === fileParentType)
+  );
+}
+
+async function getAttachment(fileId, action, signal) {
+  if (action !== 'view' && action !== 'download')
+    throw new Error('잘못된 파일 요청입니다.');
+  const res = await fetchWithAuthRetry(
+    `/files/${positiveId(fileId)}/${action}`,
+    { cache: 'no-store', redirect: 'error', signal },
+    { auth: true }
+  );
+  if (!res.ok) {
+    const error = new Error('첨부파일을 열 수 없습니다.');
+    error.status = res.status;
+    throw error;
+  }
+  const blob = await res.blob();
+  if (!blob.size || /(?:json|html|xml)/i.test(blob.type))
+    throw new Error('지원하지 않는 첨부파일입니다.');
+  return blob;
 }
 
 export const supportApi = {
   // ===== 파일 =====
   uploadFiles,
   getFilesByParent,
-  getFileViewUrl: (fileId) => withApiPrefix(`/files/${fileId}/view`),
+  getAttachment,
 
   // ===== FAQ =====
   getFaqs: (params = {}) => {
@@ -197,10 +213,13 @@ export const supportApi = {
     }
     return request(`/qna${buildQuery(merged)}`, { auth: true });
   },
-  getQnaDetail: (qnaId) => request(`/qna/${qnaId}`, { auth: true }),
-  getQnaReplies: (qnaId) => request(`/qna/${qnaId}/replies`, { auth: true }),
-  createQna: (body) =>
+  getQnaDetail: (qnaId, signal) =>
+    request(`/qna/${qnaId}`, { auth: true, signal }),
+  getQnaReplies: (qnaId, signal) =>
+    request(`/qna/${qnaId}/replies`, { auth: true, signal }),
+  createQna: (body, signal) =>
     request('/qna', {
+      signal,
       method: 'POST',
       body: { ...body, code: normalizeSupportCode(body?.code) },
       auth: true,
@@ -209,8 +228,9 @@ export const supportApi = {
     request(`/qna/${qnaId}/answer`, { method: 'POST', body, auth: true }),
   updateQnaAnswer: (qnaId, body) =>
     request(`/qna/${qnaId}/answer`, { method: 'PUT', body, auth: true }),
-  updateQna: (qnaId, body) =>
+  updateQna: (qnaId, body, signal) =>
     request(`/qna/${qnaId}`, {
+      signal,
       method: 'PUT',
       body: {
         qnaTitle: body?.qnaTitle,
@@ -239,10 +259,11 @@ export const supportApi = {
       { auth: true }
     );
   },
-  getComplainDetail: (compId) =>
-    request(`/complains/${compId}`, { auth: true }),
-  createComplain: (body) =>
+  getComplainDetail: (compId, signal) =>
+    request(`/complains/${compId}`, { auth: true, signal }),
+  createComplain: (body, signal) =>
     request('/complains', {
+      signal,
       method: 'POST',
       body: { ...body, code: normalizeSupportCode(body?.code) },
       auth: true,

@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { adminApi } from '../../api/adminApi';
+import React, { useMemo, useState } from 'react';
+import { formatMoney } from '../../../../shared/utils/formatMoney';
+import { CHARGE_LABELS } from '../../../billing/monthlyChargeStatus';
+import RentChargeDialog, { canIssueRent, OriginalContractLink } from './RentChargeDialog';
 import styles from './AdminRentManagement.module.css';
 
 const CONTRACT_FILTERS = [
@@ -7,151 +9,29 @@ const CONTRACT_FILTERS = [
   { key: 'ended', label: '종료 내역' },
 ];
 
-function parseDate(value) {
-  if (!value) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-function toMonthStart(date) {
-  return new Date(date.getFullYear(), date.getMonth(), 1);
-}
-
-function monthDiff(start, end) {
+function RentHistory({ rents }) {
+  if (!rents.length) return '–';
   return (
-    (end.getFullYear() - start.getFullYear()) * 12 +
-    (end.getMonth() - start.getMonth())
+    <details className={styles.history}>
+      <summary>청구 {rents.length}건</summary>
+      <ul>
+        {rents.map((row) => (
+          <li key={row.chargeId}>
+            <strong>{row.month ?? '청구월 미확인'} · {formatMoney(row.amount, 'KRW', '금액 미확인')}</strong>
+            <div>납부기한 {row.deadline || '미확인'} · {CHARGE_LABELS[row.statusKey]}</div>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
-function monthRangeInclusive(start, end) {
-  if (!start || !end) return 0;
-  const diff = monthDiff(toMonthStart(start), toMonthStart(end));
-  return diff >= 0 ? diff + 1 : 0;
-}
-
-function fmtDate(v) {
-  return v ? String(v).slice(0, 10) : '-';
-}
-
-function fmtMoney(v) {
-  const n = Number(v ?? 0);
-  if (!Number.isFinite(n)) return '-';
-  return n.toLocaleString('ko-KR');
-}
-
-function contractStatusKey(contractStatus) {
-  const key = String(contractStatus || '').toLowerCase();
-  if (key === 'cancelled') return 'cancelled'; // 취소된 계약은 별도 분류
-  if (key === 'active' || key === 'approved' || key === 'requested')
-    return 'active';
-  return 'ended';
-}
-
-function summarizeRow(contract, charges, now) {
-  const start = parseDate(contract?.contractStart);
-  const end = parseDate(contract?.contractEnd);
-  const totalMonths = monthRangeInclusive(start, end);
-  const scheduledRaw =
-    start && now ? monthDiff(toMonthStart(start), toMonthStart(now)) + 1 : 0;
-  const scheduledMonths = Math.max(0, Math.min(totalMonths, scheduledRaw));
-
-  const rentCharges = (Array.isArray(charges) ? charges : []).filter((c) => {
-    const type = String(c?.chargeType || '').toLowerCase();
-    return !type || type === 'rent';
-  });
-
-  const paid = rentCharges.filter(
-    (c) => String(c?.chargeSt || '').toLowerCase() === 'paid'
-  ).length;
-  const overdue = rentCharges.filter(
-    (c) => String(c?.chargeSt || '').toLowerCase() === 'overdue'
-  ).length;
-
-  let status = '완납';
-  if (overdue > 0) {
-    status = `연체(${overdue})`;
-  } else if (paid < scheduledMonths) {
-    status = `미납(${scheduledMonths - paid})`;
-  } else if (paid > scheduledMonths) {
-    status = `선납(${paid - scheduledMonths})`;
-  }
-
-  return {
-    contractId: contract.contractId,
-    buildingNm: contract.buildingNm ?? '-',
-    roomNo: contract.roomNo ?? '-',
-    tenantUserId: contract.tenantUserId ?? '-',
-    contractPeriod: `${fmtDate(contract.contractStart)} ~ ${fmtDate(
-      contract.contractEnd
-    )}`,
-    progress: `${totalMonths} / ${scheduledMonths} / ${paid}`,
-    status,
-    rentPrice: contract.rentPrice,
-    contractStatusKey: contractStatusKey(contract.contractStatus),
-  };
-}
-
-async function fetchAllContracts() {
-  const all = [];
-  let page = 1;
-  let totalPages = 1;
-
-  while (page <= totalPages) {
-    const res = await adminApi.getContracts({
-      page,
-      size: 100,
-      sort: 'contractId',
-      direct: 'DESC',
-    });
-    const content = Array.isArray(res?.content) ? res.content : [];
-    all.push(...content);
-    totalPages = Number(res?.totalPages ?? 1);
-    page += 1;
-  }
-  return all;
-}
-
-export default function AdminRentManagement() {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [rows, setRows] = useState([]);
+export default function AdminRentManagement({ billing }) {
+  const { rows, error, loading, load } = billing;
   const [filters, setFilters] = useState(new Set());
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const [contracts, charges] = await Promise.all([
-        fetchAllContracts(),
-        adminApi.getMonthlyCharges(),
-      ]);
-
-      const byContract = new Map();
-      (Array.isArray(charges) ? charges : []).forEach((charge) => {
-        const id = charge?.contractId;
-        if (!id) return;
-        if (!byContract.has(id)) byContract.set(id, []);
-        byContract.get(id).push(charge);
-      });
-
-      const now = new Date();
-      const nextRows = contracts.map((contract) =>
-        summarizeRow(contract, byContract.get(contract.contractId), now)
-      );
-      setRows(nextRows);
-    } catch (e) {
-      setRows([]);
-      setError(e?.message || '월세 관리 데이터를 불러오지 못했습니다.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
+  const [chargeFilter, setChargeFilter] = useState('all');
+  const [selected, setSelected] = useState(null);
+  const [notice, setNotice] = useState(null);
   const toggleFilter = (key) => {
     setFilters((prev) => {
       const next = new Set(prev);
@@ -161,30 +41,34 @@ export default function AdminRentManagement() {
     });
   };
 
-  const filteredRows = useMemo(() => {
-    // 취소된 계약은 월세 관리에서 제외
-    const nonCancelled = rows.filter(
-      (row) => row.contractStatusKey !== 'cancelled'
-    );
-    if (filters.size === 0 || filters.has('all')) return nonCancelled;
-    return nonCancelled.filter((row) => filters.has(row.contractStatusKey));
-  }, [rows, filters]);
+  const filteredRows = useMemo(() => rows.filter(({ contract, rents, counts }) => {
+    if (contract.contractStatus === 'cancelled') return false;
+    const state = contract.contractStatus === 'approved' ? 'active' : contract.contractStatus;
+    if (filters.size && !filters.has(state)) return false;
+    if (chargeFilter === 'empty') return !rents.length;
+    return chargeFilter === 'all' || counts.has(chargeFilter);
+  }), [rows, filters, chargeFilter]);
+
+  const complete = (conflict, month) => {
+    const target = `계약 #${selected.contract.contractId} · ${month} 월세`;
+    setSelected(null);
+    setNotice({
+      conflict,
+      text: conflict
+        ? target + '가 이미 등록되었습니다. 새로 조회한 청구 내역을 다시 확인해 주세요.'
+        : target + '를 등록했습니다.',
+    });
+    load();
+  };
 
   return (
     <section className={styles.wrap}>
       <div className={styles.topRow}>
         <div>
           <h2 className={styles.title}>월세 관리</h2>
-          <p className={styles.sub}>
-            전체 계약 <strong>{filteredRows.length}</strong>건
-          </p>
+          <p className={styles.sub}>전체 계약 <strong>{filteredRows.length}</strong>건</p>
         </div>
-        <button
-          type="button"
-          className={styles.refreshBtn}
-          onClick={load}
-          disabled={loading}
-        >
+        <button type="button" className={styles.refreshBtn} onClick={load} disabled={loading}>
           {loading ? '로딩중...' : '새로고침'}
         </button>
       </div>
@@ -192,51 +76,72 @@ export default function AdminRentManagement() {
       <div className={styles.filterBox}>
         {CONTRACT_FILTERS.map((item) => (
           <label key={item.key} className={styles.checkboxLabel}>
-            <input
-              type="checkbox"
-              checked={filters.has(item.key)}
-              onChange={() => toggleFilter(item.key)}
-            />
+            <input type="checkbox" checked={filters.has(item.key)} onChange={() => toggleFilter(item.key)} />
             <span>{item.label}</span>
           </label>
         ))}
+        <label className={styles.checkboxLabel}>청구 상태
+          <select value={chargeFilter} onChange={(e) => setChargeFilter(e.target.value)}>
+            <option value="all">전체</option>
+            <option value="empty">청구 없음</option>
+            {Object.entries(CHARGE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
       </div>
 
-      {error && <div className={styles.errorBox}>{error}</div>}
+      {notice && (
+        <div className={notice.conflict ? styles.errorBox : styles.notice} role={notice.conflict ? 'alert' : 'status'}>
+          {notice.text}
+        </div>
+      )}
+      {error && <div className={styles.errorBox} role="alert">{error}</div>}
 
-      {!loading && !error && filteredRows.length === 0 ? (
+      {!loading && !error && (filteredRows.length === 0 ? (
         <div className={styles.emptyBox}>조회 결과가 없습니다.</div>
       ) : (
         <div className={styles.tableWrap}>
           <table className={styles.table}>
             <thead>
               <tr>
-                <th>계약 ID</th>
-                <th>건물명</th>
-                <th>방호실</th>
-                <th>회원 ID</th>
-                <th>계약기간</th>
-                <th>계약/예정/납입</th>
-                <th>상태</th>
-                <th>가격(원)</th>
+                <th>계약 ID</th><th>건물·방</th><th>회원 ID</th><th>계약기간</th>
+                <th>청구 상태</th><th>월별 청구</th><th>관리</th>
               </tr>
             </thead>
             <tbody>
-              {filteredRows.map((row) => (
-                <tr key={row.contractId}>
-                  <td>#{row.contractId}</td>
-                  <td>{row.buildingNm}</td>
-                  <td>{row.roomNo}호</td>
-                  <td>{row.tenantUserId}</td>
-                  <td>{row.contractPeriod}</td>
-                  <td>{row.progress}</td>
-                  <td>{row.status}</td>
-                  <td>{fmtMoney(row.rentPrice)}</td>
-                </tr>
-              ))}
+              {filteredRows.map((row) => {
+                const { contract, rents, counts } = row;
+                return (
+                  <tr key={contract.contractId}>
+                    <td>#{contract.contractId}</td>
+                    <td>{contract.buildingNm ?? '-'} {contract.roomNo ?? '-'}호</td>
+                    <td>{contract.tenantUserId ?? '-'}</td>
+                    <td>
+                      {contract.contractStart || '-'} ~ {contract.contractEnd || '-'}
+                      <OriginalContractLink contract={contract} />
+                    </td>
+                    <td>
+                      {!rents.length && '청구 없음'}
+                      {[...counts].map(([status, count]) => <div key={status}>{CHARGE_LABELS[status]} {count}건</div>)}
+                    </td>
+                    <td><RentHistory rents={rents} /></td>
+                    <td>
+                      {canIssueRent(contract) ? (
+                        <button type="button" className={styles.secondary}
+                          onClick={() => { setNotice(null); setSelected(row); }}>
+                          월세 청구 등록
+                        </button>
+                      ) : '–'}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
+      ))}
+      {selected && (
+        <RentChargeDialog contract={selected.contract} charges={selected.rents}
+          onClose={() => setSelected(null)} onComplete={complete} />
       )}
     </section>
   );

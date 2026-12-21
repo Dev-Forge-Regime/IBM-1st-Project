@@ -1,8 +1,7 @@
 import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQnas } from '../hooks/useQnas';
-import { useAuth } from '../../user/hooks/useAuth';
-import { useRequireAuth } from '../hooks/useRequireAuth';
+import withSupportSession from '../components/withSupportSession';
 import styles from './Support.module.css';
 
 const STATUS_MAP = {
@@ -21,32 +20,12 @@ const CODE_META = {
   SUP_BILLING: { label: '요금/정산', cls: 'type_billing' },
 };
 
-function normalizeRole(user) {
-  const raw =
-    user?.userRole ??
-    user?.role ??
-    user?.userRl ??
-    user?.user_role ??
-    user?.authority ??
-    user?.authorities?.[0];
-  const value = String(raw ?? '').toLowerCase();
-  if (value.includes('admin')) return 'admin';
-  if (value.includes('tenant')) return 'tenant';
-  return value.replace('role_', '');
-}
+export default withSupportSession(QnaList, '1:1 문의');
 
-export default function QnaList() {
-  const { user } = useAuth();
-  const { qnas, pagination, loading, error, goToPage } = useQnas(
-    {},
-    { enabled: Boolean(user) }
-  );
+function QnaList({ role }) {
+  const { qnas, pagination, loading, error, goToPage } = useQnas();
   const navigate = useNavigate();
 
-  const blocked = useRequireAuth(user, '1:1 문의');
-  if (blocked) return null;
-
-  const role = normalizeRole(user);
   const isAdmin = role === 'admin';
   const canCreate = role === 'admin' || role === 'tenant';
 

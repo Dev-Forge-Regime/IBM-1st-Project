@@ -46,11 +46,20 @@ test('two tenants contest a recommended slot, then the other tenant books it aft
       buildingId: slot.building_id, spaceId: slot.space_id, startAt: slot.start_at, endAt: slot.end_at,
     });
     const bookingUrl = origin + '/reservations/space/create?' + query;
-    await Promise.all(pages.map(async page => {
-      await page.goto(bookingUrl);
+    async function openRecommendation(page, navigate) {
+      // A cold timetable lookup can still be running after the page has loaded.
+      const timetable = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return response.request().method() === 'GET' && url.pathname === '/api/space-reservations/spaces'
+          && url.searchParams.get('buildingId') === String(slot.building_id) && url.searchParams.get('date') === date;
+      }, { timeout: 30000 });
+      const [response] = await Promise.all([timetable, navigate()]);
+      expect(response.status()).toBe(200);
+      await response.finished();
       await expect(page.getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
       await expect(confirm(page)).toBeEnabled();
-    }));
+    }
+    await Promise.all(pages.map(page => openRecommendation(page, () => page.goto(bookingUrl))));
     const responses = await Promise.all(pages.map(submit));
     expect(responses.map(r => r.status()).sort()).toEqual([200, 409]);
     const winnerIndex = responses.findIndex(r => r.ok());
@@ -65,6 +74,12 @@ test('two tenants contest a recommended slot, then the other tenant books it aft
     await expect(loser.getByRole('button', { name: /12:00.*14:00/ })).toBeVisible();
     await expect(loser.getByRole('button', { name: /10:00.*12:00/ })).toHaveCount(0);
     await expect(confirm(loser)).toBeDisabled();
+    const nextSlot = loser.getByRole('group', { name: '예약 가능 시간' }).getByRole('button').first();
+    await expect(nextSlot).toBeFocused();
+    await expect(nextSlot).toHaveAttribute('aria-pressed', 'false');
+    await loser.keyboard.press('Space');
+    await expect(confirm(loser)).toBeEnabled();
+    await expect(loser.getByText(/이미 예약된 시간대/)).toHaveCount(0);
 
     await winner.goto(origin + '/reservations/space/list');
     winner.on('dialog', dialog => dialog.accept());
@@ -79,7 +94,9 @@ test('two tenants contest a recommended slot, then the other tenant books it aft
 
     const cancellation = winner.waitForResponse(r => r.url() === cancelUrl && r.request().method() === 'PUT');
     try {
-      await winner.getByRole('button', { name: '예약 취소' }).click();
+      const cancel = winner.getByRole('button', { name: '예약 취소' });
+      await cancel.focus();
+      await winner.keyboard.press('Enter');
       await expect(winner.getByRole('button', { name: '취소 중…' })).toBeDisabled();
       const retry = await winner.request.put(cancelUrl, {
         headers: { Authorization: 'Bearer ' + tokens[winnerIndex] },
@@ -91,8 +108,8 @@ test('two tenants contest a recommended slot, then the other tenant books it aft
     }
     expect((await cancellation).status()).toBe(200);
     await expect(winner.getByText('취소됨', { exact: true })).toBeVisible();
-    await loser.reload();
-    await expect(loser.getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
+    await expect(winner.getByRole('group', { name: /취소됨/ })).toBeFocused();
+    await openRecommendation(loser, () => loser.reload());
     const rebooking = await submit(loser);
     expect(rebooking.status()).toBe(200);
     const current = (await rebooking.json()).data;
@@ -466,6 +483,48 @@ test('filters chat recommendations by date, party size and evening availability'
   const booking = (await booked.json()).data;
   expect(booking).toMatchObject({ spaceId: item.space_id, srNoPeople: 16, srSt: 'requested' });
   expect(booking.srStartAt.slice(0, 16)).toBe(item.start_at.slice(0, 16));
+});
+
+test('offers a real morning slot for a 09:00 request and stops recommending it once booked', async ({ page }) => {
+  const token = await login(page, 'booking-chat');
+  const headers = { Authorization: 'Bearer ' + token };
+  const date = seoulDayAfter(8);
+  const criteria = {
+    buildingId: 1, spaceId: 1, srNoPeople: 2, usagePattern: 'morning',
+    srStartAt: date + 'T09:00+09:00', srEndAt: date + 'T10:00+09:00',
+  };
+  const recommend = async () => {
+    const response = await page.request.post(origin + '/api/ai/common-space/recommend', { headers, data: criteria });
+    expect(response.status()).toBe(200);
+    return (await response.json()).data.metadata.recommendations;
+  };
+  const available = async () => {
+    const response = await page.request.get(origin + '/api/space-reservations/spaces/1', {
+      headers, params: { date, buildingId: 1 },
+    });
+    expect(response.status()).toBe(200);
+    return (await response.json()).data.availableSlots.map(({ startAt, endAt }) =>
+      [startAt.slice(0, 16), endAt.slice(0, 16)]);
+  };
+
+  const recommendations = await recommend();
+  expect(recommendations).toHaveLength(1);
+  const [slot] = recommendations;
+  expect(slot).toMatchObject({
+    space_id: 1, building_id: 1, start_at: date + 'T10:00', end_at: date + 'T12:00',
+  });
+  const time = [slot.start_at, slot.end_at];
+  expect(await available()).toContainEqual(time);
+  const query = new URLSearchParams({ buildingId: 1, spaceId: 1, startAt: slot.start_at, endAt: slot.end_at });
+  await page.goto(origin + '/reservations/space/create?' + query);
+  await expect(page.getByText(/AI 추천 시간 자동 선택/)).toBeVisible();
+  await page.getByRole('spinbutton', { name: /이용 인원/ }).fill('2');
+  const booked = await submit(page);
+  expect(booked.status()).toBe(200);
+  expect((await booked.json()).data.srNoPeople).toBe(2);
+
+  expect(await available()).not.toContainEqual(time);
+  expect(await recommend()).toEqual([]);
 });
 
 test('finds a bookable room beyond the first fifty spaces and opens its exact schedule', async ({ page }) => {
@@ -1255,6 +1314,513 @@ test('filters the verified visitor’s full tour history and refreshes the selec
   await expect(page.getByText('예약 #96001', { exact: true })).toHaveCount(0);
 });
 
+test('recommendations follow the authenticated buyer, net purchases and current stock @room-service', async ({ page, browser }) => {
+  const other = await browser.newPage();
+  try {
+    const [buyerToken, otherToken] = await Promise.all([login(page, 'booking-cart'), login(other, 'booking-a')]);
+    const headers = { Authorization: 'Bearer ' + buyerToken };
+    const path = origin + '/api/ai/chat/agent-chatbot';
+    const data = { prompt: '룸서비스 상품 추천해줘', userId: 'booking-a' };
+    const ask = async (tab, token) => {
+      const response = await tab.request.post(path, { headers: { Authorization: 'Bearer ' + token }, data });
+      expect(response.status()).toBe(200);
+      const result = (await response.json()).data;
+      expect(result.buttons).toContainEqual(expect.objectContaining({ url: '/me?tab=roomservice' }));
+      return result.answer;
+    };
+    // A user ID in the body must not override the authenticated buyer.
+    const buyer = await ask(page, buyerToken);
+    expect(buyer).toContain('Room checkout fixture · 3,500원 (내 구매 수량 2개)');
+    expect(buyer).not.toContain('9개');
+    expect(await ask(other, otherToken)).toContain('Room checkout fixture · 3,500원 (내 구매 수량 9개)');
+
+    const create = await page.request.post(origin + '/api/orders', {
+      headers, data: {
+        buildingId: 1, items: [{ prodId: 976890, orderQuantity: 10 }],
+        expectedTotalPrice: 35000, idempotencyKey: 'fixture-stock-reservation',
+      },
+    });
+    expect(create.status()).toBe(200);
+    const { orderId } = (await create.json()).data;
+    const soldOut = await ask(other, otherToken);
+    expect(soldOut).not.toContain('Room checkout fixture');
+    expect(soldOut).not.toContain('다시 시도');
+    const cancel = await page.request.patch(origin + '/api/orders/' + orderId + '/cancel', { headers });
+    expect(cancel.status()).toBe(200);
+    expect(await ask(page, buyerToken)).toBe(buyer);
+
+    await page.getByRole('button', { name: 'AI 챗봇 열기' }).click();
+    await page.getByRole('button', { name: data.prompt, exact: true }).click();
+    await expect(page.getByText(/Room checkout fixture.*내 구매 수량 2개/)).toBeVisible();
+    await page.getByRole('button', { name: /룸서비스 바로가기/ }).click();
+    await expect(page).toHaveURL(origin + '/me?tab=roomservice');
+    await expect(page.getByRole('dialog', { name: /챗봇/ })).not.toBeVisible();
+    await expect(page.getByRole('heading', { name: '룸서비스', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Uniplace A' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '장바구니 담기', exact: true })).toBeVisible();
+  } finally {
+    await other.close();
+  }
+});
+
+test('home cards link to an anonymous thread without exposing the owner @contracts', async ({ page, browser }) => {
+  const duplicates = [];
+  page.on('console', message => {
+    if (message.text().includes('same key')) duplicates.push(message.text());
+  });
+  await page.goto(origin + '/');
+  const title = 'Private community fixture';
+  const card = page.getByRole('link', { name: /Private community fixture/ });
+  await expect(card).toHaveAttribute('href', '/community/976811');
+  await expect(card).toContainText('익명(글쓴이)');
+  await expect(page.getByRole('link', { name: /Service launch guide/ })).toHaveAttribute('href', '/support/notice/1');
+  expect(duplicates).toEqual([]);
+  const detail = page.waitForResponse(r => new URL(r.url()).pathname === '/api/boards/976811');
+  await card.focus();
+  await page.keyboard.press('Enter');
+  const guest = (await (await detail).json()).data;
+  expect(guest.mine).toBe(false);
+  expect(guest).not.toHaveProperty('realUserId');
+  expect(guest).not.toHaveProperty('realUserNickname');
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+  await expect(page.locator('article strong').filter({ hasText: 'Anonymous post' })).toBeVisible();
+  await expect(page.getByText('익명1', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '수정', exact: true })).toHaveCount(0);
+  const reader = await browser.newPage();
+  try {
+    await Promise.all([login(page, 'booking-a'), login(reader, 'booking-b')]);
+    for (const tab of [page, reader]) {
+      await tab.goto(origin + '/community/976811');
+      await expect(tab.getByText('Anonymous answer', { exact: true })).toBeVisible();
+      await expect(tab.getByRole('button', { name: '수정', exact: true })).toHaveCount(1);
+    }
+    const editPost = tab => tab.locator('article').getByRole('button', { name: '수정', exact: true });
+    await expect(editPost(page)).toHaveCount(1);
+    await expect(editPost(reader)).toHaveCount(0);
+  } finally {
+    await reader.close();
+  }
+});
+
+test('the author and current administrator can open a private question photo after an upload retry @contracts', async ({ page, browser }) => {
+  const admin = await browser.newPage();
+  const reader = await browser.newPage();
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64'
+  );
+  try {
+    const [, , readerToken] = await Promise.all([
+      login(page, 'booking-a'), login(admin, 'booking-admin'), login(reader, 'booking-b'),
+    ]);
+    page.on('dialog', prompt => prompt.accept());
+    await page.goto(origin + '/support/qna/write');
+    await page.getByRole('combobox').selectOption('QNA_FACILITY');
+    await page.getByPlaceholder('제목을 입력하세요.').fill('창문 수리 문의');
+    await page.getByPlaceholder('문의 내용을 입력하세요.').fill('창문 손잡이의 수리 방법을 문의합니다.');
+    await page.getByLabel('사진 첨부').setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: png });
+    const posts = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/api/qna')) posts.push(request.url());
+    });
+    await page.route('**/api/files', route => route.fulfill({ status: 503, json: { success: false } }), { times: 1 });
+    const question = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/api/qna'));
+    await page.getByRole('button', { name: '등록', exact: true }).click();
+    const { qnaId } = (await (await question).json()).data;
+    const uploaded = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/api/files') && r.ok());
+    await page.getByRole('button', { name: '사진 다시 업로드' }).click();
+    const [photo] = (await (await uploaded).json()).data.files;
+    expect(photo.filePath).toBeFalsy();
+    expect(photo.viewUrl).toBe('/files/' + photo.fileId + '/view');
+    await page.waitForURL(origin + '/support/qna');
+    expect(posts).toHaveLength(1);
+    for (const tab of [page, admin]) {
+      await tab.goto(origin + '/support/qna/' + qnaId);
+      await expect(tab.getByRole('img', { name: 'fixture.png' })).toHaveAttribute('src', /^blob:/);
+      const [download] = await Promise.all([
+        tab.waitForEvent('download'),
+        tab.getByRole('button', { name: '다운로드', exact: true }).click(),
+      ]);
+      expect(download.suggestedFilename()).toBe('fixture.png');
+      const chunks = [];
+      for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+      expect(Buffer.concat(chunks)).toEqual(png);
+    }
+    const headers = { Authorization: 'Bearer ' + readerToken };
+    for (const path of [photo.viewUrl, photo.downloadUrl]) {
+      const url = origin + '/api' + path;
+      expect((await reader.request.get(url)).status()).toBe(401);
+      expect((await reader.request.get(url, { headers })).status()).toBe(403);
+    }
+  } finally {
+    await Promise.all([admin.close(), reader.close()]);
+  }
+});
+
+test('review chat uses the room and rating filters and returns only public data', async ({ page }) => {
+  const token = await login(page, 'booking-review');
+  const headers = { Authorization: 'Bearer ' + token };
+  const created = await page.request.post(origin + '/api/reviews', {
+    headers, multipart: { roomId: '9202', rating: '4', reviewTitle: 'Courtyard view' },
+  });
+  expect(created.status()).toBe(200);
+  const ask = async minRating => {
+    const response = await page.request.post(origin + '/api/ai/chat/agent-chatbot', {
+      headers, data: {
+        intent: 'REVIEW_INFO', prompt: '이 방의 리뷰를 보여줘',
+        slots: { roomId: 9202, minRating, sortBy: 'like_count', items: [{ title: 'Forged title' }] },
+      },
+    });
+    expect(response.status()).toBe(200);
+    return (await response.json()).data;
+  };
+  const result = await ask(4);
+  expect(result.metadata.count).toBe(1);
+  expect(result.answer).toContain('Directory fixture 8000 202호');
+  expect(result.answer).toContain('Courtyard view');
+  expect(result.answer).toContain('좋아요: 0');
+  expect(result.answer).not.toMatch(/booking-review|Forged title/);
+  expect((await ask(5)).metadata.count).toBe(0);
+});
+
+test('residents can review their room and only administrators see the account ID @contracts', async ({ page, browser }) => {
+  const reader = await browser.newPage();
+  const admin = await browser.newPage();
+  const title = 'Quiet courtyard fixture';
+  const list = origin + '/community?tab=REVIEW';
+  try {
+    const [token] = await Promise.all([
+      login(page, 'booking-a'), login(reader, 'booking-b'), login(admin, 'booking-admin'),
+    ]);
+    await page.goto(origin + '/reviews/write');
+    await page.getByRole('combobox', { name: '리뷰 작성할 방' }).selectOption({ index: 1 });
+    await page.getByRole('button', { name: '별점 4점' }).click();
+    await page.getByPlaceholder('제목을 입력하세요 (선택)').fill(title);
+    const saved = page.waitForResponse(r => r.url().endsWith('/api/reviews') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: '리뷰 등록' }).click();
+    expect((await saved).status()).toBe(200);
+    await page.waitForURL(origin + '/reviews/my');
+    const mine = await page.request.get(origin + '/api/reviews/my', {
+      headers: { Authorization: 'Bearer ' + token },
+    });
+    const review = (await mine.json()).data.content.find(row => row.reviewTitle === title);
+    expect(review.mine).toBe(true);
+    expect(review).not.toHaveProperty('realUserId');
+    const url = origin + '/reviews/' + review.reviewId;
+    const guest = (await (await page.request.get(origin + '/api/reviews/' + review.reviewId)).json()).data;
+    expect(guest.mine).toBe(false);
+    expect(guest.userId).toBe('입주자');
+    expect(guest).not.toHaveProperty('realUserId');
+    await page.goto(origin + '/reviews/write?roomId=' + review.roomId);
+    await page.getByRole('link', { name: '내 리뷰 보기' }).click();
+    await expect(page).toHaveURL(url);
+    await expect(page.getByRole('button', { name: '수정', exact: true })).toBeVisible();
+    await page.goto(origin + '/rooms/' + review.roomId);
+    await page.getByRole('button', { name: '내 리뷰 보기' }).click();
+    const ownDialog = page.getByRole('dialog', { name: '리뷰 상세' });
+    await expect(ownDialog.getByRole('button', { name: '수정', exact: true })).toBeVisible();
+    await ownDialog.getByRole('button', { name: '리뷰 닫기' }).click();
+    await reader.goto(list);
+    await reader.getByRole('row').filter({ hasText: title }).getByText(title).click();
+    const dialog = reader.getByRole('dialog', { name: '리뷰 상세' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: /수정|삭제/ })).toHaveCount(0);
+    const liked = reader.waitForResponse(r => r.url().endsWith('/reviews/' + review.reviewId + '/likes'));
+    await dialog.getByRole('button', { name: '좋아요 0' }).click();
+    expect((await liked).status()).toBe(200);
+    await reader.goto(url);
+    await expect(reader.getByRole('button', { name: /좋아요 1/ })).toBeVisible();
+    await expect(reader.getByRole('button', { name: /수정|삭제/ })).toHaveCount(0);
+    await admin.goto(list);
+    const row = admin.getByRole('row').filter({ hasText: title });
+    admin.on('dialog', prompt => prompt.accept());
+    const deleted = admin.waitForResponse(r => r.request().method() === 'DELETE');
+    await row.getByRole('button', { name: '삭제' }).click();
+    const result = await deleted;
+    expect(new URL(result.url()).pathname).toBe('/api/admin/reviews/' + review.reviewId);
+    expect(result.status()).toBe(200);
+    await expect(row).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole('button', { name: /리뷰 작성/ })).toBeEnabled();
+  } finally {
+    await Promise.all([reader.close(), admin.close()]);
+  }
+});
+
+test('admin sees a concurrent purchase before changing building stock @contracts', async ({ page, browser }) => {
+  const buyer = await browser.newPage();
+  try {
+    const [, token] = await Promise.all([login(page, 'booking-admin'), login(buyer, 'booking-b')]);
+    const headers = { Authorization: 'Bearer ' + token };
+    await page.goto(origin + '/admin/roomservice/room_products');
+    await page.getByPlaceholder('ID / 상품명 / 설명 / 제휴사').fill('Room checkout fixture');
+    const product = page.getByRole('row').filter({ hasText: 'Room checkout fixture' });
+    await product.getByRole('button', { name: '재고편집' }).click();
+    const first = page.getByRole('group', { name: 'Uniplace A', exact: true });
+    const other = page.getByRole('group', { name: 'Uniplace B', exact: true });
+    await expect(first.getByRole('spinbutton')).toHaveValue('10');
+    await first.getByRole('spinbutton').fill('12');
+    await expect(other.getByText('미등록')).toBeVisible();
+    await other.getByRole('spinbutton').fill('0');
+
+    const purchase = await buyer.request.post(origin + '/api/orders', { headers, data: {
+      buildingId: 1, items: [{ prodId: 976890, orderQuantity: 2 }],
+      expectedTotalPrice: 7000, idempotencyKey: 'admin-stock-edit-fixture',
+    } });
+    expect(purchase.status()).toBe(200);
+    const { orderId } = (await purchase.json()).data;
+    const save = async (row, building) => {
+      const reply = page.waitForResponse(r => r.request().method() === 'PUT'
+        && r.url().endsWith('/admin/products/976890/building-stocks/' + building));
+      await row.getByRole('button', { name: '저장' }).click();
+      return reply;
+    };
+    const conflict = await save(first, 1);
+    expect(conflict.request().postDataJSON()).toEqual({ stock: 12, expectedStock: 10 });
+    expect(conflict.status()).toBe(409);
+    await expect(first.getByRole('alert')).toContainText('재고가 변경되었습니다');
+    await expect(first.getByRole('spinbutton')).toHaveValue('8');
+    await expect(product).toContainText('합계 8');
+    await expect(other.getByRole('spinbutton')).toHaveValue('0');
+    const insert = await save(other, 2);
+    expect(insert.request().postDataJSON()).toEqual({ stock: 0, expectMissing: true });
+    expect(insert.status()).toBe(200);
+    await expect(other.getByRole('status')).toContainText('저장 완료');
+    const cancel = await buyer.request.patch(origin + '/api/orders/' + orderId + '/cancel', { headers });
+    expect(cancel.status()).toBe(200);
+    const final = await buyer.request.get(origin + '/api/products/976890/building-stocks/1');
+    expect((await final.json()).data.stock).toBe(10);
+  } finally {
+    await buyer.close();
+  }
+});
+
+test('adds two products together and keeps edits made during payment preparation @contracts', async ({ page }) => {
+  const token = await login(page, 'booking-b');
+  const headers = { Authorization: 'Bearer ' + token };
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto(origin + '/me?tab=roomservice');
+  const add = page.getByRole('button', { name: '+', exact: true });
+  await add.nth(0).click();
+  await add.nth(1).click();
+  const batch = page.waitForResponse(r => r.url().endsWith('/cart/items/batch'));
+  await page.getByRole('button', { name: '장바구니 담기 (2개)' }).click();
+  const response = await batch;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON().items).toHaveLength(2);
+  const { data: cart } = await response.json();
+  expect(cart.items).toHaveLength(2);
+  expect(cart.totalQuantity).toBe(2);
+  await page.getByRole('button', { name: /장바구니 보기/ }).click();
+  await page.getByRole('button', { name: /주문 정보 입력/ }).click();
+  await expect(page.locator('input[name=name]')).toHaveValue('booking-b');
+  await expect(page.locator('select').filter({ hasText: '계약된 호실 선택' })).not.toHaveValue('');
+
+  // Simulate an edit from another tab after the order commits. Keep the gateway local.
+  let orderId;
+  await page.route('**/api/payments/prepare', async route => {
+    orderId = route.request().postDataJSON().orderId;
+    const edit = await page.request.patch(origin + '/api/cart/items/' + cart.items[0].cartItemId, {
+      headers, data: { quantity: 3, expectedRevision: cart.cartRevision },
+    });
+    expect(edit.status()).toBe(200);
+    await route.fulfill({ json: { success: true, data: { redirectPcUrl: origin + '/commerce/orders/' + orderId } } });
+  });
+  const posted = page.waitForRequest(r => r.url().endsWith('/orders') && r.method() === 'POST');
+  const cleanup = page.waitForResponse(r => r.url().includes('/cart/clear') && r.request().method() === 'DELETE');
+  await page.getByText('결제 옵션 선택창').click();
+  await page.getByText('토스페이', { exact: true }).click();
+  await page.getByText('이 수단으로 계속').click();
+  await page.getByRole('button', { name: '결제하기', exact: true }).click();
+  expect((await posted).postDataJSON().expectedCartRevision).toBe(cart.cartRevision);
+  expect((await cleanup).status()).toBe(409);
+  await expect(page).toHaveURL(origin + '/commerce/orders/' + orderId);
+  const current = await page.request.get(origin + '/api/cart', { headers });
+  expect((await current.json()).data.totalQuantity).toBe(4);
+  const cancel = await page.request.patch(origin + '/api/orders/' + orderId + '/cancel', { headers });
+  expect(cancel.status()).toBe(200);
+});
+
+test('recovers a lost checkout response and cancels the single unpaid order @contracts', async ({ page, browser }) => {
+  const token = await login(page, 'booking-cart');
+  const headers = { Authorization: 'Bearer ' + token };
+  const cart = await page.request.post(origin + '/api/cart/items', {
+    headers, data: { prodId: 976890, quantity: 2, buildingId: 1 },
+  });
+  expect(cart.ok()).toBeTruthy();
+
+  const attempts = [];
+  const preparations = [];
+  // Commit the first POST in Spring, but lose its response before it reaches the tab.
+  await page.route('**/api/orders', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    const { data } = await response.json();
+    attempts.push({ ...route.request().postDataJSON(), orderId: data.orderId });
+    if (attempts.length === 1) return route.abort('failed');
+    return route.fulfill({ response });
+  });
+  // Do not contact a payment provider from the browser test.
+  await page.route('**/api/payments/prepare', route => {
+    preparations.push(route.request().postDataJSON());
+    return route.fulfill({ status: 502, json: { success: false, message: '결제 준비 확인' } });
+  });
+  const checkout = async () => {
+    await expect(page.locator('input[name=name]')).toHaveValue('booking-cart');
+    await expect(page.getByText('Room checkout fixture')).toBeVisible();
+    await expect(page.locator('select').filter({ hasText: '계약된 호실 선택' })).not.toHaveValue('');
+    await page.getByText('결제 옵션 선택창').click();
+    await page.getByText('토스페이', { exact: true }).click();
+    await page.getByText('이 수단으로 계속').click();
+    await page.getByRole('button', { name: '결제하기', exact: true }).click();
+    await expect(page.getByRole('alert')).toBeVisible();
+  };
+  await page.goto(origin + '/commerce/checkout');
+  await checkout();
+  expect(attempts).toHaveLength(1);
+  expect(preparations).toHaveLength(0);
+  await page.reload();
+  await checkout();
+  await expect(page.getByRole('alert')).toContainText('결제 준비 확인');
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0].idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
+  expect(attempts[0].expectedTotalPrice).toBe(7000);
+  expect(attempts[1]).toEqual(attempts[0]);
+  const { orderId } = attempts[0];
+  expect(preparations).toEqual([expect.objectContaining({ orderId, provider: 'TOSS' })]);
+
+  const orders = await page.request.get(origin + '/api/orders/me', { headers });
+  const { data } = await orders.json();
+  expect(data).toHaveLength(1);
+  expect(data[0].orderId).toBe(orderId);
+  expect(data[0].roomServiceOrders).toHaveLength(1);
+  const serviceId = data[0].roomServiceOrders[0].orderId;
+  const adminPath = '/api/admin/room-services/' + serviceId;
+  expect((await page.request.get(origin + adminPath, { headers })).status()).toBe(403);
+  const admin = await browser.newPage();
+  try {
+    await login(admin, 'booking-admin');
+    const detail = admin.waitForResponse(r => r.url().endsWith(adminPath));
+    await admin.goto(origin + '/admin/roomservice/room_orders?orderId=' + serviceId);
+    expect((await detail).status()).toBe(200);
+    const row = admin.getByRole('row').filter({ hasText: '#' + serviceId });
+    await expect(row.getByRole('button', { name: '주문 취소' })).toBeEnabled();
+    await expect(row.getByRole('button', { name: '배송 완료 처리' })).toHaveCount(0);
+  } finally {
+    await admin.close();
+  }
+  await page.goto(origin + '/commerce/orders/' + orderId);
+  const cancel = page.getByRole('button', { name: '주문 취소', exact: true });
+  await cancel.click();
+  await expect(page.getByText('주문을 취소할까요?')).toBeVisible();
+  const cancelled = page.waitForResponse(r => r.url().endsWith('/orders/' + orderId + '/cancel'));
+  await cancel.last().click();
+  expect((await cancelled).status()).toBe(200);
+  await expect(cancel).toHaveCount(0);
+  await expect(page.getByText('취소됨', { exact: true }).first()).toBeVisible();
+});
+
+test('reviews the original rent type from an exact contract link @contracts', async ({ page }) => {
+  await login(page, 'booking-admin');
+  await page.goto(origin + '/admin/contracts?contractId=976801');
+  const dialog = page.getByRole('dialog', { name: '계약 상세/수정' });
+  await expect(dialog).toContainText('원계약을 확인');
+  await dialog.getByRole('button', { name: '창 닫기' }).click();
+  const previous = page.getByRole('row').filter({ hasText: '#976801' });
+  const current = page.getByRole('row').filter({ hasText: '#976802' });
+  await expect(previous).toContainText('원계약 확인');
+  await expect(current).toHaveCount(0);
+  await page.getByRole('button', { name: '계약 #976801 필터 해제' }).click();
+  await expect(current).toBeVisible();
+  await page.getByLabel('계약과 방 유형이 다른 항목만').check();
+  await expect(current).toHaveCount(0);
+  await expect(previous).toContainText('현재 방 월세');
+  await expect(dialog).toHaveCount(0);
+});
+
+test('registers adjusted rent and excludes a zero month from tenant checkout @contracts', async ({ page, browser }) => {
+  const token = await login(page, 'booking-admin');
+  await page.goto(origin + '/admin/contracts?view=monthly');
+  const lease = page.getByRole('row').filter({ hasText: '#976803' });
+  await expect(lease).toContainText('청구 없음');
+  const path = origin + '/api/admin/monthly-charges';
+  for (const [month, date, price] of [['2040-02', '2040-02-29', 0], ['2040-03', '2040-03-31', 71000]]) {
+    await lease.getByRole('button', { name: '월세 청구 등록' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('청구월').fill(month);
+    await dialog.getByLabel('청구 금액(원)').fill(String(price));
+    await dialog.getByRole('button', { name: '등록 내용 확인' }).click();
+    await expect(dialog).toContainText(date);
+    const [result] = await Promise.all([
+      page.waitForResponse(r => r.url() === path && r.request().method() === 'POST'),
+      dialog.getByRole('button', { name: '등록 확정' }).click(),
+    ]);
+    expect(result.status()).toBe(200);
+    expect((await result.json()).data).toMatchObject({
+      contractId: 976803, chargeType: 'rent', billingDt: month, dueDate: date, price,
+    });
+    await expect(lease).toContainText(date);
+  }
+  await expect(lease).toContainText('결제 불필요 1건');
+  await expect(lease).toContainText('납부 예정 1건');
+  const duplicate = await page.request.post(path, {
+    headers: { Authorization: 'Bearer ' + token },
+    data: { contractId: 976803, billingDt: '2040-02', price: 70000, chargeType: 'rent' },
+  });
+  expect(duplicate.status()).toBe(409);
+  expect((await duplicate.json()).errorCode).toBe('BILLING_CHARGE_EXISTS');
+  await page.goto(origin + '/admin/pay/billings');
+  const filter = page.getByRole('combobox', { name: '상태', exact: true });
+  await filter.selectOption('exempt');
+  const invoice = page.getByRole('row').filter({ hasText: '계약 #976803' });
+  await expect(invoice).toContainText('2040-02-29');
+  await expect(invoice).toContainText('결제 불필요');
+  await filter.selectOption('upcoming');
+  await expect(invoice).toContainText('71,000원');
+
+  const tenant = await browser.newPage();
+  try {
+    await login(tenant, 'booking-bill');
+    await tenant.goto(origin + '/me?tab=myroom&sub=rent-payment');
+    const rent = tenant.getByRole('article').filter({ hasText: '다음 납부 예정' });
+    await rent.getByText('월별 청구 내역 (2건)').click();
+    await expect(rent.getByText('결제 불필요')).toBeVisible();
+    await expect(rent).toContainText('최대 1회');
+    await rent.getByRole('checkbox').check();
+    await rent.getByRole('button', { name: /납부 횟수 늘리기/ }).click();
+    await tenant.getByRole('button', { name: '결제하기', exact: true }).click();
+    const review = tenant.getByRole('dialog').getByRole('list', { name: '결제할 월세' });
+    await expect(review).toContainText('2040-03');
+    await expect(review).toContainText('71,000원');
+    await expect(review).not.toContainText('2040-02');
+  } finally {
+    await tenant.close();
+  }
+});
+
+test('keeps the rent checkout clear of the mobile chatbot @contracts', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, 'booking-review');
+  await page.goto(origin + '/me?tab=myroom&sub=rent-payment');
+  const lease = page.getByRole('article').filter({ hasText: '다음 납부 예정' });
+  await lease.getByRole('checkbox').check();
+  await lease.getByRole('button', { name: /납부 횟수 늘리기/ }).click();
+  const pay = page.getByRole('button', { name: '결제하기', exact: true });
+  const chat = page.getByRole('button', { name: 'AI 챗봇 열기' });
+  await expect(pay).toBeEnabled();
+  await expect(chat).toBeVisible();
+  for (const width of [320, 390, 768]) {
+    await page.setViewportSize({ width, height: 740 });
+    await pay.evaluate((button) => button.scrollIntoView({ block: 'end', behavior: 'instant' }));
+    const [target, floating] = await Promise.all([pay.boundingBox(), chat.boundingBox()]);
+    expect(target.x + target.width).toBeLessThanOrEqual(floating.x);
+    expect(target.height).toBeGreaterThanOrEqual(44);
+  }
+  await pay.click();
+  await expect(page.getByRole('dialog')).toContainText('70,000원');
+});
+
 test('opens older tours from admin links and filters the complete list by status', async ({ page }) => {
   await login(page, 'booking-admin');
   const listUrl = `${origin}/admin/reservations/tours`;
@@ -1317,22 +1883,27 @@ test('keeps elapsed and unavailable visits from being confirmed by an administra
   }
 });
 
-test('masks landlord identifiers in property responses and in the contract form', async ({ page, request }) => {
+test('keeps the landlord identification number out of public property data and the tenant form @contracts', async ({ page, request }) => {
   const token = await login(page, 'booking-a');
+  const tenantHeaders = { Authorization: 'Bearer ' + token };
   const contracts = await page.request.get(origin + '/api/contracts/me', {
-    headers: { Authorization: 'Bearer ' + token },
+    headers: tenantHeaders,
   });
   expect(contracts.ok()).toBeTruthy();
   const [{ roomId, buildingId }] = (await contracts.json()).data;
   const paths = ['/api/rooms/' + roomId, '/api/buildings/' + buildingId];
   for (const path of paths) {
-    const response = await request.get(origin + path);
-    expect(response.ok()).toBeTruthy();
-    expect((await response.json()).data.buildingLessorRrn).toBe('000000-*******');
+    for (const headers of [{}, tenantHeaders]) {
+      const response = await request.get(origin + path, { headers });
+      expect(response.ok()).toBeTruthy();
+      expect((await response.json()).data).not.toHaveProperty('buildingLessorRrn');
+    }
   }
 
   await page.goto(origin + '/contracts/apply?roomId=' + roomId);
-  await expect(page.getByRole('textbox', { name: '임대인 주민등록번호' })).toHaveValue('000000-*******');
+  await expect(page.getByRole('heading', { name: '3. 계약 당사자' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '임대인 주민등록번호' })).toHaveCount(0);
+  await expect(page.locator('input[value="000000-*******"], input[value="000000-1234567"]')).toHaveCount(0);
 
   const adminLogin = await request.post(origin + '/api/auth/login', {
     data: { userEmail: 'booking-admin@example.invalid', userPwd: 'BookingTest2026!' },
@@ -1342,7 +1913,7 @@ test('masks landlord identifiers in property responses and in the contract form'
   for (const path of paths) {
     const adminPath = path.replace('/api/', '/api/admin/');
     const denied = await request.get(origin + adminPath, {
-      headers: { Authorization: 'Bearer ' + token },
+      headers: tenantHeaders,
     });
     expect(denied.status()).toBe(403);
     const response = await request.get(origin + adminPath, { headers });

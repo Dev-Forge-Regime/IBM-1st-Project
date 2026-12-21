@@ -45,6 +45,7 @@ import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.response.ApiResponse;
 import org.myweb.uniplace.global.security.AuthUser;
+import org.myweb.uniplace.global.security.CurrentAdministrator;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -88,6 +89,7 @@ public class AiController {
     private final AiOrderFormClient aiOrderFormClient;
     @Qualifier("aiRestClient")
     private final RestClient aiRestClient;
+    private final CurrentAdministrator administrators;
     @Value("${ai.internal.token:}")
     private String internalToken;
 
@@ -156,18 +158,25 @@ public class AiController {
 
     @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/admin/stock-alerts")
-    public ApiResponse<Map<String, Object>> adminStockAlerts() {
-        Map<String, Object> empty = Collections.singletonMap("alert", null);
+    public ResponseEntity<ApiResponse<Map<String, String>>> adminStockAlerts(@AuthenticationPrincipal AuthUser admin) {
+        String alert = readStockAlert();
+        // The administrator's role may have changed while the AI service was responding.
+        administrators.require(admin);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ApiResponse.ok(Collections.singletonMap("alert", alert)));
+    }
+
+    private String readStockAlert() {
+        if (internalToken.isBlank()) return null;
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> response = aiRestClient.get()
+            Map<?, ?> response = aiRestClient.get()
                 .uri("/api/v1/ai/admin/stock-alerts")
                 .header("X-Internal-Token", internalToken.strip())
                 .retrieve()
                 .body(Map.class);
-            return ApiResponse.ok(response != null ? response : empty);
+            return response != null && response.get("alert") instanceof String alert ? alert : null;
         } catch (RestClientException e) {
-            return ApiResponse.ok(empty);
+            return null;
         }
     }
 
@@ -291,6 +300,13 @@ public class AiController {
             @PathVariable("requestId") String requestId, @AuthenticationPrincipal AuthUser me) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
             .body(ApiResponse.ok(aiOrderFormClient.status(requestId, me)));
+    }
+
+    @PostMapping("/payment/order-form/requests/{requestId}/notification/retry")
+    public ResponseEntity<ApiResponse<OrderFormStatus>> retryPaymentOrderFormNotification(
+            @PathVariable("requestId") String requestId, @AuthenticationPrincipal AuthUser me) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ApiResponse.ok(aiOrderFormClient.retryNotification(requestId, me)));
     }
 
     @GetMapping("/payment/order-form/download/{fileName}")

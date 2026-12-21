@@ -4,6 +4,7 @@ import lombok.Builder;
 import lombok.Getter;
 import org.myweb.uniplace.domain.commerce.domain.entity.Order;
 import org.myweb.uniplace.domain.commerce.domain.enums.OrderStatus;
+import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -24,6 +25,10 @@ public class OrderResponse {
     private List<RoomServiceOrderResponse> roomServiceOrders;
 
     public static OrderResponse from(Order order) {
+        return from(order, null);
+    }
+
+    public static OrderResponse from(Order order, Payment payment) {
         return OrderResponse.builder()
                 .orderId(order.getOrderId())
                 .userId(order.getUser().getUserId())
@@ -35,7 +40,7 @@ public class OrderResponse {
                         .map(OrderItemResponse::from)
                         .collect(Collectors.toList()))
                 .roomServiceOrders(order.getRoomServiceOrders().stream()
-                        .map(RoomServiceOrderResponse::from)
+                        .map(service -> RoomServiceOrderResponse.from(service, payment))
                         .collect(Collectors.toList()))
                 .build();
     }

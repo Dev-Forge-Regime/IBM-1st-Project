@@ -365,6 +365,8 @@ export const adminApi = {
 
   // contracts
   getContracts: ({
+    contractId,
+    rentTypeMismatchOnly,
     keyword,
     contractStatus,
     buildingId,
@@ -375,8 +377,11 @@ export const adminApi = {
     size = 10,
     sort = 'contractId',
     direct = 'DESC',
+    signal,
   } = {}) => {
     const q = buildQuery({
+      contractId,
+      rentTypeMismatchOnly: rentTypeMismatchOnly || undefined,
       keyword,
       contractStatus,
       buildingId,
@@ -388,7 +393,7 @@ export const adminApi = {
       sort,
       direct,
     });
-    return request(`/admin/contracts${q}`, { auth: true });
+    return request(`/admin/contracts${q}`, { auth: true, signal });
   },
   getActiveContractUniqueTenantCount: async () => {
     const size = 200;
@@ -420,8 +425,8 @@ export const adminApi = {
 
     return tenantIds.size;
   },
-  getContractById: (contractId) => {
-    return request(`/admin/contracts/${contractId}`, { auth: true });
+  getContractById: (contractId, signal) => {
+    return request(`/admin/contracts/${contractId}`, { auth: true, signal });
   },
   updateContract: (contractId, { contractStatus, moveinAt, pdfFile } = {}) => {
     const fd = new FormData();
@@ -443,6 +448,12 @@ export const adminApi = {
     }),
   getMonthlyChargeDetail: (chargeId) =>
     request(`/admin/monthly-charges/${chargeId}`, { auth: true }),
+  createRentCharge: ({ contractId, billingDt, price }) =>
+    request('/admin/monthly-charges', {
+      method: 'POST',
+      auth: true,
+      body: { contractId, chargeType: 'rent', billingDt, price },
+    }),
 
   // payments/refunds
   getPayments: () => request('/admin/payments', { auth: true }),
@@ -553,10 +564,10 @@ export const adminApi = {
     }),
   getProductBuildingStocks: (prodId) =>
     request(`/admin/products/${prodId}/building-stocks`, { auth: true }),
-  upsertProductBuildingStock: (prodId, buildingId, stock) =>
+  upsertProductBuildingStock: (prodId, buildingId, body) =>
     request(`/admin/products/${prodId}/building-stocks/${buildingId}`, {
       method: 'PUT',
-      body: { stock },
+      body,
       auth: true,
     }),
 
@@ -571,14 +582,8 @@ export const adminApi = {
       body,
       auth: true,
     }),
-  getRoomServiceOrderById: async (orderId) => {
-    const data = await request(
-      `/admin/room-services${buildQuery({ page: 0, size: 200, sort: 'createdAt' })}`,
-      { auth: true }
-    );
-    const items = data?.content ?? [];
-    return items.find((it) => Number(it.orderId) === Number(orderId)) ?? null;
-  },
+  getRoomServiceOrderById: (orderId) =>
+    request(`/admin/room-services/${orderId}`, { auth: true }),
 
   // affiliates
   getAffiliates: ({
