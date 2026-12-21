@@ -1,16 +1,6 @@
 name: backend-docker
 
 on:
-  push:
-    branches:
-      - dev
-    paths:
-      - ".github/workflows/backend-docker.yml"
-      - "uni-place-backend/src/**"
-      - "uni-place-backend/build.gradle"
-      - "uni-place-backend/settings.gradle"
-      - "uni-place-backend/gradle/**"
-      - "uni-place-backend/Dockerfile"
   workflow_dispatch:
     inputs:
       candidate_only:
@@ -20,7 +10,7 @@ on:
 
 jobs:
   makeTagAndRelease:
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.candidate_only }}
+    if: ${{ !inputs.candidate_only }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
