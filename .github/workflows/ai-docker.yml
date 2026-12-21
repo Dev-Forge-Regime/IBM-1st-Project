@@ -1,12 +1,6 @@
 name: ai-docker
 
 on:
-  push:
-    branches:
-      - dev
-    paths:
-      - ".github/workflows/ai-docker.yml"
-      - "AI/**"
   workflow_dispatch:
 
 jobs:
