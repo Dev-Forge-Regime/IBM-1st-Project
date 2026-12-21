@@ -41,5 +41,17 @@ public interface ComplainRepository extends JpaRepository<Complain, Integer> {
             Pageable pageable
     );
 
+    @Query("""
+            select c from Complain c
+             where c.userId = :userId
+               and (:code is null or c.code = :code)
+               and (:status is null or c.compSt = :status)
+               and (:keyword is null or :keyword = ''
+                    or locate(lower(:keyword), lower(c.compTitle)) > 0
+                    or locate(lower(:keyword), lower(coalesce(c.compCtnt, ''))) > 0)
+            """)
+    Page<Complain> searchMine(@Param("userId") String userId, @Param("code") String code,
+            @Param("status") ComplainStatus status, @Param("keyword") String keyword, Pageable pageable);
+
     Page<Complain> findByUserId(String userId, Pageable pageable);
 }

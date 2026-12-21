@@ -1402,6 +1402,61 @@ test('home cards link to an anonymous thread without exposing the owner @contrac
   }
 });
 
+test('the author and current administrator can open a private question photo after an upload retry @contracts', async ({ page, browser }) => {
+  const admin = await browser.newPage();
+  const reader = await browser.newPage();
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64'
+  );
+  try {
+    const [, , readerToken] = await Promise.all([
+      login(page, 'booking-a'), login(admin, 'booking-admin'), login(reader, 'booking-b'),
+    ]);
+    page.on('dialog', prompt => prompt.accept());
+    await page.goto(origin + '/support/qna/write');
+    await page.getByRole('combobox').selectOption('QNA_FACILITY');
+    await page.getByPlaceholder('제목을 입력하세요.').fill('창문 수리 문의');
+    await page.getByPlaceholder('문의 내용을 입력하세요.').fill('창문 손잡이의 수리 방법을 문의합니다.');
+    await page.getByLabel('사진 첨부').setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: png });
+    const posts = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/api/qna')) posts.push(request.url());
+    });
+    await page.route('**/api/files', route => route.fulfill({ status: 503, json: { success: false } }), { times: 1 });
+    const question = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/api/qna'));
+    await page.getByRole('button', { name: '등록', exact: true }).click();
+    const { qnaId } = (await (await question).json()).data;
+    const uploaded = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/api/files') && r.ok());
+    await page.getByRole('button', { name: '사진 다시 업로드' }).click();
+    const [photo] = (await (await uploaded).json()).data.files;
+    expect(photo.filePath).toBeFalsy();
+    expect(photo.viewUrl).toBe('/files/' + photo.fileId + '/view');
+    await page.waitForURL(origin + '/support/qna');
+    expect(posts).toHaveLength(1);
+    for (const tab of [page, admin]) {
+      await tab.goto(origin + '/support/qna/' + qnaId);
+      await expect(tab.getByRole('img', { name: 'fixture.png' })).toHaveAttribute('src', /^blob:/);
+      const [download] = await Promise.all([
+        tab.waitForEvent('download'),
+        tab.getByRole('button', { name: '다운로드', exact: true }).click(),
+      ]);
+      expect(download.suggestedFilename()).toBe('fixture.png');
+      const chunks = [];
+      for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+      expect(Buffer.concat(chunks)).toEqual(png);
+    }
+    const headers = { Authorization: 'Bearer ' + readerToken };
+    for (const path of [photo.viewUrl, photo.downloadUrl]) {
+      const url = origin + '/api' + path;
+      expect((await reader.request.get(url)).status()).toBe(401);
+      expect((await reader.request.get(url, { headers })).status()).toBe(403);
+    }
+  } finally {
+    await Promise.all([admin.close(), reader.close()]);
+  }
+});
+
 test('review chat uses the room and rating filters and returns only public data', async ({ page }) => {
   const token = await login(page, 'booking-review');
   const headers = { Authorization: 'Bearer ' + token };

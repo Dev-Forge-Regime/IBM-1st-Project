@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supportApi } from '../api/supportApi';
-import { useAuth } from '../../user/hooks/useAuth';
-import { useRequireAuth } from '../hooks/useRequireAuth';
+import withSupportSession from '../components/withSupportSession';
 import styles from './Support.module.css';
 
 const COMPLAIN_CATEGORIES = [
@@ -14,28 +13,14 @@ const COMPLAIN_CATEGORIES = [
   { code: 'COMP_ETC', label: '기타' },
 ];
 
-function normalizeRole(user) {
-  const raw =
-    user?.userRole ??
-    user?.role ??
-    user?.userRl ??
-    user?.user_role ??
-    user?.authority ??
-    user?.authorities?.[0];
+export default withSupportSession(ComplainEdit, '민원 접수');
 
-  return String(raw ?? '')
-    .toLowerCase()
-    .replace('role_', '');
-}
-
-export default function ComplainEdit() {
-  const { user } = useAuth();
+function ComplainEdit({ role, user }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const [form, setForm] = useState({ compTitle: '', compCtnt: '', code: '' });
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const role = normalizeRole(user);
   const isAdmin = role === 'admin';
   const isTenant = role === 'tenant';
 
@@ -46,11 +31,14 @@ export default function ComplainEdit() {
       return;
     }
 
+    const request = new AbortController();
+    const {signal} = request;
     supportApi
-      .getComplainDetail(id)
+      .getComplainDetail(id,signal)
       .then((res) => {
+        if (signal.aborted) return;
         // tenant는 본인 글만 수정 가능
-        if (isTenant && !isAdmin && res.userId !== user?.userId) {
+        if (isTenant && !isAdmin && res.userId !== user.userId) {
           navigate(`/support/complain/${id}`);
           return;
         }
@@ -60,11 +48,17 @@ export default function ComplainEdit() {
           code: res.code ?? '',
         });
       })
-      .finally(() => setLoading(false));
-  }, [id, isAdmin, isTenant, user, navigate]);
+      .catch(() => {
+        if (signal.aborted) return;
+        alert('민원 정보를 불러오지 못했습니다.');
+        navigate('/support/complain');
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => request.abort();
+  }, [id, isAdmin, isTenant, user.userId, navigate]);
 
-  const blocked = useRequireAuth(user, '민원 접수');
-  if (blocked) return null;
   if (!isAdmin && !isTenant) {
     return (
       <div className={styles.container}>

@@ -76,7 +76,8 @@ public final class AiDataContract {
             + " manage_fee, payment_day, contract_st, sign_at, movein_at, created_at, updated_at, rent_type, lessor_nm,"
             + " lessor_tel, lessor_addr, lessor_sign_file_id, contract_pdf_file_id FROM contract WHERE user_id = "
             + USER_ID,
-        "complain", "SELECT * FROM complain WHERE user_id = " + USER_ID,
+        "complain", "SELECT comp_id, comp_title, user_id, comp_ctnt, created_at, updated_at, comp_st, code,"
+            + " file_ck, reply_ck, reply_ctnt FROM complain WHERE user_id = " + USER_ID,
         "payment", "SELECT * FROM payment WHERE user_id = " + USER_ID,
         "qna", "SELECT * FROM qna WHERE user_id = " + USER_ID,
         "orders", ORDER_COLUMNS + " WHERE user_id = " + USER_ID,
