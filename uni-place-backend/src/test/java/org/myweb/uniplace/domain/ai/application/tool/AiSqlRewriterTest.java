@@ -138,7 +138,8 @@ class AiSqlRewriterTest {
         void personalTablesOnlyHoldTheSignedInUsersRows() {
             String rewritten = userSql("SELECT comp_title FROM complain WHERE user_id='someone-else' OR 1=1");
             assertThat(rewritten).isEqualTo(
-                "SELECT comp_title FROM (SELECT * FROM complain WHERE user_id = 'user-1') `complain`"
+                "SELECT comp_title FROM (SELECT comp_id, comp_title, user_id, comp_ctnt, created_at, updated_at, comp_st, code,"
+                    + " file_ck, reply_ck, reply_ctnt FROM complain WHERE user_id = 'user-1') `complain`"
                     + " WHERE user_id='someone-else' OR 1=1");
         }
 

@@ -11,6 +11,7 @@ import org.myweb.uniplace.global.web.RequestIdFilter;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
+import org.myweb.uniplace.domain.support.application.SupportAccess;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authorization.AuthorizationDecision;
@@ -35,6 +36,7 @@ public class SecurityConfig {
     private final JwtProvider jwtProvider;
     private final UserRepository userRepository;
     private final CurrentAdministrator currentAdministrator;
+    private final SupportAccess supportAccess;
     private final CustomOAuth2UserService customOAuth2UserService;
     private final OAuth2SuccessHandler oAuth2SuccessHandler;
     private final OAuth2FailureHandler oAuth2FailureHandler;
@@ -113,23 +115,18 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/faqs").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.PUT, "/faqs/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.DELETE, "/faqs/**").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.GET, "/complains/me").authenticated()
-                .requestMatchers(HttpMethod.GET, "/complains").authenticated()
-                .requestMatchers(HttpMethod.GET, "/complains/**").authenticated()
-                .requestMatchers(HttpMethod.POST, "/complains").hasAnyRole("ADMIN", "TENANT")
-                .requestMatchers(HttpMethod.PUT, "/complains/**").hasAnyRole("ADMIN", "TENANT")
-                .requestMatchers(HttpMethod.PATCH, "/complains/**").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.DELETE, "/complains/**").hasAnyRole("ADMIN", "TENANT")
-                .requestMatchers(HttpMethod.GET, "/qna/all").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.GET, "/qna").authenticated()
-                .requestMatchers(HttpMethod.GET, "/qna/**").authenticated()
-                .requestMatchers(HttpMethod.POST, "/qna").hasAnyRole("ADMIN", "TENANT")
-                .requestMatchers(HttpMethod.POST, "/qna/**").hasAnyRole("ADMIN", "TENANT")
-                .requestMatchers(HttpMethod.PUT, "/qna/**").hasAnyRole("ADMIN", "TENANT")
-                .requestMatchers(HttpMethod.PATCH, "/qna/**").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.DELETE, "/qna/**").hasAnyRole("ADMIN", "TENANT")
+                .requestMatchers("/qna/all", "/qna/*/answer", "/qna/*/status",
+                        "/complains/*/status", "/complains/*/reply")
+                        .access((authentication, context) ->
+                                new AuthorizationDecision(currentAdministrator.matches(authentication.get().getPrincipal())))
+                .requestMatchers(HttpMethod.GET, "/complains", "/complains/**", "/qna", "/qna/**")
+                        .access((authentication, context) ->
+                                new AuthorizationDecision(supportAccess.currentMember(authentication.get().getPrincipal())))
+                .requestMatchers("/complains", "/complains/**", "/qna", "/qna/**")
+                        .access((authentication, context) ->
+                                new AuthorizationDecision(supportAccess.canWrite(authentication.get().getPrincipal())))
                 .requestMatchers("/static-files/AI_DOCUMENT/**", "/static-files/CONTRACT/**",
-                        "/static-files/INSPECTION/**").denyAll()
+                        "/static-files/INSPECTION/**", "/static-files/QNA/**", "/static-files/COMPLAIN/**").denyAll()
                 .requestMatchers(HttpMethod.GET, "/files/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/files").permitAll()            
                 .requestMatchers(HttpMethod.POST, "/files").permitAll()

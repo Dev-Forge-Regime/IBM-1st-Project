@@ -87,4 +87,8 @@ public interface UploadFileRepository extends JpaRepository<UploadFile, Integer>
          where f.fileId in :ids
     """)
     int softDeleteByIds(@Param("ids") List<Integer> ids);
+
+    @Modifying(flushAutomatically = true)
+    @Query("update UploadFile f set f.deleteYn = 'Y' where f.fileParentType = :type and f.fileParentId in :parents")
+    int softDeleteAttachments(@Param("type") String type, @Param("parents") List<Integer> parents);
 }

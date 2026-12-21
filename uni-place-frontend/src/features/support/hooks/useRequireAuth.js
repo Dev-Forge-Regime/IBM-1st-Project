@@ -16,6 +16,7 @@ export function useRequireAuth(user, serviceName = '이 서비스') {
 
   // 언마운트 감지 (로그아웃 시 컴포넌트가 사라지는 중엔 alert 안 띄움)
   useEffect(() => {
+    unmounted.current = false;
     return () => {
       unmounted.current = true;
     };

@@ -91,6 +91,7 @@ public enum ErrorCode {
     BILLING_DUPLICATE_RENT(HttpStatus.CONFLICT, "BILLING_DUPLICATE_RENT", "같은 달에 월세가 중복 청구되었습니다. 관리자에게 확인해 주세요."),
 
     // ===== Support =====
+    QNA_ALREADY_ANSWERED(HttpStatus.CONFLICT, "QNA_409", "이미 답변이 등록되었습니다. 기존 답변을 수정해 주세요."),
     QNA_NOT_FOUND(HttpStatus.NOT_FOUND, "QNA_404", "QnA 게시글을 찾을 수 없습니다."),
     NOTICE_NOT_FOUND(HttpStatus.NOT_FOUND, "NOTICE_404", "공지사항을 찾을 수 없습니다."),
     FAQ_NOT_FOUND(HttpStatus.NOT_FOUND, "FAQ_404", "FAQ를 찾을 수 없습니다."),

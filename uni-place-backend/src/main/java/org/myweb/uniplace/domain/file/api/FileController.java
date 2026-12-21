@@ -36,8 +36,9 @@ public class FileController {
     private final AiDocumentAccess aiDocuments;
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ApiResponse<FileUploadResponse> upload(@ModelAttribute FileUploadRequest request) {
-        return ApiResponse.ok(fileService.uploadFromApi(request));
+    public ApiResponse<FileUploadResponse> upload(@ModelAttribute FileUploadRequest request,
+                                                @AuthenticationPrincipal AuthUser me) {
+        return ApiResponse.ok(fileService.uploadFromApi(request, me));
     }
 
     // ── 일반 조회 ────────────────────────────────────────────────────────────

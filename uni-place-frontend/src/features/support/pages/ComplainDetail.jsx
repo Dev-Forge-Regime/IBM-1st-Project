@@ -1,8 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { supportApi } from '../api/supportApi';
-import { toApiImageUrl } from '../../file/api/fileApi';
-import { useAuth } from '../../user/hooks/useAuth';
+import SupportAttachments from '../components/SupportAttachments';
+import withSupportSession from '../components/withSupportSession';
 import styles from './Support.module.css';
 
 const STATUS_MAP = {
@@ -17,31 +17,17 @@ const IMPORTANCE_MAP = {
   low: { label: '낮음', color: '#8c8c8c', bg: '#f5f5f5' },
 };
 
-function normalizeRole(user) {
-  const raw =
-    user?.userRole ??
-    user?.role ??
-    user?.userRl ??
-    user?.user_role ??
-    user?.authority ??
-    user?.authorities?.[0];
-  return String(raw ?? '')
-    .toLowerCase()
-    .replace('role_', '');
-}
+export default withSupportSession(ComplainDetail, '민원 접수');
 
-export default function ComplainDetail() {
-  const { user } = useAuth();
+function ComplainDetail({ role, user }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const fileInputRef = useRef(null);
   const complainListPath = location.pathname.startsWith('/admin/')
     ? '/admin/support/complain'
     : '/support/complain';
 
   const [data, setData] = useState(null);
-  const [images, setImages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -49,15 +35,10 @@ export default function ComplainDetail() {
   const [statusValue, setStatusValue] = useState('received');
   const [statusSubmitting, setStatusSubmitting] = useState(false);
 
-  // 이미지 추가
-  const [pendingImages, setPendingImages] = useState([]);
-  const [uploadingImages, setUploadingImages] = useState(false);
-
   // 관리자 답변
   const [replyCtnt, setReplyCtnt] = useState('');
   const [replySubmitting, setReplySubmitting] = useState(false);
 
-  const role = normalizeRole(user);
   const isAdmin = role === 'admin';
   const isTenant = role === 'tenant';
   const isOwner = isTenant && data?.userId === user?.userId;
@@ -67,38 +48,42 @@ export default function ComplainDetail() {
   // replyCk가 'Y'이면 이미 답변이 있는 상태
   const hasReply = data?.replyCk === 'Y';
 
-  const loadDetail = async () => {
-    setLoading(true);
-    setReplyCtnt('');
-    setPendingImages([]);
-    try {
-      const [res, files] = await Promise.all([
-        supportApi.getComplainDetail(id),
-        supportApi.getFilesByParent('COMPLAIN', Number(id)).catch(() => []),
-      ]);
-      setData(res);
-      setImages(Array.isArray(files) ? files : []);
-      setStatusValue(res?.compSt ?? 'received');
-      // 기존 답변 내용이 있으면 입력창에 채워두기
-      if (res?.replyCtnt) setReplyCtnt(res.replyCtnt);
-    } catch (err) {
-      if (Number(err?.status) === 404) {
-        navigate(complainListPath, { replace: true });
-        return;
-      }
-      setError(err.message || '민원 정보를 불러오지 못했습니다.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
+    const request = new AbortController();
+    const { signal } = request;
+    const loadDetail = async () => {
+      try {
+        const res = await supportApi.getComplainDetail(id, signal);
+        if (signal.aborted) return;
+        setData(res);
+        setStatusValue(res?.compSt ?? 'received');
+        // 기존 답변 내용이 있으면 입력창에 채워두기
+        if (res?.replyCtnt) setReplyCtnt(res.replyCtnt);
+      } catch (err) {
+        if (signal.aborted) return;
+        if (Number(err?.status) === 404) {
+          navigate(complainListPath, { replace: true });
+          return;
+        }
+        setError(err.message || '민원 정보를 불러오지 못했습니다.');
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    };
     loadDetail();
-  }, [id]); // eslint-disable-line
+    return () => request.abort();
+  }, [id, complainListPath, navigate]);
 
   if (loading) return <div style={{ padding: 24 }}>로딩중...</div>;
-  if (error) return <div style={{ padding: 24, color: 'red' }}>{error}</div>;
+  if (error)
+    return (
+      <div role="alert" style={{ padding: 24, color: 'red' }}>
+        {error}
+      </div>
+    );
   if (!data) return null;
+  if (!isAdmin && data.userId !== user.userId)
+    return <p role="alert">본인의 민원만 확인할 수 있습니다.</p>;
 
   const handleDelete = async () => {
     if (!window.confirm('민원을 삭제하시겠습니까?')) return;
@@ -125,49 +110,6 @@ export default function ComplainDetail() {
       alert(e.message || '민원 상태 변경에 실패했습니다.');
     } finally {
       setStatusSubmitting(false);
-    }
-  };
-
-  const handleImageAdd = (e) => {
-    const files = Array.from(e.target.files || []);
-    const allowed = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-    const valid = files.filter((f) => allowed.includes(f.type));
-    if (valid.length !== files.length)
-      alert('이미지 파일(PNG, JPG, GIF, WEBP)만 업로드 가능합니다.');
-    setPendingImages((prev) => [
-      ...prev,
-      ...valid.map((file) => ({ file, previewUrl: URL.createObjectURL(file) })),
-    ]);
-    e.target.value = '';
-  };
-
-  const handleRemovePending = (idx) => {
-    setPendingImages((prev) => {
-      URL.revokeObjectURL(prev[idx].previewUrl);
-      return prev.filter((_, i) => i !== idx);
-    });
-  };
-
-  const handleUploadPending = async () => {
-    if (!pendingImages.length) return;
-    setUploadingImages(true);
-    try {
-      await supportApi.uploadFiles(
-        'COMPLAIN',
-        Number(id),
-        pendingImages.map((p) => p.file)
-      );
-      const files = await supportApi
-        .getFilesByParent('COMPLAIN', Number(id))
-        .catch(() => []);
-      setImages(Array.isArray(files) ? files : []);
-      pendingImages.forEach((p) => URL.revokeObjectURL(p.previewUrl));
-      setPendingImages([]);
-      alert('사진이 첨부되었습니다.');
-    } catch (e) {
-      alert(e.message || '사진 업로드에 실패했습니다.');
-    } finally {
-      setUploadingImages(false);
     }
   };
 
@@ -232,7 +174,8 @@ export default function ComplainDetail() {
         )}
 
         {/* AI 중요도 표시 */}
-        {data.importance &&
+        {isAdmin &&
+          data.importance &&
           (() => {
             const imp = IMPORTANCE_MAP[data.importance];
             return imp ? (
@@ -261,139 +204,17 @@ export default function ComplainDetail() {
               </div>
             ) : null;
           })()}
-        {!data.importance && <div style={{ marginBottom: 16 }} />}
+        {(!isAdmin || !data.importance) && <div style={{ marginBottom: 16 }} />}
 
         <div style={{ lineHeight: 1.8, whiteSpace: 'pre-wrap' }}>
           {data.compCtnt}
         </div>
 
-        {/* 첨부 이미지 */}
-        {images.length > 0 && (
-          <div
-            style={{
-              marginTop: 20,
-              borderTop: '1px solid #eee',
-              paddingTop: 16,
-            }}
-          >
-            <p
-              style={{
-                fontWeight: 600,
-                marginBottom: 12,
-                fontSize: 14,
-                color: 'var(--muted)',
-              }}
-            >
-              첨부 사진
-            </p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-              {images.map((img) => (
-                <a
-                  key={img.fileId}
-                  href={toApiImageUrl(img.viewUrl || img.adminViewUrl || '')}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <img
-                    src={toApiImageUrl(img.viewUrl || img.adminViewUrl || '')}
-                    alt={img.originFilename}
-                    style={{
-                      width: 120,
-                      height: 96,
-                      objectFit: 'cover',
-                      borderRadius: 8,
-                      border: '1px solid #ddd',
-                      cursor: 'pointer',
-                    }}
-                  />
-                </a>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* 사진 추가 (본인/관리자) */}
-        {canEdit && (
-          <div style={{ marginTop: 16 }}>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              multiple
-              style={{ display: 'none' }}
-              onChange={handleImageAdd}
-            />
-            <button
-              type="button"
-              className={styles.pageBtn}
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploadingImages}
-              style={{ marginBottom: 8, fontSize: 13 }}
-            >
-              + 사진 추가
-            </button>
-            {pendingImages.length > 0 && (
-              <div>
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    gap: 10,
-                    marginBottom: 8,
-                  }}
-                >
-                  {pendingImages.map((item, idx) => (
-                    <div key={idx} style={{ position: 'relative' }}>
-                      <img
-                        src={item.previewUrl}
-                        alt=""
-                        style={{
-                          width: 100,
-                          height: 80,
-                          objectFit: 'cover',
-                          borderRadius: 8,
-                          border: '1.5px solid var(--primary)',
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleRemovePending(idx)}
-                        style={{
-                          position: 'absolute',
-                          top: -6,
-                          right: -6,
-                          width: 20,
-                          height: 20,
-                          borderRadius: '50%',
-                          background: '#e55',
-                          color: '#fff',
-                          border: 'none',
-                          cursor: 'pointer',
-                          fontSize: 12,
-                          lineHeight: '20px',
-                          textAlign: 'center',
-                          padding: 0,
-                        }}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  className={styles.buttonPrimary}
-                  onClick={handleUploadPending}
-                  disabled={uploadingImages}
-                  style={{ fontSize: 13 }}
-                >
-                  {uploadingImages
-                    ? '업로드 중...'
-                    : `사진 ${pendingImages.length}장 업로드`}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+        <SupportAttachments
+          parentType="COMPLAIN"
+          parentId={Number(id)}
+          canUpload={canEdit}
+        />
 
         {/* 처리상태 변경 + 수정/삭제 버튼 (관리자/본인) */}
         {canEdit && (
