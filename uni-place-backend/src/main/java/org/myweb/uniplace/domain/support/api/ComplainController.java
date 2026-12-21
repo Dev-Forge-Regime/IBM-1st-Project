@@ -37,7 +37,7 @@ public class ComplainController {
             @RequestParam(name = "size", defaultValue = "20") int size
     ) {
         if (page < 1) page = 1;
-        if (size < 1) size = 20;
+        size = size < 1 ? 20 : Math.min(size, 100);
 
         Pageable pageable = PageRequest.of(page - 1, size);
         if (!isAdmin(authUser)) {
@@ -57,8 +57,9 @@ public class ComplainController {
             @RequestParam(name = "direct", defaultValue = "DESC") String direct
     ) {
         if (page < 1) page = 1;
-        if (size < 1) size = 10;
+        size = size < 1 ? 10 : Math.min(size, 100);
 
+        if (!java.util.Set.of("compId", "createdAt", "updatedAt", "compSt", "compTitle").contains(sort)) sort = "compId";
         Sort.Direction direction =
                 "ASC".equalsIgnoreCase(direct) ? Sort.Direction.ASC : Sort.Direction.DESC;
 

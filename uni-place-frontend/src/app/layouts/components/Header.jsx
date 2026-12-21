@@ -52,7 +52,7 @@ function IconAdmin() {
 
 /* ── 네비게이션 데이터 ──────────────────────────────────────
    커뮤니티를 마지막으로
-   공용공간: /spaces는 App.js에 없으므로 /reservations/space/list 사용
+   공용공간: /spaces는 App.jsx에 없으므로 /reservations/space/list 사용
 ──────────────────────────────────────────────────────────── */
 const NAV_ITEMS = [
   {

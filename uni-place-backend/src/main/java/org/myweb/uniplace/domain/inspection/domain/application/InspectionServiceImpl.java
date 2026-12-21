@@ -5,6 +5,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.myweb.uniplace.domain.file.api.dto.request.FileUploadRequest;
 import org.myweb.uniplace.domain.file.api.dto.response.FileResponse;
 import org.myweb.uniplace.domain.file.application.FileService;
+import org.myweb.uniplace.domain.file.domain.entity.UploadFile;
+import org.myweb.uniplace.domain.file.domain.enums.FileRefType;
+import org.myweb.uniplace.domain.file.repository.UploadFileRepository;
 import org.myweb.uniplace.domain.inspection.api.dto.request.InspectionCreateRequest;
 import org.myweb.uniplace.domain.inspection.api.dto.response.InspectionDetailResponse;
 import org.myweb.uniplace.domain.inspection.api.dto.response.InspectionSummaryResponse;
@@ -13,32 +16,38 @@ import org.myweb.uniplace.domain.inspection.domain.entity.Inspection;
 import org.myweb.uniplace.domain.inspection.domain.entity.MaintenanceTicket;
 import org.myweb.uniplace.domain.inspection.domain.enums.InspectionSpaceType;
 import org.myweb.uniplace.domain.inspection.domain.enums.InspectionStatus;
-import org.myweb.uniplace.domain.inspection.domain.enums.IssueSeverity;
 import org.myweb.uniplace.domain.inspection.domain.enums.TicketStatus;
 import org.myweb.uniplace.domain.inspection.domain.infrastructure.InspectionAiClient;
 import org.myweb.uniplace.domain.inspection.domain.infrastructure.InspectionAiClient.InspectionAiResult;
 import org.myweb.uniplace.domain.inspection.domain.repository.InspectionRepository;
 import org.myweb.uniplace.domain.inspection.domain.repository.MaintenanceTicketRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
-import org.myweb.uniplace.global.storage.StorageService;
-import org.myweb.uniplace.domain.inspection.api.dto.response.InspectionDetailResponse;
 import org.myweb.uniplace.global.exception.ErrorCode;
-import org.myweb.uniplace.global.util.CustomMultipartFile;
+import org.myweb.uniplace.global.storage.StorageService;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.math.BigDecimal;
-
-
-
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Slf4j
 @Service
@@ -49,108 +58,232 @@ public class InspectionServiceImpl implements InspectionService {
     private final InspectionRepository inspectionRepository;
     private final MaintenanceTicketRepository ticketRepository;
     private final FileService fileService;
+    private final UploadFileRepository uploadFileRepository;
     private final InspectionAiClient aiClient;
     private final StorageService storageService;
-
+    private final InspectionRequestRegistry requests;
+    private final TransactionTemplate transactions;
 
     private static final String FILE_PARENT_TYPE = "INSPECTION";
     private static final int    TEMP_PARENT_ID   = 0;
 
     @Override
-    public InspectionDetailResponse createInspection(
-            InspectionCreateRequest request,
-            MultipartFile afterImage,
-            String inspectorId
-    ) {
+    public InspectionDetailResponse createInspection(InspectionCreateRequest request, MultipartFile afterImage,
+                                                      String inspectorId) {
+        InspectionPhoto photo = InspectionPhoto.fromUpload(afterImage);
         InspectionSpaceType spaceType = InspectionSpaceType.valueOf(request.getSpaceType());
+        Integer beforeFileId = inspectionRepository.previousPhoto(spaceType.name(), request.getSpaceId(), null).orElse(null);
 
-        // ── 1. after 이미지 저장 ────────────────────────────────────────────
-        FileUploadRequest afterUploadReq = FileUploadRequest.builder()
-                .fileParentType(FILE_PARENT_TYPE)
-                .fileParentId(TEMP_PARENT_ID)
-                .files(List.of(afterImage))
-                .build();
-        FileResponse afterFileResp = fileService.uploadFiles(afterUploadReq).getFiles().get(0);
-        Integer afterFileId = afterFileResp.getFileId();
-        log.info("[INSPECTION] after 이미지 저장 완료 - fileId={}", afterFileId);
-
-        // ── 2. 이전 점검 조회 (before 이미지 가져오기) ─────────────────────
-        Optional<Inspection> prevOpt = inspectionRepository
-                .findTopBySpaceTypeAndSpaceIdOrderByCreatedAtDesc(spaceType, request.getSpaceId());
-
-        Integer beforeFileId    = null;
-        String  beforeImageB64  = null;
-
-        if (prevOpt.isPresent()) {
-            beforeFileId   = prevOpt.get().getAfterFileId();
-            beforeImageB64 = readFileAsBase64(beforeFileId);
-            log.info("[INSPECTION] 이전 점검 존재 - beforeFileId={}", beforeFileId);
-        } else {
-            log.info("[INSPECTION] 첫 번째 점검 → before 이미지 없음");
+        InspectionAiResult result;
+        try {
+            result = aiClient.compare(readFileAsBase64(beforeFileId, ErrorCode.INSPECTION_INVALID_BASELINE),
+                    photo.base64(), spaceType.name(), request.getSpaceId());
+        } catch (BusinessException failure) {
+            if (failure.getErrorCode() != ErrorCode.INSPECTION_ANALYSIS_UNAVAILABLE) {
+                throw failure;
+            }
+            result = null;
         }
 
-        // ── 3. after 이미지 base64 변환 ─────────────────────────────────────
-        String afterImageB64 = readFileAsBase64(afterFileId);
-
-        // ── 4. Python AI 서버 호출 ─────────────────────────────────────────
-        InspectionAiResult aiResult = aiClient.compare(
-                beforeImageB64, afterImageB64,
-                spaceType.name(), request.getSpaceId()
-        );
-
-        // ── 5. diff 이미지 저장 ─────────────────────────────────────────────
-        Integer diffFileId = null;
-        if (aiResult.diffImageB64() != null) {
-            diffFileId = saveDiffImage(aiResult.diffImageB64(), TEMP_PARENT_ID);
-            log.info("[INSPECTION] diff 이미지 저장 완료 - fileId={}", diffFileId);
+        Inspection inspection = newInspection(request, inspectorId, photo, spaceType, beforeFileId);
+        if (result == null) {
+            inspection.setInspectionStatus(InspectionStatus.analysis_failed);
+            inspection.setAiSummary(ErrorCode.INSPECTION_ANALYSIS_UNAVAILABLE.getMessage());
+            return buildDetailResponse(inspectionRepository.save(inspection), List.of());
         }
+        return saveAnalysis(inspection, result);
+    }
 
-        // ── 6. 점검 상태 결정 ───────────────────────────────────────────────
-        InspectionStatus status;
-        if (aiResult.isFirstInspection()) {
-            status = InspectionStatus.completed;
-        } else if (!aiResult.hasSignificantChange()) {
-            status = InspectionStatus.no_change;
-        } else if (!aiResult.detectedIssues().isEmpty()) {
-            status = InspectionStatus.issue_detected;
-        } else {
-            status = InspectionStatus.completed;
-        }
-
-        // ── 7. Inspection 레코드 저장 ────────────────────────────────────────
-        Inspection inspection = Inspection.builder()
+    private Inspection newInspection(InspectionCreateRequest request, String inspectorId, InspectionPhoto photo,
+                                     InspectionSpaceType spaceType, Integer beforeFileId) {
+        return Inspection.builder()
                 .spaceType(spaceType)
+                .accessBuildingId(inspectionRepository.resolveBuilding(spaceType.name(), request.getSpaceId()).orElse(null))
                 .spaceId(request.getSpaceId())
                 .inspectorId(inspectorId)
                 .beforeFileId(beforeFileId)
-                .afterFileId(afterFileId)
-                .diffFileId(diffFileId)
-                .changePercent(BigDecimal.valueOf(aiResult.changePercent()))
-                .inspectionStatus(status)
+                .afterFileId(uploadPhoto(photo, "inspection"))
                 .inspectionMemo(request.getInspectionMemo())
                 .build();
+    }
 
+    @Override
+    public InspectionDetailResponse queueInspection(InspectionCreateRequest request, MultipartFile afterImage,
+                                                     String inspectorId) {
+        InspectionPhoto photo = InspectionPhoto.fromUpload(afterImage);
+        InspectionSpaceType type = InspectionSpaceType.valueOf(request.getSpaceType());
+        var receipt = requests.reserve(inspectorId, request.getRequestId());
+        if (receipt.photoHash() != null) {
+            // A deleted inspection retains its receipt so a late replay cannot recreate it.
+            var existing = getInspection(receipt.requireInspectionId());
+            if (!existing.getSpaceType().equals(type.name()) || !existing.getSpaceId().equals(request.getSpaceId())
+                    || !Objects.equals(existing.getInspectionMemo(), request.getInspectionMemo())
+                    || !receipt.matches(photo)) {
+                throw new BusinessException(ErrorCode.INSPECTION_REQUEST_CONFLICT);
+            }
+            return existing;
+        }
+
+        Inspection inspection = newInspection(request, inspectorId, photo, type, null);
+        inspection.setBaselineFixed(false);
+        inspection.queueAnalysis();
+        inspectionRepository.save(inspection);
+        requests.attach(inspectorId, request.getRequestId(), inspection.getInspectionId(), photo);
+        return buildDetailResponse(inspection, List.of());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public InspectionDetailResponse getByRequestId(String inspectorId, String requestId) {
+        return getInspection(requests.lookup(inspectorId, requestId));
+    }
+
+    @Override
+    public InspectionDetailResponse queueRetry(Integer inspectionId, String analysisId) {
+        Inspection inspection = lockedInspection(inspectionId);
+        if ((inspection.getInspectionStatus() == InspectionStatus.analysis_failed
+                || inspection.getInspectionStatus() == InspectionStatus.analysis_cancelled)
+                && Objects.equals(inspection.getAnalysisId(), analysisId)) {
+            inspection.queueAnalysis();
+        }
+        return buildDetailResponse(inspection, ticketRepository.findByInspectionId(inspectionId));
+    }
+
+    @Override
+    public InspectionDetailResponse cancelAnalysis(Integer inspectionId, String analysisId) {
+        Inspection inspection = lockedInspection(inspectionId);
+        inspection.cancelAnalysis(analysisId);
+        return buildDetailResponse(inspection, ticketRepository.findByInspectionId(inspectionId));
+    }
+
+    private Inspection lockedInspection(Integer inspectionId) {
+        return inspectionRepository.findByIdForUpdate(inspectionId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.INSPECTION_NOT_FOUND));
+    }
+
+    @Override
+    public InspectionDetailResponse retryAnalysis(Integer inspectionId) {
+        Inspection inspection = lockedInspection(inspectionId);
+        if (inspection.getAnalysisId() != null || inspection.getInspectionStatus() != InspectionStatus.analysis_failed) {
+            return buildDetailResponse(inspection, ticketRepository.findByInspectionId(inspectionId));
+        }
+
+        InspectionAiResult result = aiClient.compare(
+                readFileAsBase64(inspection.getBeforeFileId(), ErrorCode.INSPECTION_INVALID_BASELINE),
+                readFileAsBase64(inspection.getAfterFileId(), ErrorCode.INSPECTION_INVALID_IMAGE),
+                inspection.getSpaceType().name(), inspection.getSpaceId());
+        return saveAnalysis(inspection, result);
+    }
+
+    // The claim commits before storage or AI calls. Cancellation and deletion can proceed during either call.
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public boolean processNextAnalysis() {
+        Inspection claim = transactions.execute(tx -> inspectionRepository.lockNextPending().map(inspection -> {
+            if (!inspection.isBaselineFixed()) {
+                inspection.setBeforeFileId(inspectionRepository.previousPhoto(inspection.getSpaceType().name(),
+                        inspection.getSpaceId(), inspection.getInspectionId()).orElse(null));
+                inspection.setBaselineFixed(true);
+            }
+            inspection.setInspectionStatus(InspectionStatus.analysis_running);
+            inspection.setAnalysisStartedAt(LocalDateTime.now(ZoneOffset.UTC));
+            return inspection;
+        }).orElse(null));
+        if (claim == null) {
+            return false;
+        }
+        try {
+            String before = readFileAsBase64(claim.getBeforeFileId(), ErrorCode.INSPECTION_INVALID_BASELINE);
+            String after = readFileAsBase64(claim.getAfterFileId(), ErrorCode.INSPECTION_INVALID_IMAGE);
+            compareWhileActive(claim, before, after).ifPresent(result ->
+                    transactions.executeWithoutResult(tx -> currentAttempt(claim).ifPresent(inspection -> {
+                        inspection.setAnalysisStartedAt(null);
+                        saveAnalysis(inspection, result);
+                    })));
+        } catch (RuntimeException failure) {
+            log.warn("Inspection analysis failed inspectionId={} type={}",
+                    claim.getInspectionId(), failure.getClass().getSimpleName());
+            var reason = failure instanceof BusinessException error ? error.getErrorCode()
+                    : ErrorCode.INSPECTION_ANALYSIS_UNAVAILABLE;
+            transactions.executeWithoutResult(tx -> currentAttempt(claim).ifPresent(inspection -> {
+                inspection.setAnalysisStartedAt(null);
+                inspection.setInspectionStatus(InspectionStatus.analysis_failed);
+                inspection.setAiSummary(reason.getMessage());
+            }));
+        }
+        return true;
+    }
+
+    private Optional<InspectionAiResult> compareWhileActive(Inspection claim, String before, String after) {
+        var call = new FutureTask<>(() ->
+                aiClient.compare(before, after, claim.getSpaceType().name(), claim.getSpaceId()));
+        if (!isRunning(claim)) {
+            return Optional.empty();
+        }
+        Thread.startVirtualThread(call);
+        try {
+            while (true) {
+                try {
+                    return Optional.of(call.get(1, TimeUnit.SECONDS));
+                } catch (TimeoutException waiting) {
+                    // Cancellation can be committed by a different Spring instance.
+                    if (!isRunning(claim)) {
+                        return Optional.empty();
+                    }
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException(ErrorCode.INSPECTION_ANALYSIS_UNAVAILABLE);
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            throw new IllegalStateException(failure.getCause());
+        } finally {
+            call.cancel(true);
+        }
+    }
+
+    private boolean isRunning(Inspection claim) {
+        return inspectionRepository.existsByInspectionIdAndAnalysisIdAndInspectionStatus(
+                claim.getInspectionId(), claim.getAnalysisId(), InspectionStatus.analysis_running);
+    }
+
+    private Optional<Inspection> currentAttempt(Inspection claim) {
+        return inspectionRepository.findByIdForUpdate(claim.getInspectionId())
+                .filter(current -> current.getInspectionStatus() == InspectionStatus.analysis_running
+                        && claim.getAnalysisId().equals(current.getAnalysisId()));
+    }
+
+    private InspectionDetailResponse saveAnalysis(Inspection inspection, InspectionAiResult result) {
+        InspectionPhoto diff = decodeDiff(result.diffImageB64());
+        if (diff != null) {
+            inspection.setDiffFileId(uploadPhoto(diff, "comparison"));
+        }
+        inspection.setChangePercent(BigDecimal.valueOf(result.changePercent()));
+        inspection.setAiSummary(result.aiSummary());
+        if (result.isFirstInspection()) {
+            inspection.setInspectionStatus(InspectionStatus.completed);
+        } else if (!result.hasSignificantChange()) {
+            inspection.setInspectionStatus(InspectionStatus.no_change);
+        } else {
+            inspection.setInspectionStatus(result.detectedIssues().isEmpty()
+                    ? InspectionStatus.completed : InspectionStatus.issue_detected);
+        }
         Inspection saved = inspectionRepository.save(inspection);
-
-        // ── 8. 유지보수 티켓 자동 생성 ──────────────────────────────────────
-        List<MaintenanceTicket> tickets = aiResult.detectedIssues().stream()
+        var tickets = result.detectedIssues().stream()
                 .map(issue -> MaintenanceTicket.builder()
                         .inspectionId(saved.getInspectionId())
-                        .spaceType(spaceType)
-                        .spaceId(request.getSpaceId())
+                        .spaceType(saved.getSpaceType())
+                        .spaceId(saved.getSpaceId())
                         .issueType(issue.issueType())
-                        .severity(IssueSeverity.valueOf(issue.severity()))
+                        .severity(issue.severity())
                         .description(issue.description())
                         .ticketStatus(TicketStatus.open)
                         .build())
                 .toList();
-
-        if (!tickets.isEmpty()) {
-            ticketRepository.saveAll(tickets);
-            log.info("[INSPECTION] 티켓 {}개 자동 생성", tickets.size());
-        }
-
-        return buildDetailResponse(saved, tickets, aiResult.aiSummary());
+        return buildDetailResponse(saved, tickets.isEmpty() ? tickets : ticketRepository.saveAll(tickets));
     }
 
     @Override
@@ -158,8 +291,7 @@ public class InspectionServiceImpl implements InspectionService {
     public InspectionDetailResponse getInspection(Integer inspectionId) {
         Inspection inspection = inspectionRepository.findById(inspectionId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.INSPECTION_NOT_FOUND));
-        List<MaintenanceTicket> tickets = ticketRepository.findByInspectionId(inspectionId);
-        return buildDetailResponse(inspection, tickets, null);
+        return buildDetailResponse(inspection, ticketRepository.findByInspectionId(inspectionId));
     }
 
     @Override
@@ -217,8 +349,7 @@ public class InspectionServiceImpl implements InspectionService {
 
     @Override
     public void deleteInspection(Integer inspectionId) {
-        Inspection inspection = inspectionRepository.findById(inspectionId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.INSPECTION_NOT_FOUND));
+        Inspection inspection = lockedInspection(inspectionId);
 
         // ── 1. 연관 티켓 먼저 삭제 ──────────────────────────────────────────
         List<MaintenanceTicket> tickets = ticketRepository.findByInspectionId(inspectionId);
@@ -228,7 +359,7 @@ public class InspectionServiceImpl implements InspectionService {
         }
 
         // ── 2. 파일 소프트 삭제 (after + diff만, before는 이전 점검 파일이라 삭제 X) ──
-        List<Integer> fileIdsToDelete = new java.util.ArrayList<>();
+        List<Integer> fileIdsToDelete = new ArrayList<>();
         if (inspection.getAfterFileId() != null) fileIdsToDelete.add(inspection.getAfterFileId());
         if (inspection.getDiffFileId()  != null) fileIdsToDelete.add(inspection.getDiffFileId());
         if (!fileIdsToDelete.isEmpty()) {
@@ -241,49 +372,65 @@ public class InspectionServiceImpl implements InspectionService {
         log.info("[INSPECTION] 점검 삭제 완료 - inspectionId={}", inspectionId);
     }
 
-    // ── private 헬퍼 ────────────────────────────────────────────────────────
-
-    /** 파일 ID → base64 문자열 변환 (Spring Boot → Python 전송용) */
-    private String readFileAsBase64(Integer fileId) {
-        try {
-            FileResponse meta = fileService.getFile(fileId);
-            byte[] bytes = storageService.read(meta.getFilePath(), meta.getRenameFilename()).readAllBytes();
+    private String readFileAsBase64(Integer fileId, ErrorCode invalidPhoto) {
+        if (fileId == null) {
+            return null;
+        }
+        UploadFile file = photoFile(fileId).orElseThrow(() -> new BusinessException(invalidPhoto));
+        try (var stream = storageService.read(file.getFilePath(), file.getRenameFilename())) {
+            byte[] bytes = stream.readNBytes(InspectionPhoto.MAX_BYTES + 1);
+            if (bytes.length == 0 || bytes.length > InspectionPhoto.MAX_BYTES) {
+                throw new BusinessException(invalidPhoto);
+            }
             return Base64.getEncoder().encodeToString(bytes);
         } catch (IOException e) {
-            log.error("[INSPECTION] 파일 읽기 실패 - fileId={}: {}", fileId, e.getMessage());
-            throw new RuntimeException("이미지 파일을 읽을 수 없습니다: fileId=" + fileId, e);
+            log.warn("Inspection photo read failed fileId={} type={}", fileId, e.getClass().getSimpleName());
+            throw new BusinessException(ErrorCode.INSPECTION_ANALYSIS_UNAVAILABLE);
         }
     }
 
-    /** Python이 반환한 base64 diff 이미지를 파일로 저장 */
-    private Integer saveDiffImage(String diffImageB64, Integer parentId) {
+    private Optional<UploadFile> photoFile(Integer fileId) {
+        return uploadFileRepository.findByFileIdAndDeleteYn(fileId, "N")
+                .filter(file -> FileRefType.INSPECTION.matches(file.getFileParentType()));
+    }
+
+    private InspectionPhoto decodeDiff(String encoded) {
+        if (encoded == null) {
+            return null;
+        }
+        if (encoded.length() > ((InspectionPhoto.MAX_BYTES + 2) / 3) * 4) {
+            log.warn("Inspection comparison image exceeds its size limit");
+            return null;
+        }
         try {
-            byte[] imageBytes = Base64.getDecoder().decode(diffImageB64);
-            MultipartFile multipartFile = new CustomMultipartFile(
-                    imageBytes,
-                    "diff_" + System.currentTimeMillis() + ".png",
-                    "image/png"
-            );
-            FileUploadRequest req = FileUploadRequest.builder()
-                    .fileParentType(FILE_PARENT_TYPE)
-                    .fileParentId(parentId)
-                    .files(List.of(multipartFile))
-                    .build();
-            return fileService.uploadFiles(req).getFiles().get(0).getFileId();
-        } catch (Exception e) {
-            log.error("[INSPECTION] diff 이미지 저장 실패: {}", e.getMessage());
-            return null; // diff 저장 실패해도 점검 기록은 저장됨
+            return InspectionPhoto.fromBytes(Base64.getDecoder().decode(encoded));
+        } catch (IllegalArgumentException | BusinessException e) {
+            log.warn("Inspection comparison image could not be read");
+            return null;
         }
     }
 
-    private InspectionDetailResponse buildDetailResponse(
-            Inspection inspection,
-            List<MaintenanceTicket> tickets,
-            String aiSummary
-    ) {
-        List<MaintenanceTicketResponse> ticketResponses = tickets.stream()
-                .map(MaintenanceTicketResponse::from)
-                .toList();
-        return InspectionDetailResponse.from(inspection, ticketResponses, aiSummary, fileService);
+    private Integer uploadPhoto(InspectionPhoto photo, String filename) {
+        FileResponse file = fileService.uploadFiles(FileUploadRequest.builder()
+                .fileParentType(FILE_PARENT_TYPE)
+                .fileParentId(TEMP_PARENT_ID)
+                .files(List.of(photo.asUpload(filename)))
+                .build()).getFiles().getFirst();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_ROLLED_BACK) {
+                    storageService.delete(file.getFilePath(), file.getRenameFilename());
+                }
+            }
+        });
+        return file.getFileId();
+    }
+
+    private InspectionDetailResponse buildDetailResponse(Inspection inspection, List<MaintenanceTicket> tickets) {
+        var ticketResponses = tickets.stream().map(MaintenanceTicketResponse::from).toList();
+        return InspectionDetailResponse.from(inspection, ticketResponses, id -> photoFile(id)
+                .map(file -> FileResponse.fromEntity(file).getViewUrl())
+                .orElse(null));
     }
 }

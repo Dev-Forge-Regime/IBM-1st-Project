@@ -1,9 +1,9 @@
 // features/admin/pages/contract/AdminContractList.jsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { adminApi } from '../../api/adminApi';
-import { withApiPrefix } from '../../../../app/http/apiBase';
+import { downloadDocument } from '../../../chat/api/downloadDocument';
 import styles from '../reservation/AdminReservation.module.css';
 
 const CONTRACT_STATUS_OPTIONS = [
@@ -22,6 +22,54 @@ const STATUS_LABELS = {
   ended: { label: '\uC885\uB8CC', cls: styles.badgeCompleted },
   cancelled: { label: '\uCDE8\uC18C', cls: styles.badgeCancelled },
 };
+
+const EMPTY_FILTER = {
+  keyword: '',
+  contractStatus: '',
+  buildingId: '',
+  roomNo: '',
+  startFrom: '',
+  endTo: '',
+  rentTypeMismatchOnly: false,
+};
+
+function rentTypeLabel(type) {
+  if (type === 'monthly_rent') return '월세';
+  if (type === 'stay') return '단기';
+  return '미확인';
+}
+
+function hasTypeMismatch({ rentType, currentRoomRentType }) {
+  return (rentType === 'monthly_rent' && currentRoomRentType === 'stay') ||
+    (rentType === 'stay' && currentRoomRentType === 'monthly_rent');
+}
+
+function ContractDownloadButton({ fileId, children }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+
+  async function save() {
+    setSaving(true);
+    setError(false);
+    try {
+      await downloadDocument(`/files/admin/${fileId}/download`);
+    } catch {
+      setError(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!fileId) return '-';
+  return (
+    <>
+      <button type="button" className={styles.actionBtn} onClick={save} disabled={saving}>
+        {saving ? '다운로드 중…' : children}
+      </button>
+      {error && <span role="alert"> 계약서를 다운로드할 수 없습니다.</span>}
+    </>
+  );
+}
 
 function StatusBadge({ status }) {
   const key = String(status ?? '')
@@ -57,7 +105,38 @@ function toDatetimeLocal(value) {
 }
 
 export default function AdminContractList() {
-  const [searchParams] = useSearchParams();
+  const [params, setParams] = useSearchParams();
+  const ids = params.getAll('contractId');
+  const contractId = ids.length === 1 && /^[1-9]\d*$/.test(ids[0]) && Number(ids[0]) <= 2147483647
+    ? Number(ids[0]) : undefined;
+
+  function clearLink() {
+    const next = new URLSearchParams(params);
+    next.delete('contractId');
+    next.delete('keyword');
+    setParams(next, { replace: true });
+  }
+
+  if (ids.length && !contractId) {
+    return (
+      <div className={styles.errorBox} role="alert">
+        계약 번호가 올바르지 않습니다.{' '}
+        <button className={styles.resetBtn} onClick={clearLink}>전체 계약 보기</button>
+      </div>
+    );
+  }
+
+  return (
+    <ContractResults
+      key={params.toString()}
+      contractId={contractId}
+      keyword={contractId ? '' : (params.get('keyword') || '').trim()}
+      clearLink={clearLink}
+    />
+  );
+}
+
+function ContractResults({ contractId, keyword, clearLink }) {
   const [portalRoot, setPortalRoot] = useState(null);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -66,15 +145,8 @@ export default function AdminContractList() {
   const [totalElements, setTotalElements] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
 
-  // 검색바 필터 (DTO: ContractAdminSearchRequest)
-  const [filter, setFilter] = useState({
-    keyword: '',
-    contractStatus: '',
-    buildingId: '',
-    roomNo: '',
-    startFrom: '',
-    endTo: '',
-  });
+  const [filter, setFilter] = useState({ ...EMPTY_FILTER, keyword });
+  const linkedDetail = useRef(contractId);
 
   // 페이징
   const [query, setQuery] = useState({
@@ -88,56 +160,65 @@ export default function AdminContractList() {
   const [detailModal, setDetailModal] = useState(null); // contractId
   const [detailLoading, setDetailLoading] = useState(false);
   const [detail, setDetail] = useState(null);
+  const detailRequest = useRef(null);
 
   // ✅ 수정 폼 상태
   const [editStatus, setEditStatus] = useState(''); // requested/active/ended/cancelled
   const [editMoveinAt, setEditMoveinAt] = useState(''); // datetime-local string
   const [editPdfFile, setEditPdfFile] = useState(null); // File
   const [saveLoading, setSaveLoading] = useState(false);
-  const searchKey = searchParams.toString();
-
-  const fetchList = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await adminApi.getContracts({
-        ...filter,
-        ...query,
-        buildingId: filter.buildingId ? Number(filter.buildingId) : undefined,
-        roomNo: filter.roomNo ? Number(filter.roomNo) : undefined,
-      });
-
-      setItems(res?.content ?? []);
-      setTotalElements(res?.totalElements ?? 0);
-      setTotalPages(res?.totalPages ?? 1);
-    } catch (e) {
-      setError(e?.message || '계약 목록 조회 실패');
-    } finally {
-      setLoading(false);
-    }
-  }, [filter, query]);
+  const refreshList = () => setQuery((q) => ({ ...q }));
 
   useEffect(() => {
     setPortalRoot(document.body);
+    return () => detailRequest.current?.abort();
   }, []);
 
   useEffect(() => {
-    fetchList();
-  }, [fetchList]);
-
-  useEffect(() => {
-    const params = new URLSearchParams(searchKey);
-    const contractId = (params.get('contractId') || '').trim();
-    const keyword = (params.get('keyword') || '').trim();
-    const nextKeyword = contractId || keyword;
-    if (!nextKeyword) return;
-    setFilter((prev) =>
-      prev.keyword === nextKeyword ? prev : { ...prev, keyword: nextKeyword }
-    );
-    setQuery((prev) => (prev.page === 1 ? prev : { ...prev, page: 1 }));
-  }, [searchKey]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      setLoading(true);
+      setError('');
+      try {
+        const res = await adminApi.getContracts({
+          ...filter,
+          ...query,
+          contractId,
+          buildingId: filter.buildingId ? Number(filter.buildingId) : undefined,
+          roomNo: filter.roomNo ? Number(filter.roomNo) : undefined,
+          signal,
+        });
+        if (signal.aborted) return;
+        const rows = res?.content ?? [];
+        // Older servers can ignore a new parameter and return an unrelated page.
+        if (contractId && rows.some((row) => Number(row.contractId) !== contractId)) {
+          throw new Error('요청한 계약 번호와 조회된 계약이 다릅니다.');
+        }
+        if (filter.rentTypeMismatchOnly && rows.some((row) => !hasTypeMismatch(row))) {
+          throw new Error('유형 비교 결과를 확인할 수 없습니다. 필터를 해제하고 전체 계약을 확인해 주세요.');
+        }
+        setItems(rows);
+        setTotalElements(res?.totalElements ?? 0);
+        setTotalPages(res?.totalPages ?? 1);
+      } catch (e) {
+        if (signal.aborted) return;
+        setItems([]);
+        setTotalElements(0);
+        setTotalPages(1);
+        setError(e?.message || '계약 목록 조회 실패');
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    }
+    load();
+    return () => controller.abort();
+  }, [contractId, filter, query]);
 
   const openDetail = useCallback(async (contractId) => {
+    detailRequest.current?.abort();
+    const controller = new AbortController();
+    detailRequest.current = controller;
     setDetailModal(contractId);
     setDetail(null);
     setDetailLoading(true);
@@ -148,33 +229,34 @@ export default function AdminContractList() {
     setEditStatus('');
 
     try {
-      const res = await adminApi.getContractById(contractId);
+      const res = await adminApi.getContractById(contractId, controller.signal);
+      if (controller.signal.aborted) return;
+      if (Number(res?.contractId) !== Number(contractId)) throw new Error('조회된 계약 번호가 다릅니다.');
       setDetail(res);
 
       // ✅ 서버 값으로 기본 세팅
       setEditStatus(res?.contractStatus ?? '');
       setEditMoveinAt(toDatetimeLocal(res?.moveinAt));
     } catch (e) {
+      if (controller.signal.aborted) return;
       alert(e?.message || '계약 상세 조회 실패');
       setDetailModal(null);
     } finally {
-      setDetailLoading(false);
+      if (!controller.signal.aborted) setDetailLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    const params = new URLSearchParams(searchKey);
-    const contractIdNum = Number(params.get('contractId'));
-    if (!Number.isFinite(contractIdNum) || contractIdNum <= 0) return;
-    if (loading || detailModal) return;
-
-    const hit = items.find(
-      (item) => Number(item.contractId) === Math.trunc(contractIdNum)
-    );
-    if (hit) openDetail(Math.trunc(contractIdNum));
-  }, [detailModal, items, loading, openDetail, searchKey]);
+    const id = linkedDetail.current;
+    if (id && items.some((item) => Number(item.contractId) === id)) {
+      linkedDetail.current = null;
+      openDetail(id);
+    }
+  }, [items, openDetail]);
 
   const closeDetail = () => {
+    if (saveLoading) return;
+    detailRequest.current?.abort();
     setDetailModal(null);
     setDetail(null);
     setEditStatus('');
@@ -187,20 +269,20 @@ export default function AdminContractList() {
     setQuery((q) => ({ ...q, page: 1 }));
   };
 
+  const changeFilter = (changes) => {
+    setFilter((f) => ({ ...f, ...changes }));
+    setQuery((q) => q.page === 1 ? q : { ...q, page: 1 });
+  };
+
   const handleReset = () => {
-    setFilter({
-      keyword: '',
-      contractStatus: '',
-      buildingId: '',
-      roomNo: '',
-      startFrom: '',
-      endTo: '',
-    });
+    if (contractId || keyword) clearLink();
+    setFilter(EMPTY_FILTER);
     setQuery((q) => ({ ...q, page: 1 }));
   };
 
   const handleSave = async () => {
-    if (!detailModal) return;
+    if (!detailModal || !detail || saveLoading) return;
+    const { signal } = detailRequest.current;
 
     setSaveLoading(true);
     try {
@@ -212,18 +294,21 @@ export default function AdminContractList() {
       });
 
       // 저장 후 상세 재조회 + 목록 갱신
-      const refreshed = await adminApi.getContractById(detailModal);
+      if (signal.aborted) return;
+      const refreshed = await adminApi.getContractById(detailModal, signal);
+      if (signal.aborted) return;
+      if (Number(refreshed?.contractId) !== Number(detailModal)) throw new Error('조회된 계약 번호가 다릅니다.');
       setDetail(refreshed);
       setEditStatus(refreshed?.contractStatus ?? '');
       setEditMoveinAt(toDatetimeLocal(refreshed?.moveinAt));
       setEditPdfFile(null);
 
-      fetchList();
+      refreshList();
       alert('저장되었습니다.');
     } catch (e) {
-      alert(e?.message || '저장 실패 (PUT /admin/contracts/{id} 확인)');
+      if (!signal.aborted) alert(e?.message || '저장 실패 (PUT /admin/contracts/{id} 확인)');
     } finally {
-      setSaveLoading(false);
+      if (!signal.aborted) setSaveLoading(false);
     }
   };
 
@@ -246,7 +331,7 @@ export default function AdminContractList() {
           <button
             type="button"
             className={styles.refreshBtn}
-            onClick={fetchList}
+            onClick={refreshList}
             disabled={loading}
           >
             새로고침
@@ -254,25 +339,34 @@ export default function AdminContractList() {
         </div>
       </div>
 
-      {error && <div className={styles.errorBox}>{error}</div>}
+      {error && <div className={styles.errorBox} role="alert">{error}</div>}
 
       {/* 검색바 */}
       <form className={styles.searchBar} onSubmit={handleSearch}>
+        {contractId && (
+          <button type="button" className={styles.resetBtn} onClick={handleReset}>
+            계약 #{contractId} 필터 해제
+          </button>
+        )}
+        <label>
+          <input
+            type="checkbox"
+            checked={filter.rentTypeMismatchOnly}
+            onChange={(e) => changeFilter({ rentTypeMismatchOnly: e.target.checked })}
+          />{' '}
+          계약과 방 유형이 다른 항목만
+        </label>
         <input
           className={styles.searchInput}
           placeholder="건물명/임대인/임차인"
           value={filter.keyword}
-          onChange={(e) =>
-            setFilter((f) => ({ ...f, keyword: e.target.value }))
-          }
+          onChange={(e) => changeFilter({ keyword: e.target.value })}
         />
 
         <select
           className={styles.filterSelect}
           value={filter.contractStatus}
-          onChange={(e) =>
-            setFilter((f) => ({ ...f, contractStatus: e.target.value }))
-          }
+          onChange={(e) => changeFilter({ contractStatus: e.target.value })}
         >
           {CONTRACT_STATUS_OPTIONS.map((o) => (
             <option key={o.value || 'ALL'} value={o.value}>
@@ -285,16 +379,14 @@ export default function AdminContractList() {
           className={styles.searchInput}
           placeholder="건물 ID"
           value={filter.buildingId}
-          onChange={(e) =>
-            setFilter((f) => ({ ...f, buildingId: e.target.value }))
-          }
+          onChange={(e) => changeFilter({ buildingId: e.target.value })}
         />
 
         <input
           className={styles.searchInput}
           placeholder="방 번호(roomNo)"
           value={filter.roomNo}
-          onChange={(e) => setFilter((f) => ({ ...f, roomNo: e.target.value }))}
+          onChange={(e) => changeFilter({ roomNo: e.target.value })}
         />
 
         {/* 날짜 필터 */}
@@ -302,16 +394,14 @@ export default function AdminContractList() {
           type="date"
           className={styles.searchInput}
           value={filter.startFrom}
-          onChange={(e) =>
-            setFilter((f) => ({ ...f, startFrom: e.target.value }))
-          }
+          onChange={(e) => changeFilter({ startFrom: e.target.value })}
           title="계약 시작일 From"
         />
         <input
           type="date"
           className={styles.searchInput}
           value={filter.endTo}
-          onChange={(e) => setFilter((f) => ({ ...f, endTo: e.target.value }))}
+          onChange={(e) => changeFilter({ endTo: e.target.value })}
           title="계약 종료일 To"
         />
 
@@ -349,7 +439,7 @@ export default function AdminContractList() {
       </form>
 
       {/* 테이블 */}
-      {loading ? (
+      {error ? null : loading ? (
         <div className={styles.centerBox}>
           <div className={styles.spinner} />
           <p>불러오는 중...</p>
@@ -370,7 +460,7 @@ export default function AdminContractList() {
                 <th>임차인</th>
                 <th>임대인</th>
                 <th>계약기간</th>
-                <th>유형</th>
+                <th>계약 유형</th>
                 <th>임대료(원)</th>
                 <th>상태</th>
                 <th>계약서</th>
@@ -399,7 +489,15 @@ export default function AdminContractList() {
                     {fmtDate(c.contractStart)} ~ {fmtDate(c.contractEnd)}
                   </td>
 
-                  <td>{c.rentType ?? '-'}</td>
+                  <td>
+                    {rentTypeLabel(c.rentType)}
+                    {hasTypeMismatch(c) && (
+                      <>
+                        <div>현재 방 {rentTypeLabel(c.currentRoomRentType)}</div>
+                        <span className={`${styles.badge} ${styles.badgePending}`}>원계약 확인</span>
+                      </>
+                    )}
+                  </td>
                   <td>{fmtMoney(c.rentPrice)}</td>
 
                   <td>
@@ -407,18 +505,7 @@ export default function AdminContractList() {
                   </td>
 
                   <td>
-                    {c.contractPdfUrl ? (
-                      <a
-                        href={withApiPrefix(c.contractPdfUrl)}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{ textDecoration: 'underline' }}
-                      >
-                        다운로드
-                      </a>
-                    ) : (
-                      '-'
-                    )}
+                    <ContractDownloadButton fileId={c.contractPdfFileId}>다운로드</ContractDownloadButton>
                   </td>
 
                   <td>
@@ -475,10 +562,11 @@ export default function AdminContractList() {
         portalRoot &&
         createPortal(
           <div className={styles.modalOverlay} onClick={closeDetail}>
-            <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+            <div className={styles.modal} role="dialog" aria-modal="true" aria-label="계약 상세/수정"
+              onClick={(e) => e.stopPropagation()}>
               <div className={styles.modalHeader}>
                 <h2 className={styles.modalTitle}>📄 계약 상세/수정</h2>
-                <button className={styles.modalClose} onClick={closeDetail}>
+                <button className={styles.modalClose} onClick={closeDetail} disabled={saveLoading} aria-label="창 닫기">
                   ×
                 </button>
               </div>
@@ -499,6 +587,11 @@ export default function AdminContractList() {
                       계약 <strong>#{detail.contractId}</strong> 정보를
                       수정합니다.
                     </p>
+                    {hasTypeMismatch(detail) && (
+                      <p className={styles.infoBox}>
+                        계약 유형과 현재 방 유형이 다릅니다. 계약 후 방의 유형이 바뀌었을 수 있으니 원계약을 확인해 주세요.
+                      </p>
+                    )}
 
                     {/* 상세 표시 */}
                     <div className={styles.detailGrid}>
@@ -516,6 +609,8 @@ export default function AdminContractList() {
                           '기간',
                           `${fmtDate(detail.contractStart)} ~ ${fmtDate(detail.contractEnd)}`,
                         ],
+                        ['계약 유형', rentTypeLabel(detail.rentType)],
+                        ['현재 방 유형', rentTypeLabel(detail.currentRoomRentType)],
                         ['보증금', fmtMoney(detail.deposit)],
                         ['월세/이용료', fmtMoney(detail.rentPrice)],
                         ['관리비', fmtMoney(detail.manageFee)],
@@ -540,18 +635,7 @@ export default function AdminContractList() {
                       <div className={styles.detailRow}>
                         <span className={styles.detailLabel}>계약서</span>
                         <span className={styles.detailValue}>
-                          {detail.contractPdfUrl ? (
-                            <a
-                              href={withApiPrefix(detail.contractPdfUrl)}
-                              target="_blank"
-                              rel="noreferrer"
-                              style={{ textDecoration: 'underline' }}
-                            >
-                              다운로드
-                            </a>
-                          ) : (
-                            '-'
-                          )}
+                          <ContractDownloadButton fileId={detail.contractPdfFileId}>계약서 다운로드</ContractDownloadButton>
                         </span>
                       </div>
                     </div>

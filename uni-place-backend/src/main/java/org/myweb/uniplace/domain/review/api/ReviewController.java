@@ -6,10 +6,9 @@ import java.util.List;
 import org.myweb.uniplace.domain.review.api.dto.request.ReviewCreateRequest;
 import org.myweb.uniplace.domain.review.api.dto.request.ReviewUpdateRequest;
 import org.myweb.uniplace.domain.review.api.dto.response.ReviewResponse;
+import org.myweb.uniplace.domain.review.api.dto.response.ReviewRoomOption;
 import org.myweb.uniplace.domain.review.api.dto.response.ReviewRoomSummaryResponse;
 import org.myweb.uniplace.domain.review.application.ReviewService;
-import org.myweb.uniplace.global.exception.BusinessException;
-import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.response.ApiResponse;
 import org.myweb.uniplace.global.response.PageResponse;
 
@@ -45,6 +44,12 @@ public class ReviewController {
         return ResponseEntity.ok(
                 ApiResponse.ok(reviewService.getAllReviews(pageable))
         );
+    }
+
+    @GetMapping("/rooms/me")
+    public ApiResponse<List<ReviewRoomOption>> myReviewRooms(
+            @RequestParam(name = "roomId", required = false) Integer roomId) {
+        return ApiResponse.ok(reviewService.getMyReviewRooms(roomId));
     }
 
     // [GET] /reviews/my?page=0&size=10
@@ -102,7 +107,7 @@ public class ReviewController {
     @PutMapping("/{reviewId}")
     public ResponseEntity<ApiResponse<Void>> reviewUpdate(
             @PathVariable("reviewId") int reviewId,
-            @ModelAttribute ReviewUpdateRequest request,
+            @Valid @ModelAttribute ReviewUpdateRequest request,
             @RequestParam(name = "deleteFiles", defaultValue = "false") boolean deleteFiles,
             @RequestParam(name = "ofiles", required = false) List<MultipartFile> files
     ) {

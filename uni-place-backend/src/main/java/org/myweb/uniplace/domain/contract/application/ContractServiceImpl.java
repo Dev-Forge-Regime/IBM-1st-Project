@@ -1,8 +1,8 @@
 package org.myweb.uniplace.domain.contract.application;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.List;
 
 import org.myweb.uniplace.domain.contract.api.dto.request.ContractAdminSearchRequest;
@@ -10,6 +10,7 @@ import org.myweb.uniplace.domain.contract.api.dto.request.ContractCreateRequest;
 import org.myweb.uniplace.domain.contract.api.dto.request.ContractUpdateRequest;
 import org.myweb.uniplace.domain.contract.api.dto.response.AdminContractSummaryResponse;
 import org.myweb.uniplace.domain.contract.api.dto.response.ContractResponse;
+import org.myweb.uniplace.domain.contract.domain.RentDueDates;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.entity.Resident;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
@@ -49,8 +50,7 @@ import lombok.extern.slf4j.Slf4j;
 @Transactional
 public class ContractServiceImpl implements ContractService {
 
-    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
-
+    private final Clock bookingClock;
     private final ContractRepository contractRepository;
     private final ResidentRepository residentRepository;
     private final RoomRepository roomRepository;
@@ -80,6 +80,18 @@ public class ContractServiceImpl implements ContractService {
             .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
 
         if (room.isDeleted()) throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
+        if (room.getRentType() == null) throw new BusinessException(ErrorCode.CONTRACT_RENT_TYPE_CHANGED);
+        var rentType = switch (room.getRentType()) {
+            case monthly_rent -> Contract.RentType.monthly_rent;
+            case stay -> Contract.RentType.stay;
+        };
+        if (request.getRentType() != null && request.getRentType() != rentType) {
+            throw new BusinessException(ErrorCode.CONTRACT_RENT_TYPE_CHANGED);
+        }
+        if (rentType == Contract.RentType.monthly_rent && room.getRentPrice() != null && room.getRentPrice().signum() > 0
+                && !RentDueDates.hasPaymentDate(request.getContractStart(), request.getContractEnd(), request.getPaymentDay())) {
+            throw new BusinessException(ErrorCode.CONTRACT_NO_PAYMENT_DATE);
+        }
 
         boolean roomOverlapped = contractRepository.existsOverlappedContract(
             room.getRoomId(),
@@ -92,13 +104,14 @@ public class ContractServiceImpl implements ContractService {
         Contract contract = Contract.builder()
             .user(user)
             .room(room)
+            .accessBuildingId(room.getBuilding().getBuildingId())
             .contractStart(request.getContractStart())
             .contractEnd(request.getContractEnd())
             .deposit(room.getDeposit())
             .rentPrice(room.getRentPrice())
             .manageFee(room.getManageFee())
             .paymentDay(request.getPaymentDay())
-            .rentType(Contract.RentType.monthly_rent)
+            .rentType(rentType)
             .contractSt(ContractStatus.requested)
             .lessorAddr(request.getLessorAddr())
             .lessorRrn(request.getLessorRrn())
@@ -177,7 +190,7 @@ public class ContractServiceImpl implements ContractService {
     public ContractResponse getContractForAdmin(Integer contractId) {
         Contract c = contractRepository.findById(contractId)
             .orElseThrow(() -> new BusinessException(ErrorCode.CONTRACT_NOT_FOUND));
-        return ContractResponse.fromEntity(c);
+        return ContractResponse.forAdmin(c);
     }
 
     @Override
@@ -210,7 +223,7 @@ public class ContractServiceImpl implements ContractService {
             c.setContractSt(targetStatus);
 
             if ((justApproved || justActivated) && c.getSignAt() == null) {
-                c.setSignAt(LocalDateTime.now(KST));
+                c.setSignAt(LocalDateTime.now(bookingClock));
             }
         }
 
@@ -259,7 +272,7 @@ public class ContractServiceImpl implements ContractService {
             }
         }
 
-        return ContractResponse.fromEntity(c);
+        return ContractResponse.forAdmin(c);
     }
 
     @Override
@@ -269,6 +282,8 @@ public class ContractServiceImpl implements ContractService {
 
         Page<Contract> page = contractRepository.searchAdminPage(
             request.getKeyword(),
+            request.getContractId(),
+            request.isRentTypeMismatchOnly(),
             request.getContractStatus(),
             request.getBuildingId(),
             request.getRoomNo(),
@@ -300,7 +315,7 @@ public class ContractServiceImpl implements ContractService {
         for (Contract c : toActivate) {
             if (c.getContractSt() != ContractStatus.approved) continue;
             c.setContractSt(ContractStatus.active);
-            if (c.getSignAt() == null) c.setSignAt(LocalDateTime.now(KST));
+            if (c.getSignAt() == null) c.setSignAt(LocalDateTime.now(bookingClock));
             c = contractRepository.save(c);
             applyActivationEffects(c, false);
             log.info("[ContractScheduler] approved->active contractId={} userId={}", c.getContractId(),
@@ -372,8 +387,10 @@ public class ContractServiceImpl implements ContractService {
             }
         }
 
-        if (c.getRoom() != null) {
-            Room room = c.getRoom();
+        Room room = c.getRoom();
+        // The same run may already have activated the next contract for this room.
+        if (room != null && room.getRoomSt() == RoomStatus.contracted
+                && !contractRepository.existsByRoom_RoomIdAndContractSt(room.getRoomId(), ContractStatus.active)) {
             room.setRoomSt(RoomStatus.available);
             roomRepository.save(room);
             log.info("[Room] set available contractId={} roomId={} status={}",
@@ -413,7 +430,7 @@ public class ContractServiceImpl implements ContractService {
     }
 
     private LocalDate todayKst() {
-        return LocalDate.now(KST);
+        return LocalDate.now(bookingClock);
     }
 
     private void safeNotify(String userId, String code, String msg) {

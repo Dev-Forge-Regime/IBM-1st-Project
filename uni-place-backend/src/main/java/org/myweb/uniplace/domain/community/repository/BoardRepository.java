@@ -81,6 +81,7 @@ public interface BoardRepository extends JpaRepository<Board, Integer> {
     @Query("""
         select b from Board b
          where (:code is null or b.code = :code)
+           and b.anonymity = 'N'
            and lower(b.userId) like lower(concat('%', :keyword, '%'))
          order by b.boardId desc
     """)

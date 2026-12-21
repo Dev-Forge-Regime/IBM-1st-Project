@@ -35,7 +35,6 @@ public class RoomDetailResponse {
     private String buildingLessorNm;
     private String buildingLessorTel;
     private String buildingLessorAddr;
-    private String buildingLessorRrn;
 
     private Integer roomNo;
     private Integer floor;
@@ -60,10 +59,12 @@ public class RoomDetailResponse {
 
     private List<FileResponse> files;
 
+    public RentalCosts getRentalCosts() {
+        return RentalCosts.inWon(rentPrice, manageFee, deposit);
+    }
+
     public static RoomDetailResponse fromEntity(Room e, List<FileResponse> files) {
-
         Building b = e.getBuilding();
-
         return RoomDetailResponse.builder()
                 .roomId(e.getRoomId())
                 .buildingId(b != null ? b.getBuildingId() : null)
@@ -74,7 +75,6 @@ public class RoomDetailResponse {
                 .buildingLessorNm(b != null ? b.getBuildingLessorNm() : null)
                 .buildingLessorTel(b != null ? b.getBuildingLessorTel() : null)
                 .buildingLessorAddr(b != null ? b.getBuildingLessorAddr() : null)
-                .buildingLessorRrn(b != null ? b.getBuildingLessorRrn() : null)
                 .roomNo(e.getRoomNo())
                 .floor(e.getFloor())
                 .roomSize(e.getRoomSize())

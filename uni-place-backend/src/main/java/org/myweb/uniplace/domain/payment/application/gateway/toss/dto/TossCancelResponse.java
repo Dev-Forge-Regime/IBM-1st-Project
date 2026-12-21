@@ -1,7 +1,7 @@
 package org.myweb.uniplace.domain.payment.application.gateway.toss.dto;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import lombok.Getter;
 
 @Getter

@@ -17,6 +17,7 @@ public enum NotificationType {
     // ===== room service / order =====
     ORDER_NEW,      // 룸서비스 주문 접수 (관리자 수신)
     ORDER_STATUS,   // 룸서비스 주문 상태변경 (유저 수신)
+    ORDER_FORM_READY,
 
     // ===== billing =====
     BILL_NEW,       // 월 청구서 생성 (유저 수신)

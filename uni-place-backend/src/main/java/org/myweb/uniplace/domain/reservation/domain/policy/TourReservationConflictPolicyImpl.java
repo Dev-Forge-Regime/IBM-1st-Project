@@ -4,6 +4,7 @@ package org.myweb.uniplace.domain.reservation.domain.policy;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import org.myweb.uniplace.domain.reservation.domain.TourContact;
 import org.myweb.uniplace.domain.reservation.domain.enums.TourStatus;
 import org.myweb.uniplace.domain.reservation.repository.TourReservationRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
@@ -24,17 +25,17 @@ public class TourReservationConflictPolicyImpl implements TourReservationConflic
     public void validateRoomConflict(Integer roomId, LocalDateTime startAt, LocalDateTime endAt) {
         boolean exists = tourReservationRepository.existsRoomTimeConflict(roomId, INACTIVE, startAt, endAt);
         if (exists) {
-            throw new BusinessException(ErrorCode.TOUR_RESERVATION_BUILDING_ROOM_MISMATCH); // TOUR_RESERVATION_TIME_CONFLICT 등으로 분리 가능
+            throw new BusinessException(ErrorCode.TOUR_RESERVATION_TIME_CONFLICT);
         }
     }
 
     @Override
     public void validateDuplicateTelTime(String tourTel, LocalDateTime startAt, LocalDateTime endAt) {
-        boolean exists = tourReservationRepository.existsByTourTelAndTourStartAtAndTourEndAtAndTourStNotIn(
-                tourTel, startAt, endAt, INACTIVE
-        );
-        if (exists) {
-            throw new BusinessException(ErrorCode.TOUR_RESERVATION_DUPLICATE); // TOUR_RESERVATION_DUPLICATE 등으로 분리 가능
+        String normalizedPhone = TourContact.normalize(tourTel);
+        // The booking transaction holds the contact lock across rooms until it commits.
+        tourReservationRepository.lockContactForBooking(normalizedPhone);
+        if (tourReservationRepository.existsContactTimeConflict(normalizedPhone, startAt, endAt) != 0) {
+            throw new BusinessException(ErrorCode.TOUR_RESERVATION_DUPLICATE);
         }
     }
 }

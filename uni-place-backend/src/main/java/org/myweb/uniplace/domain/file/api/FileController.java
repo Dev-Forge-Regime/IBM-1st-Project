@@ -9,15 +9,19 @@ import java.util.List;
 import org.myweb.uniplace.domain.file.api.dto.request.FileUploadRequest;
 import org.myweb.uniplace.domain.file.api.dto.response.FileResponse;
 import org.myweb.uniplace.domain.file.api.dto.response.FileUploadResponse;
+import org.myweb.uniplace.domain.file.application.AiDocumentAccess;
 import org.myweb.uniplace.domain.file.application.FileService;
+import org.myweb.uniplace.domain.file.domain.enums.FileRefType;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.response.ApiResponse;
+import org.myweb.uniplace.global.security.AuthUser;
 import org.myweb.uniplace.global.storage.StorageService;
 
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.*;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import lombok.RequiredArgsConstructor;
@@ -29,10 +33,12 @@ public class FileController {
 
     private final FileService fileService;
     private final StorageService storageService;
+    private final AiDocumentAccess aiDocuments;
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ApiResponse<FileUploadResponse> upload(@ModelAttribute FileUploadRequest request) {
-        return ApiResponse.ok(fileService.uploadFiles(request));
+    public ApiResponse<FileUploadResponse> upload(@ModelAttribute FileUploadRequest request,
+                                                @AuthenticationPrincipal AuthUser me) {
+        return ApiResponse.ok(fileService.uploadFromApi(request, me));
     }
 
     // ── 일반 조회 ────────────────────────────────────────────────────────────
@@ -40,26 +46,29 @@ public class FileController {
     @GetMapping
     public ApiResponse<List<FileResponse>> list(
             @RequestParam("fileParentType") String parentType,
-            @RequestParam("fileParentId") Integer parentId) {
-        return ApiResponse.ok(fileService.getActiveFiles(parentType, parentId));
+            @RequestParam("fileParentId") Integer parentId,
+            @AuthenticationPrincipal AuthUser me) {
+        return ApiResponse.ok(fileService.listFromApi(parentType, parentId, me, false));
     }
 
     @GetMapping("/{fileId}")
-    public ApiResponse<FileResponse> get(@PathVariable("fileId") Integer fileId) {
-        return ApiResponse.ok(fileService.getFile(fileId));
+    public ApiResponse<FileResponse> get(@PathVariable("fileId") Integer fileId, @AuthenticationPrincipal AuthUser me) {
+        return ApiResponse.ok(visibleMetadata(fileService.getFromApi(fileId, me, false), me));
     }
 
     @GetMapping("/{fileId}/download")
-    public ResponseEntity<Resource> download(@PathVariable("fileId") Integer fileId) throws Exception {
-        FileResponse meta = fileService.getFile(fileId);
-        return buildResponse(meta, ContentDisposition.attachment()
+    public ResponseEntity<Resource> download(@PathVariable("fileId") Integer fileId,
+                                             @AuthenticationPrincipal AuthUser me) throws Exception {
+        FileResponse meta = fileService.getFromApi(fileId, me, false);
+        return buildResponse(meta, me, ContentDisposition.attachment()
                 .filename(meta.getOriginFilename(), StandardCharsets.UTF_8).build());
     }
 
     @GetMapping("/{fileId}/view")
-    public ResponseEntity<Resource> view(@PathVariable("fileId") Integer fileId) throws Exception {
-        FileResponse meta = fileService.getFile(fileId);
-        return buildResponse(meta, ContentDisposition.inline()
+    public ResponseEntity<Resource> view(@PathVariable("fileId") Integer fileId,
+                                         @AuthenticationPrincipal AuthUser me) throws Exception {
+        FileResponse meta = fileService.getFromApi(fileId, me, false);
+        return buildResponse(meta, me, ContentDisposition.inline()
                 .filename(meta.getOriginFilename(), StandardCharsets.UTF_8).build());
     }
 
@@ -69,15 +78,16 @@ public class FileController {
     public ApiResponse<Void> deleteByParent(
             @RequestParam("fileParentType") String parentType,
             @RequestParam("fileParentId") Integer parentId,
-            @RequestBody(required = false) List<Integer> fileIds) {
-        fileService.softDeleteFilesByParent(parentType, parentId,
-                fileIds != null ? fileIds : List.of());
+            @RequestBody(required = false) List<Integer> fileIds,
+            @AuthenticationPrincipal AuthUser me) {
+        fileService.deleteByParentFromApi(parentType, parentId, fileIds, me);
         return ApiResponse.ok();
     }
 
     @DeleteMapping("/admin")
-    public ApiResponse<Void> deleteByIds(@RequestBody(required = false) List<Integer> fileIds) {
-        fileService.softDeleteFiles(fileIds != null ? fileIds : List.of());
+    public ApiResponse<Void> deleteByIds(@RequestBody(required = false) List<Integer> fileIds,
+                                         @AuthenticationPrincipal AuthUser me) {
+        fileService.deleteByIdsFromApi(fileIds, me);
         return ApiResponse.ok();
     }
 
@@ -86,36 +96,52 @@ public class FileController {
     @GetMapping("/admin")
     public ApiResponse<List<FileResponse>> adminList(
             @RequestParam("fileParentType") String parentType,
-            @RequestParam("fileParentId") Integer parentId) {
-        return ApiResponse.ok(fileService.getAllFilesForAdmin(parentType, parentId));
+            @RequestParam("fileParentId") Integer parentId,
+            @AuthenticationPrincipal AuthUser me) {
+        return ApiResponse.ok(fileService.listFromApi(parentType, parentId, me, true));
     }
 
     @GetMapping("/admin/{fileId}")
-    public ApiResponse<FileResponse> adminGet(@PathVariable("fileId") Integer fileId) {
-        return ApiResponse.ok(fileService.getFileForAdmin(fileId));
+    public ApiResponse<FileResponse> adminGet(@PathVariable("fileId") Integer fileId,
+                                              @AuthenticationPrincipal AuthUser me) {
+        return ApiResponse.ok(visibleMetadata(fileService.getFromApi(fileId, me, true), me));
     }
 
     @GetMapping("/admin/{fileId}/download")
-    public ResponseEntity<Resource> adminDownload(@PathVariable("fileId") Integer fileId) throws Exception {
-        FileResponse meta = fileService.getFileForAdmin(fileId);
-        return buildResponse(meta, ContentDisposition.attachment()
+    public ResponseEntity<Resource> adminDownload(@PathVariable("fileId") Integer fileId,
+                                                  @AuthenticationPrincipal AuthUser me) throws Exception {
+        FileResponse meta = fileService.getFromApi(fileId, me, true);
+        return buildResponse(meta, me, ContentDisposition.attachment()
                 .filename(meta.getOriginFilename(), StandardCharsets.UTF_8).build());
     }
 
     @GetMapping("/admin/{fileId}/view")
-    public ResponseEntity<Resource> adminView(@PathVariable("fileId") Integer fileId) throws Exception {
-        FileResponse meta = fileService.getFileForAdmin(fileId);
-        return buildResponse(meta, ContentDisposition.inline()
+    public ResponseEntity<Resource> adminView(@PathVariable("fileId") Integer fileId,
+                                              @AuthenticationPrincipal AuthUser me) throws Exception {
+        FileResponse meta = fileService.getFromApi(fileId, me, true);
+        return buildResponse(meta, me, ContentDisposition.inline()
                 .filename(meta.getOriginFilename(), StandardCharsets.UTF_8).build());
     }
 
     // ── private ──────────────────────────────────────────────────────────────
 
-    private ResponseEntity<Resource> buildResponse(FileResponse meta, ContentDisposition disposition)
+    private boolean isPrivateFile(FileResponse meta) {
+        return FileRefType.requiresAuthenticatedUrl(meta.getFileParentType());
+    }
+
+    private FileResponse visibleMetadata(FileResponse meta, AuthUser me) {
+        aiDocuments.authorize(meta, me);
+        return isPrivateFile(meta) ? meta.withoutStorageLocation() : meta;
+    }
+
+    private ResponseEntity<Resource> buildResponse(FileResponse meta, AuthUser me, ContentDisposition disposition)
             throws Exception {
+        boolean privateContent = aiDocuments.authorize(meta, me);
         InputStream is;
         try {
-            is = storageService.read(meta.getFilePath(), meta.getRenameFilename());
+            is = privateContent
+                    ? aiDocuments.read(meta.getFileId())
+                    : storageService.read(meta.getFilePath(), meta.getRenameFilename());
         } catch (FileNotFoundException | NoSuchFileException e) {
             throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
         }
@@ -124,6 +150,10 @@ public class FileController {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentDisposition(disposition);
         headers.setContentType(guessMediaType(meta.getFileType()));
+        if (isPrivateFile(meta)) {
+            headers.setCacheControl(CacheControl.noStore());
+            headers.set("X-Content-Type-Options", "nosniff");
+        }
 
         return ResponseEntity.ok().headers(headers).body(resource);
     }

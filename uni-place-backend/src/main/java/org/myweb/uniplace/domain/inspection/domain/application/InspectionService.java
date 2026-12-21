@@ -18,8 +18,20 @@ public interface InspectionService {
             String inspectorId
     );
 
+    InspectionDetailResponse queueInspection(InspectionCreateRequest request, MultipartFile afterImage, String inspectorId);
+
+    InspectionDetailResponse getByRequestId(String inspectorId, String requestId);
+
+    InspectionDetailResponse queueRetry(Integer inspectionId, String analysisId);
+
+    InspectionDetailResponse cancelAnalysis(Integer inspectionId, String analysisId);
+
+    boolean processNextAnalysis();
+
     /** 점검 상세 조회 */
     InspectionDetailResponse getInspection(Integer inspectionId);
+
+    InspectionDetailResponse retryAnalysis(Integer inspectionId);
 
     /** 특정 공간의 점검 목록 조회 (페이징) */
     Page<InspectionSummaryResponse> getInspectionsBySpace(

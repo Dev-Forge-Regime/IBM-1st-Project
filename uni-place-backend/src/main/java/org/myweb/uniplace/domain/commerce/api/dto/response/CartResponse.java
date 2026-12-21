@@ -13,6 +13,7 @@ import lombok.*;
 public class CartResponse {
 
     private Integer cartId;
+    private String cartRevision;
     private String userId;
 
     private List<CartItemResponse> items;

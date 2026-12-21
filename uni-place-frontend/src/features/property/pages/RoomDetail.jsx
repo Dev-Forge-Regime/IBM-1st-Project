@@ -1,5 +1,5 @@
 // features/property/pages/RoomDetail.jsx
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
@@ -15,7 +15,8 @@ import ReviewModal from '../../review/components/ReviewModal';
 import Modal from '../../../shared/components/Modal/Modal';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import TourReservationList from '../../reservation/pages/TourReservationList';
-import { contractApi } from '../../contract/api/contractApi';
+import { useReviewRooms } from '../../review/hooks/useReviewRooms';
+import { formatRoomCosts } from '../utils/roomCosts';
 
 function StarRating({ value = 0, size = 'md' }) {
   return (
@@ -39,6 +40,7 @@ function ReviewCard({
   onAdminDelete,
   onCardClick,
 }) {
+  const canModerate = isAdmin && !!review.realUserId;
   return (
     <article
       className={styles.reviewCard}
@@ -53,10 +55,13 @@ function ReviewCard({
       <div className={styles.reviewBody}>
         <div className={styles.reviewTop}>
           <StarRating value={review.rating} size="sm" />
-          {isAdmin && review.realUserId ? (
+          {canModerate ? (
             <button
               type="button"
-              onClick={() => onUserClick?.(review.realUserId)}
+              onClick={(event) => {
+                event.stopPropagation();
+                onUserClick?.(review.realUserId);
+              }}
               style={{
                 background: 'transparent',
                 border: 'none',
@@ -68,20 +73,23 @@ function ReviewCard({
               }}
               title="회원 정보/상태 변경"
             >
-              {review.userId ?? review.realUserId}
+              {review.userId || '입주자'}
             </button>
           ) : (
-            <span className={styles.reviewUser}>{review.userId || '-'}</span>
+            <span className={styles.reviewUser}>{review.userId || '입주자'}</span>
           )}
           <span className={styles.reviewDate}>
             {review.createdAt
               ? new Date(review.createdAt).toLocaleDateString('ko-KR')
               : ''}
           </span>
-          {isAdmin && (
+          {canModerate && (
             <button
               type="button"
-              onClick={() => onAdminDelete?.(review.reviewId)}
+              onClick={(event) => {
+                event.stopPropagation();
+                onAdminDelete?.(review.reviewId);
+              }}
               style={{
                 marginLeft: 'auto',
                 padding: '3px 10px',
@@ -155,8 +163,19 @@ function SpaceMiniCard({ space, onClick }) {
 
 export default function RoomDetail() {
   const { roomId } = useParams();
+  const { user, loading } = useAuth();
+  if (loading) return null;
+  return (
+    <RoomPage
+      key={JSON.stringify([roomId, user?.userId, user?.userRole])}
+      roomId={roomId}
+      user={user}
+    />
+  );
+}
+
+function RoomPage({ roomId, user }) {
   const navigate = useNavigate();
-  const { user, loading: authLoading } = useAuth(); // ← loading 추가
   const isAdmin = String(user?.userRole ?? '').toLowerCase() === 'admin';
 
   const [room, setRoom] = useState(null);
@@ -174,7 +193,13 @@ export default function RoomDetail() {
 
   const [tourCreateOpen, setTourCreateOpen] = useState(false);
   const [tourListOpen, setTourListOpen] = useState(false);
-  const [canWriteReview, setCanWriteReview] = useState(false);
+  const {
+    rooms: [reviewRoom],
+    error: reviewRoomsError,
+    reload: reloadReviewRoom,
+  } = useReviewRooms(!!user, roomId);
+  const latestReviews = useRef(null);
+  const latestSummary = useRef(null);
 
   const [spaces, setSpaces] = useState([]);
   const [spacesLoading, setSpacesLoading] = useState(false);
@@ -201,49 +226,41 @@ export default function RoomDetail() {
       .finally(() => setSpacesLoading(false));
   }, [room?.buildingId]);
 
-  useEffect(() => {
-    if (!roomId) return;
-    reviewApi
-      .getRoomSummary(roomId)
-      .then((data) => setReviewSummary(data))
-      .catch(() => {});
+  const refreshSummary = useCallback(async () => {
+    const token = Symbol();
+    latestSummary.current = token;
+    try {
+      const summary = await reviewApi.getRoomSummary(roomId);
+      if (latestSummary.current === token) setReviewSummary(summary);
+    } catch {
+      if (latestSummary.current === token) setReviewSummary(null);
+    }
   }, [roomId]);
 
-  // 리뷰 작성 권한: 해당 방에 active 또는 ended 계약이 있는 경우만 가능
   useEffect(() => {
-    if (!user || !roomId) {
-      setCanWriteReview(false);
-      return;
-    }
-    contractApi
-      .myContracts()
-      .then((data) => {
-        const contracts = Array.isArray(data) ? data : [];
-        const eligible = contracts.some(
-          (c) =>
-            String(c.roomId) === String(roomId) &&
-            (c.contractStatus === 'active' || c.contractStatus === 'ended')
-        );
-        setCanWriteReview(eligible);
-      })
-      .catch(() => setCanWriteReview(false));
-  }, [user, roomId]);
+    if (roomId) refreshSummary();
+  }, [roomId, refreshSummary]);
 
   const fetchReviews = useCallback(
     async (p) => {
       if (!roomId) return;
+      const token = Symbol();
+      latestReviews.current = token;
       setReviewLoading(true);
       try {
         const data = await reviewApi.getListByRoom(roomId, {
           page: p - 1,
           size: 5,
         });
+        if (latestReviews.current !== token) return;
+        const total = Math.max(1, data?.totalPages ?? 1);
+        if (p > total) setReviewPage(total);
         setReviews(data?.content ?? []);
-        setReviewTotalPages(data?.totalPages ?? 1);
+        setReviewTotalPages(total);
       } catch {
-        setReviews([]);
+        if (latestReviews.current === token) setReviews([]);
       } finally {
-        setReviewLoading(false);
+        if (latestReviews.current === token) setReviewLoading(false);
       }
     },
     [roomId]
@@ -259,7 +276,6 @@ export default function RoomDetail() {
 
   // 계약하기 버튼
   const handleContractApply = () => {
-    if (authLoading) return; // ← 인증 로딩 중이면 무시
     if (!user) {
       navigate('/login', { state: { from: `/rooms/${roomId}` } });
       return;
@@ -267,25 +283,26 @@ export default function RoomDetail() {
     navigate(`/contracts/apply?roomId=${roomId}`);
   };
 
-  const handleWriteReview = () => {
-    if (!user) {
-      navigate('/login', { state: { from: `/rooms/${roomId}` } });
-      return;
-    }
-    if (!canWriteReview) {
-      window.alert(
-        '리뷰는 해당 방의 계약이 활성 중이거나 종료된 이력이 있는 분만 작성할 수 있습니다.'
-      );
-      return;
-    }
-    setReviewModal({ mode: 'write' });
+  const handleMyReview = () => {
+    if (!reviewRoom) return;
+    setReviewModal(
+      reviewRoom.reviewId
+        ? { mode: 'detail', reviewId: reviewRoom.reviewId }
+        : { mode: 'write' }
+    );
+  };
+
+  const refreshReviews = () => {
+    reloadReviewRoom();
+    fetchReviews(reviewPage);
+    refreshSummary();
   };
 
   const handleAdminDeleteReview = async (reviewId) => {
     if (!window.confirm('관리자 권한으로 이 리뷰를 삭제할까요?')) return;
     try {
       await adminApi.adminDeleteReview(reviewId);
-      fetchReviews(reviewPage);
+      refreshReviews();
     } catch (e) {
       window.alert(e?.message || '삭제 실패');
     }
@@ -299,6 +316,7 @@ export default function RoomDetail() {
     loft: '로프트(복층)',
   };
   const rentTypeLabel = { monthly_rent: '월세', stay: '단기' };
+  const costs = room ? formatRoomCosts(room) : null;
   const statusLabel = {
     available: '입주 가능',
     reserved: '예약 중',
@@ -411,11 +429,10 @@ export default function RoomDetail() {
                 {rentTypeLabel[room.rentType] || room.rentType}
               </div>
               <div className={styles.priceMain}>
-                월 <strong>{Number(room.rentPrice).toLocaleString()}</strong>원
+                월 <strong>{costs.rent}</strong>
               </div>
               <div className={styles.priceSub}>
-                보증금 {Number(room.deposit).toLocaleString()}원 · 관리비{' '}
-                {Number(room.manageFee).toLocaleString()}원
+                보증금 {costs.deposit} · 관리비 {costs.managementFee}
               </div>
             </div>
 
@@ -660,21 +677,29 @@ export default function RoomDetail() {
             </div>
             <button
               className={styles.writeReviewBtn}
-              onClick={handleWriteReview}
-              disabled={!canWriteReview}
+              onClick={handleMyReview}
+              disabled={!reviewRoom}
               title={
-                !canWriteReview
-                  ? '계약이 활성 중이거나 종료된 이력이 있는 경우에만 리뷰를 작성할 수 있습니다.'
+                !reviewRoom
+                  ? '입주를 시작했거나 거주한 적이 있는 방에만 리뷰를 작성할 수 있습니다.'
                   : ''
               }
               style={
-                !canWriteReview ? { opacity: 0.4, cursor: 'not-allowed' } : {}
+                !reviewRoom ? { opacity: 0.4, cursor: 'not-allowed' } : {}
               }
             >
-              ✏️ 리뷰 작성
+              {reviewRoom?.reviewId ? '내 리뷰 보기' : '✏️ 리뷰 작성'}
             </button>
           </div>
 
+          {reviewRoomsError && (
+            <p role="alert">
+              {reviewRoomsError}{' '}
+              <button type="button" onClick={reloadReviewRoom}>
+                다시 시도
+              </button>
+            </p>
+          )}
           {reviewLoading && (
             <div className={styles.reviewLoadingRow}>
               <div className={styles.spinnerSm} /> 리뷰 불러오는 중...
@@ -683,10 +708,10 @@ export default function RoomDetail() {
           {!reviewLoading && reviews.length === 0 && (
             <div className={styles.reviewEmpty}>
               <p>아직 작성된 리뷰가 없습니다.</p>
-              {canWriteReview && (
+              {reviewRoom && !reviewRoom.reviewId && (
                 <button
                   className={styles.writeReviewBtnSm}
-                  onClick={handleWriteReview}
+                  onClick={handleMyReview}
                 >
                   첫 리뷰를 남겨보세요 →
                 </button>
@@ -754,13 +779,7 @@ export default function RoomDetail() {
           reviewId={reviewModal.reviewId}
           roomId={roomId}
           onClose={() => setReviewModal(null)}
-          onSaved={() => {
-            fetchReviews(reviewPage);
-            reviewApi
-              .getRoomSummary(roomId)
-              .then(setReviewSummary)
-              .catch(() => {});
-          }}
+          onSaved={refreshReviews}
         />
       )}
 
@@ -823,8 +842,7 @@ export default function RoomDetail() {
               <strong>{room.roomNo}호</strong>를 계약하시겠습니까?
               <br />
               <span style={{ fontSize: '12px', color: '#9a8c70' }}>
-                보증금 {Number(room.deposit || 0).toLocaleString()}원 · 월세{' '}
-                {Number(room.rentPrice || 0).toLocaleString()}원
+                보증금 {costs.deposit} · 월세 {costs.rent} · 관리비 {costs.managementFee}
               </span>
             </p>
             <div

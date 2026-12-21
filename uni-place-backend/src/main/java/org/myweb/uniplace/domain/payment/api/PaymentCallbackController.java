@@ -5,7 +5,7 @@ import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
@@ -51,10 +51,6 @@ public class PaymentCallbackController {
         @RequestParam(value = "amount", required = false) BigDecimal amount
     ) {
         log.info("[PAYMENT_CALLBACK][APPROVAL] provider={}, pid={}, mu={}", provider, paymentId, merchantUid);
-        paymentService.recordReturnedParams(paymentId, toCallbackParamsJson(
-            provider, paymentId, merchantUid, pgToken, naverPaymentId, paymentKey, payToken, orderId, amount
-        ));
-
         PaymentApproveRequest req = new PaymentApproveRequest();
         req.setPaymentId(paymentId);
         req.setMerchantUid(merchantUid);
@@ -71,17 +67,25 @@ public class PaymentCallbackController {
         }
 
         try {
+            paymentService.recordReturnedParams(paymentId, merchantUid, toCallbackParamsJson(
+                provider, paymentId, merchantUid, pgToken, naverPaymentId, paymentKey, payToken, orderId, amount
+            ));
             PaymentResponse response = paymentService.approveFromCallback(req);
             log.info("[PAYMENT_CALLBACK][APPROVAL_OK] provider={}, pid={}, st={}",
                 provider,
                 response != null ? response.getPaymentId() : null,
                 response != null ? response.getPaymentSt() : null
             );
-            return redirect(resolveRedirectUrl(httpRequest, paymentId, "success"));
+            String outcome = response == null ? "fail" : switch (response.getPaymentSt()) {
+                case "paid" -> "success";
+                case "pending" -> "pending";
+                default -> "fail";
+            };
+            return redirect(resolveRedirectUrl(httpRequest, paymentId, outcome));
         } catch (Exception e) {
             log.warn("[PAYMENT_CALLBACK][APPROVAL_FAIL] provider={}, pid={}, reason={}",
                 provider, paymentId, e.getMessage());
-            return redirect(resolveRedirectUrl(httpRequest, paymentId, "fail"));
+            return redirect(resolveRedirectUrl(httpRequest, paymentId, callbackOutcome(paymentId, merchantUid, "fail")));
         }
     }
 
@@ -94,7 +98,7 @@ public class PaymentCallbackController {
     ) {
         log.info("[PAYMENT_CALLBACK][CANCEL] provider={}, pid={}, mu={}", provider, paymentId, merchantUid);
         paymentService.cancelFromCallback(paymentId, merchantUid);
-        return redirect(resolveRedirectUrl(httpRequest, paymentId, "cancel"));
+        return redirect(resolveRedirectUrl(httpRequest, paymentId, callbackOutcome(paymentId, merchantUid, "cancel")));
     }
 
     @GetMapping("/{provider}/fail")
@@ -107,7 +111,22 @@ public class PaymentCallbackController {
         @RequestParam(value = "resultMessage", required = false) String resultMessage
     ) {
         paymentService.failFromCallback(paymentId, merchantUid, resultCode, resultMessage);
-        return redirect(resolveRedirectUrl(httpRequest, paymentId, "fail"));
+        return redirect(resolveRedirectUrl(httpRequest, paymentId, callbackOutcome(paymentId, merchantUid, "fail")));
+    }
+
+    private String callbackOutcome(Integer paymentId, String merchantUid, String fallback) {
+        return paymentRepository.findById(paymentId)
+            .filter(payment -> merchantUid.equals(payment.getMerchantUid()))
+            .map(payment -> {
+                if ("paid".equalsIgnoreCase(payment.getPaymentSt())) {
+                    return "success";
+                }
+                if (payment.hasUnresolvedApproval() || "disputed".equalsIgnoreCase(payment.getPaymentSt())) {
+                    return "pending";
+                }
+                return fallback;
+            })
+            .orElse(fallback);
     }
 
     private ResponseEntity<Void> redirect(String url) {

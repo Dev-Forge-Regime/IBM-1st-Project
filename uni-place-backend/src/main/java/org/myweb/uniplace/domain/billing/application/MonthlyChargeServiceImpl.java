@@ -5,22 +5,28 @@ import org.myweb.uniplace.domain.billing.api.dto.request.MonthlyChargeCreateRequ
 import org.myweb.uniplace.domain.billing.api.dto.response.MonthlyChargeDetailResponse;
 import org.myweb.uniplace.domain.billing.api.dto.response.MonthlyChargeResponse;
 import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
-import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
+import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDate;
+import java.math.BigDecimal;
 import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
-@Transactional
+@Transactional(isolation = Isolation.READ_COMMITTED)
 public class MonthlyChargeServiceImpl implements MonthlyChargeService {
+    private static final BigDecimal MAX_CHARGE = new BigDecimal("999999999999");
 
     private final MonthlyChargeRepository monthlyChargeRepository;
     private final ContractRepository contractRepository;
@@ -28,93 +34,78 @@ public class MonthlyChargeServiceImpl implements MonthlyChargeService {
     @Override
     public MonthlyChargeResponse create(MonthlyChargeCreateRequest request) {
         if (request == null
-                || request.getContractId() == null
-                || request.getPrice() == null
+                || request.getContractId() == null || request.getContractId() <= 0
+                || request.getPaymentId() != null
+                || (request.getChargeSt() != null && !MonthlyCharge.ST_UNPAID.equals(request.getChargeSt()))
+                || request.getPrice() == null || request.getPrice().signum() < 0
+                || request.getPrice().compareTo(MAX_CHARGE) > 0 || request.getPrice().stripTrailingZeros().scale() > 0
                 || request.getChargeType() == null || request.getChargeType().isBlank()
-                || request.getBillingDt() == null || request.getBillingDt().isBlank()) {
+                || request.getBillingDt() == null || !request.getBillingDt().matches("[1-9][0-9]{3}-(0[1-9]|1[0-2])")) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
-        if (!contractRepository.existsById(request.getContractId())) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        String type = request.getChargeType().strip().toLowerCase(Locale.ROOT);
+        if (type.length() > 30) throw new BusinessException(ErrorCode.BAD_REQUEST);
+        if (MonthlyCharge.isRentType(type)) type = "rent";
+        Contract contract = contractRepository.lockForBilling(request.getContractId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.BAD_REQUEST));
+        if ("rent".equals(type) && (!RentSchedule.canBill(contract, YearMonth.parse(request.getBillingDt()))
+                || (contract.getRentPrice().signum() == 0 && request.getPrice().signum() > 0))) {
+            throw new BusinessException(ErrorCode.BILLING_INVALID_RENT);
         }
-        monthlyChargeRepository.findByContractIdAndBillingDtAndChargeType(
-                request.getContractId(),
-                request.getBillingDt(),
-                request.getChargeType()
-        ).ifPresent(existing -> {
-            throw new BusinessException(ErrorCode.BAD_REQUEST);
-        });
+        if (monthlyChargeRepository.existsForMonth(request.getContractId(), request.getBillingDt(), type)) {
+            throw new BusinessException(ErrorCode.BILLING_CHARGE_EXISTS);
+        }
 
         MonthlyCharge charge = MonthlyCharge.builder()
                 .contractId(request.getContractId())
-                .chargeType(request.getChargeType())
+                .chargeType(type)
                 .billingDt(request.getBillingDt())
-                .price(request.getPrice())
+                .price(request.getPrice().setScale(0))
                 .build();
 
-        return new MonthlyChargeResponse(monthlyChargeRepository.save(charge));
+        return new MonthlyChargeResponse(monthlyChargeRepository.save(charge), contract.getPaymentDay());
     }
 
     @Override
     public List<MonthlyChargeResponse> getByContract(String userId, Integer contractId) {
-        assertContractOwnership(userId, contractId);
-        ensureMonthlyRentCharges(contractId);
-
-        return monthlyChargeRepository.findByContractIdOrderByBillingDtDesc(contractId)
-                .stream()
-                .map(MonthlyChargeResponse::new)
+        if (userId == null || userId.isBlank() || contractId == null) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
+        // The reminder job, manual creation and the first visit all lock the parent before checking for gaps.
+        Contract contract = contractRepository.findByContractIdAndUser_UserId(contractId, userId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_ACCESS_DENIED));
+        var charges = new ArrayList<>(monthlyChargeRepository.findByContractIdOrderByBillingDtDesc(contractId));
+        ensureMonthlyRentCharges(contract, charges);
+        return charges.stream()
+                .sorted(Comparator.comparing(MonthlyCharge::getBillingDt).reversed())
+                .map(charge -> new MonthlyChargeResponse(charge, contract.getPaymentDay()))
                 .toList();
     }
 
     @Override
     @Transactional(readOnly = true)
     public MonthlyChargeDetailResponse getDetail(String userId, Integer chargeId) {
-        MonthlyCharge charge = monthlyChargeRepository.findById(chargeId)
+        var row = monthlyChargeRepository.findDetails(chargeId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.BILLING_CHARGE_NOT_FOUND));
-        assertContractOwnership(userId, charge.getContractId());
-        return new MonthlyChargeDetailResponse(charge);
-    }
-
-    private void assertContractOwnership(String userId, Integer contractId) {
-        if (userId == null || userId.isBlank() || contractId == null) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST);
-        }
-
-        boolean owner = contractRepository.existsByContractIdAndUser_UserId(contractId, userId);
-        if (!owner) {
+        if (userId == null || userId.isBlank() || !contractRepository.existsByContractIdAndUser_UserId(
+                row.getCharge().getContractId(), userId)) {
             throw new BusinessException(ErrorCode.PAYMENT_ACCESS_DENIED);
         }
+        return new MonthlyChargeDetailResponse(row.getCharge(), row.getPaymentDay());
     }
 
-    private void ensureMonthlyRentCharges(Integer contractId) {
-        Contract contract = contractRepository.findById(contractId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.CONTRACT_NOT_FOUND));
+    private void ensureMonthlyRentCharges(Contract contract, List<MonthlyCharge> charges) {
+        var start = contract.getContractStart();
+        var end = contract.getContractEnd();
+        if (start == null || end == null || start.isAfter(end)) return;
 
-        LocalDate start = contract.getContractStart();
-        LocalDate end = contract.getContractEnd();
-        if (start == null || end == null || start.isAfter(end) || contract.getRentPrice() == null) {
-            return;
-        }
-
-        YearMonth cursor = YearMonth.from(start);
-        YearMonth endMonth = YearMonth.from(end);
-
-        while (!cursor.isAfter(endMonth)) {
-            String billingDt = cursor.toString(); // yyyy-MM
-            monthlyChargeRepository.findByContractIdAndBillingDtAndChargeType(
-                    contractId,
-                    billingDt,
-                    "rent"
-            ).orElseGet(() -> monthlyChargeRepository.save(
-                    MonthlyCharge.builder()
-                            .contractId(contractId)
-                            .chargeType("rent")
-                            .billingDt(billingDt)
-                            .price(contract.getRentPrice())
-                            .build()
-            ));
-
-            cursor = cursor.plusMonths(1);
+        var existing = charges.stream().filter(c -> MonthlyCharge.isRentType(c.getChargeType()))
+                .map(MonthlyCharge::getBillingDt).collect(Collectors.toSet());
+        YearMonth last = YearMonth.from(end);
+        for (YearMonth month = YearMonth.from(start); !month.isAfter(last); month = month.plusMonths(1)) {
+            if (existing.contains(month.toString())) continue;
+            var invoice = RentSchedule.invoiceFor(contract, month);
+            if (invoice != null) charges.add(monthlyChargeRepository.save(invoice));
         }
     }
 }
