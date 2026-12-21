@@ -1,5 +1,6 @@
 package org.myweb.uniplace.domain.ai.application.usecase;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
@@ -20,10 +21,12 @@ import org.springframework.stereotype.Component;
 public class ContractAnomalyUseCase extends AbstractForwardUseCase {
 
     private final ContractRepository contractRepository;
+    private final Clock bookingClock;
 
-    public ContractAnomalyUseCase(AiGateway aiGateway, ContractRepository contractRepository) {
+    public ContractAnomalyUseCase(AiGateway aiGateway, ContractRepository contractRepository, Clock bookingClock) {
         super(aiGateway);
         this.contractRepository = contractRepository;
+        this.bookingClock = bookingClock;
     }
 
     @Override
@@ -72,7 +75,7 @@ public class ContractAnomalyUseCase extends AbstractForwardUseCase {
         }
 
         int total = history.size();
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(bookingClock);
         int within24h = 0;
         int within1h = 0;
         int requestedLike = 0;
@@ -85,7 +88,7 @@ public class ContractAnomalyUseCase extends AbstractForwardUseCase {
             }
 
             LocalDateTime createdAt = contract.getCreatedAt();
-            if (createdAt == null) {
+            if (createdAt == null || createdAt.isAfter(now)) {
                 continue;
             }
 
