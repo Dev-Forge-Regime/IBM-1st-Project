@@ -8,6 +8,8 @@ import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayRequest;
 import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.ai.exception.AiServiceException;
+import org.myweb.uniplace.global.web.RequestIdFilter;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 
 @Slf4j
@@ -38,8 +40,9 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
             return aiIntentRouter.route(request);
         } catch (AiServiceException e) {
             AiIntent intent = request != null ? request.getIntent() : null;
-            if (intent != null && FAIL_SOFT_INTENTS.contains(intent) && isTransient(e)) {
-                log.warn("[AI_FAIL_SOFT] intent={} cause={}", intent, safeMessage(e.getMessage()));
+            if (intent != null && FAIL_SOFT_INTENTS.contains(intent) && e.isTransient()) {
+                log.warn("[AI_FAIL_SOFT] request_id={} intent={} reason={} upstream_status={}",
+                    MDC.get(RequestIdFilter.MDC_KEY), intent, e.getReason(), e.getUpstreamStatus());
                 return AiGatewayResponse.builder()
                     .answer(fallbackAnswer(intent))
                     .confidence(0.2)
@@ -53,53 +56,6 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
             }
             throw e;
         }
-    }
-
-    private boolean isTransient(AiServiceException e) {
-        String msg = lower(e.getMessage());
-        if (msg.contains("not configured")) {
-            return false;
-        }
-        if (msg.contains("status=429")) return true;
-        if (msg.contains("status=500") || msg.contains("status=502")
-            || msg.contains("status=503") || msg.contains("status=504")) {
-            return true;
-        }
-        if (hasAny(msg,
-            "timeout", "timed out", "connection refused", "connection reset",
-            "connection aborted", "temporarily unavailable", "service unavailable",
-            "bad gateway", "upstream", "i/o error", "resourceaccessexception")) {
-            return true;
-        }
-
-        Throwable cause = e.getCause();
-        while (cause != null) {
-            String cm = lower(cause.toString());
-            if (hasAny(cm,
-                "timeout", "timed out", "connection refused", "connection reset",
-                "connection aborted", "temporarily unavailable", "service unavailable",
-                "bad gateway", "upstream", "i/o error")) {
-                return true;
-            }
-            cause = cause.getCause();
-        }
-        return false;
-    }
-
-    private boolean hasAny(String source, String... tokens) {
-        for (String token : tokens) {
-            if (source.contains(token)) return true;
-        }
-        return false;
-    }
-
-    private String lower(String value) {
-        return value == null ? "" : value.toLowerCase();
-    }
-
-    private String safeMessage(String value) {
-        if (value == null || value.isBlank()) return "";
-        return value.length() > 200 ? value.substring(0, 200) : value;
     }
 
     private String fallbackAnswer(AiIntent intent) {

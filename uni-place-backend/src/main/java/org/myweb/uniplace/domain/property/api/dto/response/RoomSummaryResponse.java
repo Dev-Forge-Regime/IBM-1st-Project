@@ -50,6 +50,10 @@ public class RoomSummaryResponse {
     private Integer thumbnailFileId;
     private String thumbnailUrl;
 
+    public RentalCosts getRentalCosts() {
+        return RentalCosts.inWon(rentPrice, manageFee, deposit);
+    }
+
     public static RoomSummaryResponse fromEntity(Room e) {
 
         Building b = e.getBuilding();

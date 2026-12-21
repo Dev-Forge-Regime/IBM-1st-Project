@@ -1,7 +1,9 @@
 package org.myweb.uniplace.domain.ai.api;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Base64;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.myweb.uniplace.domain.ai.application.tool.AiToolExecutor;
 import org.myweb.uniplace.domain.ai.application.tool.AiToolRequest;
 import org.myweb.uniplace.domain.ai.application.tool.AiToolResponse;
@@ -10,7 +12,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.server.ResponseStatusException;
 
 /**
  * AI Tool 실행 컨트롤러 — 내부 서버 간 통신 전용.
@@ -20,7 +21,6 @@ import org.springframework.web.server.ResponseStatusException;
  * [보안] 이 엔드포인트는 외부에 노출되면 안 됩니다.
  * SecurityConfig에서 내부 IP 또는 X-Internal-Token으로 보호하세요.
  */
-@Slf4j
 @RestController
 @RequestMapping("/v1/ai/tools")
 @RequiredArgsConstructor
@@ -33,16 +33,21 @@ public class AiToolController {
     @PostMapping("/execute")
     public ResponseEntity<AiToolResponse> execute(
         @RequestHeader(value = "X-Internal-Token", required = false) String callerToken,
+        @RequestHeader(value = "X-AI-Actor", required = false) String actor,
         @RequestBody AiToolRequest request
     ) {
         if (!StringUtils.hasText(internalToken)) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "AI internal token is not configured");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         }
-        if (!internalToken.equals(callerToken)) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Unauthorized internal caller");
+        if (callerToken == null || !MessageDigest.isEqual(
+                internalToken.getBytes(StandardCharsets.UTF_8), callerToken.getBytes(StandardCharsets.UTF_8))) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
 
-        log.info("[AiToolController] tool={} userId={}", request.getTool(), request.getUserId());
+        if (("query_my_data".equals(request.getTool()) || "recommend_room_service".equals(request.getTool()))
+                && !matchesActor(actor, request.getUserId())) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(AiToolResponse.authRequired());
+        }
 
         AiToolResponse response = toolExecutor.execute(request);
 
@@ -50,5 +55,10 @@ public class AiToolController {
             return ResponseEntity.status(401).body(response);
         }
         return ResponseEntity.ok(response);
+    }
+
+    private boolean matchesActor(String actor, String userId) {
+        return StringUtils.hasText(userId)
+            && Base64.getUrlEncoder().encodeToString(userId.getBytes(StandardCharsets.UTF_8)).equals(actor);
     }
 }

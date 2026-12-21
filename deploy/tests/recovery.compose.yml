@@ -1,0 +1,24 @@
+services:
+  spring:
+    volumes:
+      - uploads:/tmp/pair-uploads
+  ai:
+    environment:
+      RAG_SOURCE_DIR: /pair/policies
+      DOCUMENT_OUTPUT_DIR: /pair/drafts
+    volumes:
+      - policies:/pair/policies
+      - drafts:/pair/drafts
+  smoke:
+    volumes:
+      - ./service_pair_recovery.py:/fixture/service_pair_recovery.py:ro
+      - uploads:/backup/uploads
+      - order-forms:/backup/orders
+      - policies:/backup/policies
+      - drafts:/backup/drafts
+      - smoke-state:/backup/proof
+
+volumes:
+  uploads:
+  policies:
+  drafts:

@@ -17,7 +17,13 @@ import org.myweb.uniplace.domain.support.repository.ComplainRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.response.PageResponse;
+import org.myweb.uniplace.domain.file.repository.UploadFileRepository;
+import org.myweb.uniplace.global.security.CurrentAdministrator;
+import org.myweb.uniplace.global.security.CurrentViewer;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import java.util.List;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,6 +41,8 @@ public class ComplainServiceImpl implements ComplainService {
     private final NotificationService    notificationService;
     private final ComplainAiAsyncService complainAiAsyncService;
     private final BannedWordService bannedWordService;
+    private final CurrentAdministrator administrators;
+    private final UploadFileRepository attachments;
 
     // -------------------------------------------------------
     // 조회
@@ -44,6 +52,13 @@ public class ComplainServiceImpl implements ComplainService {
     @Transactional(readOnly = true)
     public PageResponse<ComplainResponse> search(ComplainSearchRequest request, Pageable pageable) {
         String normalizedCode = normalizeSupportCodeForFilter(request.getCode());
+        var viewer = CurrentViewer.current(administrators);
+        if (!viewer.administrator()) {
+            var byDate = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(),
+                    Sort.by(Sort.Direction.DESC, "createdAt", "compId"));
+            return PageResponse.of(complainRepository.searchMine(viewer.userId(), normalizedCode,
+                    request.getCompSt(), request.getKeyword(), byDate).map(row -> ComplainResponse.from(row, false)));
+        }
         Page<Complain> page = complainRepository.search(
                 request.getUserId(),
                 normalizedCode,
@@ -52,14 +67,15 @@ public class ComplainServiceImpl implements ComplainService {
                 request.getKeyword(),
                 pageable
         );
-        return PageResponse.of(page.map(ComplainResponse::from));
+        return PageResponse.of(page.map(row -> ComplainResponse.from(row, true)));
     }
 
     @Override
     @Transactional(readOnly = true)
     public PageResponse<ComplainResponse> getMyList(String userId, Pageable pageable) {
+        boolean admin = CurrentViewer.current(administrators).administrator();
         return PageResponse.of(
-                complainRepository.findByUserId(userId, pageable).map(ComplainResponse::from)
+                complainRepository.findByUserId(userId, pageable).map(row -> ComplainResponse.from(row, admin))
         );
     }
 
@@ -68,7 +84,7 @@ public class ComplainServiceImpl implements ComplainService {
     public ComplainResponse get(Integer compId) {
         Complain complain = complainRepository.findById(compId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.COMPLAIN_NOT_FOUND));
-        return ComplainResponse.from(complain);
+        return ComplainResponse.from(complain, CurrentViewer.current(administrators).administrator());
     }
 
     // -------------------------------------------------------
@@ -96,7 +112,7 @@ public class ComplainServiceImpl implements ComplainService {
                 request.getCompTitle(), request.getCompCtnt()
         );
 
-        return ComplainResponse.from(saved);
+        return ComplainResponse.from(saved, CurrentViewer.current(administrators).administrator());
     }
 
     // -------------------------------------------------------
@@ -110,7 +126,7 @@ public class ComplainServiceImpl implements ComplainService {
         String filteredTitle = bannedWordService.filter(request.getCompTitle());
     	String filteredContent = bannedWordService.filter(request.getCompCtnt());
         complain.update(filteredTitle, filteredContent);
-        return ComplainResponse.from(complain);
+        return ComplainResponse.from(complain, CurrentViewer.current(administrators).administrator());
     }
 
     @Override
@@ -118,7 +134,7 @@ public class ComplainServiceImpl implements ComplainService {
         Complain complain = complainRepository.findById(compId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.COMPLAIN_NOT_FOUND));
         complain.updateStatus(request.getCompSt());
-        return ComplainResponse.from(complain);
+        return ComplainResponse.from(complain, CurrentViewer.current(administrators).administrator());
     }
 
     @Override
@@ -143,7 +159,7 @@ public class ComplainServiceImpl implements ComplainService {
             log.warn("[COMP][NOTIFY] replied compId={} reason={}", compId, e.getMessage());
         }
 
-        return ComplainResponse.from(complain);
+        return ComplainResponse.from(complain, CurrentViewer.current(administrators).administrator());
     }
 
     @Override
@@ -151,6 +167,7 @@ public class ComplainServiceImpl implements ComplainService {
         if (!complainRepository.existsById(compId)) {
             throw new BusinessException(ErrorCode.COMPLAIN_NOT_FOUND);
         }
+        attachments.softDeleteAttachments("COMPLAIN", List.of(compId));
         complainRepository.deleteById(compId);
     }
 

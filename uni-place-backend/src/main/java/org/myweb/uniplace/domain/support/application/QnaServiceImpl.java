@@ -9,7 +9,6 @@ import org.myweb.uniplace.domain.notification.domain.enums.TargetType;
 import org.myweb.uniplace.domain.support.api.dto.request.*;
 import org.myweb.uniplace.domain.support.api.dto.response.QnaResponse;
 import org.myweb.uniplace.domain.support.domain.entity.Qna;
-import org.myweb.uniplace.domain.support.domain.enums.QnaStatus;
 import org.myweb.uniplace.domain.support.repository.QnaRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
@@ -21,7 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.myweb.uniplace.domain.ai.application.moderation.BannedWordService;
 
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.ArrayList;
+import org.myweb.uniplace.domain.file.repository.UploadFileRepository;
 
 @Slf4j
 @Service
@@ -32,6 +32,8 @@ public class QnaServiceImpl implements QnaService {
     private static final String DEFAULT_SUPPORT_CODE = "SUP_GENERAL";
 
     private final QnaRepository qnaRepository;
+    private final SupportAccess access;
+    private final UploadFileRepository attachments;
     private final CommonCodeRepository commonCodeRepository;
     private final NotificationService notificationService;
     private final BannedWordService bannedWordService;
@@ -89,21 +91,23 @@ public class QnaServiceImpl implements QnaService {
         return qnaRepository.findByParentIdOrderByQnaIdAsc(qnaId)
                 .stream()
                 .map(QnaResponse::from)
-                .collect(Collectors.toList());
+                .toList();
     }
 
     // ────────────────────────── 질문 CRUD ──────────────────────────
 
     @Override
     public QnaResponse create(String userId, QnaCreateRequest request) {
+        if (request.getParentId() != null || request.getGroupId() != null
+                || (request.getQnaLev() != null && request.getQnaLev() != 0)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST);
+        }
         Qna qna = Qna.builder()
-                .parentId(request.getParentId())
                 .qnaTitle(bannedWordService.filter(request.getQnaTitle()))
                 .userId(userId)
                 .qnaCtnt(bannedWordService.filter(request.getQnaCtnt()))
                 .code(normalizeSupportCodeForWrite(request.getCode()))
-                .groupId(request.getGroupId())
-                .qnaLev(request.getQnaLev() != null ? request.getQnaLev() : 0)
+                .qnaLev(0)
                 .build();
         Qna saved = qnaRepository.save(qna);
 
@@ -123,8 +127,7 @@ public class QnaServiceImpl implements QnaService {
 
     @Override
     public QnaResponse update(Integer qnaId, QnaUpdateRequest request) {
-        Qna qna = qnaRepository.findById(qnaId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.QNA_NOT_FOUND));
+        Qna qna = lockQuestion(qnaId);
         String filteredTitle = bannedWordService.filter(request.getQnaTitle());
         String filteredContent = bannedWordService.filter(request.getQnaCtnt());
 
@@ -134,18 +137,35 @@ public class QnaServiceImpl implements QnaService {
 
     @Override
     public void delete(Integer qnaId) {
-        if (!qnaRepository.existsById(qnaId)) {
-            throw new BusinessException(ErrorCode.QNA_NOT_FOUND);
-        }
-        qnaRepository.deleteById(qnaId);
+        Qna question = lockQuestion(qnaId);
+        List<Integer> parents = new ArrayList<>();
+        parents.add(qnaId);
+        qnaRepository.findByParentIdOrderByQnaIdAsc(qnaId).forEach(reply -> parents.add(reply.getQnaId()));
+        attachments.softDeleteAttachments("QNA", parents);
+        qnaRepository.delete(question);
+    }
+
+    private Qna lockQuestion(Integer qnaId) {
+        Qna item = qnaRepository.findForUpdate(qnaId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.QNA_NOT_FOUND));
+        if (!item.isQuestion()) throw new BusinessException(ErrorCode.FORBIDDEN);
+        return item;
     }
 
     // ────────────────────────── 관리자 답변 ──────────────────────────
 
     @Override
     public QnaResponse createAnswer(Integer qnaId, String adminUserId, QnaAnswerRequest request) {
-        Qna question = qnaRepository.findById(qnaId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.QNA_NOT_FOUND));
+        Qna question = lockQuestion(qnaId);
+        var existing = qnaRepository.findFirstByParentIdAndQnaLevOrderByQnaIdAsc(qnaId, 1);
+        if (existing.isPresent()) {
+            Qna answer = existing.get();
+            if (answer.getUserId().equals(adminUserId) && answer.getQnaTitle().equals(request.getQnaTitle())
+                    && answer.getQnaCtnt().equals(request.getQnaCtnt())) {
+                return QnaResponse.from(answer);
+            }
+            throw new BusinessException(ErrorCode.QNA_ALREADY_ANSWERED);
+        }
 
         // 답변 행 생성 (qnaLev = 1, parent_id = qnaId, group_id = 질문의 group_id)
         Qna answer = Qna.builder()
@@ -158,8 +178,7 @@ public class QnaServiceImpl implements QnaService {
                 .qnaLev(1)
                 .build();
 
-        // 질문 상태를 complete 로 변경
-        question.updateStatus(QnaStatus.complete);
+        question.markAnswered();
 
         Qna saved = qnaRepository.save(answer);
 
@@ -180,7 +199,8 @@ public class QnaServiceImpl implements QnaService {
 
     @Override
     public QnaResponse updateAnswer(Integer qnaId, QnaAnswerRequest request) {
-        Qna answer = qnaRepository.findByParentIdAndQnaLev(qnaId, 1)
+        lockQuestion(qnaId);
+        Qna answer = qnaRepository.findFirstByParentIdAndQnaLevOrderByQnaIdAsc(qnaId, 1)
                 .orElseThrow(() -> new BusinessException(ErrorCode.QNA_NOT_FOUND));
         answer.updateAnswer(request.getQnaTitle(), request.getQnaCtnt());
         return QnaResponse.from(answer);
@@ -188,8 +208,7 @@ public class QnaServiceImpl implements QnaService {
 
     @Override
     public QnaResponse updateStatus(Integer qnaId, QnaStatusUpdateRequest request) {
-        Qna qna = qnaRepository.findById(qnaId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.QNA_NOT_FOUND));
+        Qna qna = lockQuestion(qnaId);
         qna.updateStatus(request.getQnaSt());
         return QnaResponse.from(qna);
     }
@@ -197,19 +216,10 @@ public class QnaServiceImpl implements QnaService {
     private void ensureReadAccess(Qna qna, String requesterUserId, boolean isAdmin) {
         if (isAdmin) return;
 
-        Qna ownerQuestion = resolveOwnerQuestion(qna);
+        Qna ownerQuestion = access.questionFor(qna);
         if (requesterUserId == null || !requesterUserId.equals(ownerQuestion.getUserId())) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
-    }
-
-    private Qna resolveOwnerQuestion(Qna qna) {
-        Integer level = qna.getQnaLev();
-        if (level == null || level == 0 || qna.getParentId() == null) {
-            return qna;
-        }
-
-        return qnaRepository.findById(qna.getParentId()).orElse(qna);
     }
 
     private String normalizeSupportCodeForFilter(String rawCode) {
@@ -226,8 +236,6 @@ public class QnaServiceImpl implements QnaService {
 
         String mapped = mapSupportCode(rawCode);
         if ("ALL".equalsIgnoreCase(mapped)) return DEFAULT_SUPPORT_CODE;
-
-        if (mapped.startsWith("QNA_")) return mapped;
 
         return commonCodeRepository.existsByCode(mapped) ? mapped : DEFAULT_SUPPORT_CODE;
     }

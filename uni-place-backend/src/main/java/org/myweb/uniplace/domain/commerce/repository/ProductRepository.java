@@ -5,6 +5,7 @@ import java.util.Optional;
 
 import jakarta.persistence.LockModeType;
 import org.myweb.uniplace.domain.commerce.domain.entity.Product;
+import org.myweb.uniplace.domain.commerce.domain.enums.ProductStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -18,6 +19,8 @@ import org.springframework.stereotype.Repository;
 public interface ProductRepository extends JpaRepository<Product, Integer> {
 
 	List<Product> findByProdIdIn(List<Integer> prodIds);
+
+	List<Product> findByProdSt(ProductStatus status);
 
 	/**
 	 * 재고 차감용 비관적 락 조회 (SELECT ... FOR UPDATE)

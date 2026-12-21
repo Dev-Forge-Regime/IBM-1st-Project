@@ -20,6 +20,8 @@ import org.myweb.uniplace.domain.user.repository.UserRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.security.AuthUser;
+import org.myweb.uniplace.global.security.CurrentAdministrator;
+import org.myweb.uniplace.global.security.CurrentViewer;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,6 +39,7 @@ import lombok.RequiredArgsConstructor;
 public class ReplyServiceImpl implements ReplyService {
 
     private final ReplyRepository replyRepository;
+    private final CurrentAdministrator administrators;
     private final BoardRepository boardRepository;
     private final ReplyLikeRepository replyLikeRepository;
     private final NotificationService notificationService;
@@ -51,12 +54,12 @@ public class ReplyServiceImpl implements ReplyService {
         Pageable pageReq = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
         Page<Reply> page = replyRepository.findByUserIdOrderByReplyIdDesc(userId, pageReq);
 
-        String me = userId;
+        var viewer = CurrentViewer.current(administrators);
         User author = userRepository.findById(userId).orElse(null);
         Page<ReplyResponse> mapped = page.map(r -> {
             long cnt = replyLikeRepository.countByIdReplyId(r.getReplyId());
-            boolean liked = replyLikeRepository.existsByIdUserIdAndIdReplyId(me, r.getReplyId());
-            return ReplyResponse.fromEntity(r, cnt, liked, author);
+            boolean liked = replyLikeRepository.existsByIdUserIdAndIdReplyId(userId, r.getReplyId());
+            return ReplyResponse.fromEntity(r, cnt, liked, author, viewer.owns(r.getUserId()), viewer.administrator(), null);
         });
         return PageResponse.of(mapped);
     }
@@ -64,35 +67,34 @@ public class ReplyServiceImpl implements ReplyService {
     @Override
     @Transactional(readOnly = true)
     public List<ReplyResponse> getRepliesByBoard(int boardId) {
-        List<Reply> replies = replyRepository.findByBoardIdAndParentIdIsNullOrderByCreatedAtAscReplySeqAsc(boardId);
-        Map<Integer, Long> likeCountMap = loadReplyLikeCounts(replies);
-        String me = tryCurrentUserId();
-
-        return replies.stream()
-            .map(r -> {
-                long cnt = likeCountMap.getOrDefault(r.getReplyId(), 0L);
-                boolean liked = (me != null) && replyLikeRepository.existsByIdUserIdAndIdReplyId(me, r.getReplyId());
-                User author = userRepository.findById(r.getUserId()).orElse(null);
-                return ReplyResponse.fromEntity(r, cnt, liked, author);
-            })
-            .toList();
+        return responses(boardId, replyRepository.findByBoardIdAndParentIdIsNullOrderByCreatedAtAscReplySeqAsc(boardId));
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<ReplyResponse> getChildReplies(int boardId, int parentId) {
-        List<Reply> replies = replyRepository.findByBoardIdAndParentIdOrderByCreatedAtAscReplySeqAsc(boardId, parentId);
-        Map<Integer, Long> likeCountMap = loadReplyLikeCounts(replies);
-        String me = tryCurrentUserId();
+        return responses(boardId, replyRepository.findByBoardIdAndParentIdOrderByCreatedAtAscReplySeqAsc(boardId, parentId));
+    }
 
-        return replies.stream()
-            .map(r -> {
-                long cnt = likeCountMap.getOrDefault(r.getReplyId(), 0L);
-                boolean liked = (me != null) && replyLikeRepository.existsByIdUserIdAndIdReplyId(me, r.getReplyId());
-                User author = userRepository.findById(r.getUserId()).orElse(null);
-                return ReplyResponse.fromEntity(r, cnt, liked, author);
-            })
-            .toList();
+    private List<ReplyResponse> responses(int boardId, List<Reply> replies) {
+        if (replies.isEmpty()) return List.of();
+        var viewer = CurrentViewer.current(administrators);
+        var counts = loadReplyLikeCounts(replies);
+        // Use the same first-appearance order for roots and separately fetched children.
+        Map<String, Integer> numbers = new HashMap<>();
+        if (replies.stream().anyMatch(Reply::isAnonymous)) {
+            for (String id : replyRepository.findAnonymousAuthors(boardId)) {
+                numbers.put(id, numbers.size() + 1);
+            }
+        }
+        return replies.stream().map(reply -> {
+            long count = counts.getOrDefault(reply.getReplyId(), 0L);
+            boolean liked = viewer.userId() != null
+                    && replyLikeRepository.existsByIdUserIdAndIdReplyId(viewer.userId(), reply.getReplyId());
+            User author = reply.isAnonymous() ? null : userRepository.findById(reply.getUserId()).orElse(null);
+            return ReplyResponse.fromEntity(reply, count, liked, author, viewer.owns(reply.getUserId()),
+                    viewer.administrator(), numbers.get(reply.getUserId()));
+        }).toList();
     }
 
     @Override
@@ -120,7 +122,7 @@ public class ReplyServiceImpl implements ReplyService {
                 board.getUserId(),
                 "BRD_REPLY",
                 "작성하신 게시글에 댓글이 달렸습니다.",
-                userId,
+                saved.isAnonymous() ? null : userId,
                 TargetType.reply,
                 saved.getReplyId(),
                 "/community/boards/" + boardId
@@ -160,7 +162,7 @@ public class ReplyServiceImpl implements ReplyService {
                 parent.getUserId(),
                 "BRD_REREPLY",
                 "작성하신 댓글에 답글이 달렸습니다.",
-                userId,
+                saved.isAnonymous() ? null : userId,
                 TargetType.reply,
                 saved.getReplyId(),
                 "/community/boards/" + boardId
@@ -182,7 +184,11 @@ public class ReplyServiceImpl implements ReplyService {
             reply.setReplyCtnt(bannedWordService.filter(request.getReplyCtnt()));
         }
         if (request.getAnonymity() != null) {
-            reply.setAnonymity(request.getAnonymity());
+            String value = request.getAnonymity();
+            if (!"Y".equalsIgnoreCase(value) && !"N".equalsIgnoreCase(value)) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST);
+            }
+            reply.setAnonymity("Y".equalsIgnoreCase(value) ? "Y" : "N");
         }
     }
 
@@ -220,20 +226,12 @@ public class ReplyServiceImpl implements ReplyService {
         return map;
     }
 
-    private String tryCurrentUserId() {
-        try {
-            return requireCurrentUserId();
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
     private String requireCurrentUserId() {
         var auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth == null) throw new BusinessException(ErrorCode.UNAUTHORIZED);
 
         Object p = auth.getPrincipal();
-        if (p instanceof AuthUser au) return au.getUserId();
+        if (p instanceof AuthUser au && !"guest".equalsIgnoreCase(au.getRole())) return au.getUserId();
         throw new BusinessException(ErrorCode.UNAUTHORIZED);
     }
 }

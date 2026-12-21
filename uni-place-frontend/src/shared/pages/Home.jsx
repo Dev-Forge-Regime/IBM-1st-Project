@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Header from '../../app/layouts/components/Header';
 import Footer from '../../app/layouts/components/Footer';
 import BannerSlider from '../components/BannerSlider/BannerSlider';
@@ -180,10 +180,10 @@ function NoticeAndPopularSection() {
                     </div>
                   );
                 return (
-                  <div
-                    key={n.noticeId}
+                  <Link
+                    key={`notice-${n.noticeId}`}
                     className={`${styles.eventCard} ${styles.noticeCard}`}
-                    onClick={() => navigate(`/support/notice/${n.noticeId}`)}
+                    to={`/support/notice/${n.noticeId}`}
                   >
                     <div className={styles.noticeCardBody}>
                       <span className={styles.noticeBadge}>공지</span>
@@ -193,7 +193,7 @@ function NoticeAndPopularSection() {
                         <span>조회 {n.readCount ?? 0}</span>
                       </div>
                     </div>
-                  </div>
+                  </Link>
                 );
               })}
               <button
@@ -252,10 +252,10 @@ function NoticeAndPopularSection() {
                     </div>
                   );
                 return (
-                  <div
-                    key={b.boardId}
+                  <Link
+                    key={`board-${b.boardId}`}
                     className={`${styles.eventCard} ${styles.popularCard}`}
-                    onClick={() => navigate(`/community/${b.boardId}`)}
+                    to={`/community/${b.boardId}`}
                   >
                     <div className={styles.popularCardBody}>
                       <div className={styles.popularContent}>
@@ -287,7 +287,7 @@ function NoticeAndPopularSection() {
                         </div>
                       </div>
                     </div>
-                  </div>
+                  </Link>
                 );
               })}
               <button
@@ -303,151 +303,6 @@ function NoticeAndPopularSection() {
         </div>
       </div>
     </section>
-  );
-}
-
-/* ── RecommendCarousel ───────────────────────────────────── */
-function RecommendCarousel() {
-  const items = [
-    {
-      title: '강남역 10분 프리미엄 코리빙',
-      desc: '프라이빗 룸과 라운지, 피트니스가 결합된 시그니처 하우스',
-      tag: '서울시 강남구',
-      img: 'https://images.unsplash.com/photo-1494526585095-c41746248156?auto=format&fit=crop&w=1200&q=80',
-    },
-    {
-      title: '여성 전용 하우스',
-      desc: '보안 강화 출입 시스템과 조용한 스터디 라운지 제공',
-      tag: '서울시 마포구',
-      img: 'https://images.unsplash.com/photo-1460317442991-0ec209397118?auto=format&fit=crop&w=1200&q=80',
-    },
-    {
-      title: '성수 반려동물 가능 하우스',
-      desc: '산책 동선과 펫케어존이 갖춰진 코리빙 공간',
-      tag: '서울시 성동구',
-      img: 'https://images.unsplash.com/photo-1502672260266-1c1ef2d93688?auto=format&fit=crop&w=1200&q=80',
-    },
-    {
-      title: '장기거주 특화 하우스',
-      desc: '장기 계약 입주자를 위한 업무/휴식 동선 최적화',
-      tag: '서울시 송파구',
-      img: 'https://images.unsplash.com/photo-1560185007-cde436f6a4d0?auto=format&fit=crop&w=1200&q=80',
-    },
-  ];
-
-  const cardWidth = 320;
-  const gap = 24;
-  const slideSize = cardWidth + gap;
-  const extended = [...items, ...items, ...items];
-
-  const [index, setIndex] = useState(items.length);
-  const [transition, setTransition] = useState(true);
-  const [ref, visible, animClass] = useFadeIn(0.1, 'up');
-
-  const next = () => setIndex((p) => p + 1);
-  const prev = () => setIndex((p) => p - 1);
-
-  const handleTransitionEnd = () => {
-    if (index >= items.length * 2) {
-      setTransition(false);
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => setIndex(items.length))
-      );
-      return;
-    }
-    if (index < items.length) {
-      setTransition(false);
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => setIndex(items.length * 2 - 1))
-      );
-    }
-  };
-
-  useEffect(() => {
-    if (!transition) {
-      const t = requestAnimationFrame(() =>
-        requestAnimationFrame(() => setTransition(true))
-      );
-      return () => cancelAnimationFrame(t);
-    }
-    return undefined;
-  }, [transition]);
-
-  const realIndex = ((index % items.length) + items.length) % items.length;
-
-  return (
-    <div
-      ref={ref}
-      className={`${styles.recoWrap} ${visible ? animClass : styles.fadeHidden}`}
-    >
-      <div className={styles.contentWide} style={{ marginBottom: 24 }}>
-        <p className={styles.sectionEyebrow}>추천 공간</p>
-        <h2 className={styles.sectionTitle} style={{ marginTop: 8 }}>
-          UNI-PLACE 하우스
-        </h2>
-      </div>
-
-      <div
-        className={styles.recoTrack}
-        style={{
-          gap: `${gap}px`,
-          transform: `translate3d(-${index * slideSize}px, 0, 0)`,
-          transition: transition
-            ? 'transform 500ms cubic-bezier(0.25, 0.46, 0.45, 0.94)'
-            : 'none',
-        }}
-        onTransitionEnd={handleTransitionEnd}
-      >
-        {extended.map((item, i) => (
-          <article key={i} className={styles.recoCard}>
-            <div className={styles.recoImageWrap}>
-              <img
-                src={item.img}
-                alt={item.title}
-                className={styles.recoImage}
-              />
-            </div>
-            <div className={styles.recoBody}>
-              <div className={styles.recoTitle}>{item.title}</div>
-              <div className={styles.recoDesc}>{item.desc}</div>
-              <div className={styles.recoTag}>{item.tag}</div>
-            </div>
-          </article>
-        ))}
-      </div>
-
-      <div className={styles.recoBottomUi}>
-        <div className={styles.recoProgressWrap}>
-          <div className={styles.recoIndex}>
-            {realIndex + 1} / {items.length}
-          </div>
-          <div className={styles.recoProgressBar}>
-            <div
-              className={styles.recoProgressFill}
-              style={{ width: `${((realIndex + 1) / items.length) * 100}%` }}
-            />
-          </div>
-        </div>
-        <div className={styles.recoNavWrap}>
-          <button
-            onClick={prev}
-            className={styles.circleBtn}
-            type="button"
-            aria-label="prev"
-          >
-            &#8249;
-          </button>
-          <button
-            onClick={next}
-            className={styles.circleBtn}
-            type="button"
-            aria-label="next"
-          >
-            &#8250;
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }
 

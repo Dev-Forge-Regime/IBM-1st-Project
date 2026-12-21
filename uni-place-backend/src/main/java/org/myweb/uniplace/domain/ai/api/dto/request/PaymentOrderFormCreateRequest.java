@@ -2,6 +2,7 @@ package org.myweb.uniplace.domain.ai.api.dto.request;
 
 import java.util.List;
 import java.util.Map;
+import jakarta.validation.constraints.Pattern;
 import lombok.Getter;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 
@@ -9,6 +10,8 @@ import org.myweb.uniplace.domain.ai.domain.AiIntent;
 public class PaymentOrderFormCreateRequest {
 
     private String userId;
+    @Pattern(regexp = "[0-9a-f]{32}")
+    private String requestId;
     private Integer buildingId;
     private String month;
     private Boolean approved;

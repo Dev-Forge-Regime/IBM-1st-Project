@@ -27,4 +27,23 @@ public class Cart {
     @CreationTimestamp
     @Column(name = "cart_created_at", updatable = false)
     private LocalDateTime cartCreatedAt;
+
+    @Column(name = "edit_revision", nullable = false)
+    private long editRevision;
+
+    @Column(name = "checkout_order_id")
+    private Integer checkoutOrderId;
+
+    public String revision() {
+        return cartId + "-" + editRevision;
+    }
+
+    public void contentsChanged() {
+        editRevision++;
+        checkoutOrderId = null;
+    }
+
+    public void recordCheckout(Integer orderId) {
+        checkoutOrderId = orderId;
+    }
 }

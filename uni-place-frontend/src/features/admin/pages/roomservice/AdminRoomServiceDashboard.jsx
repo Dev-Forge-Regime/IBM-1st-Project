@@ -2,10 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import styles from './AdminRoomServiceDashboard.module.css';
 import { adminApi } from '../../api/adminApi';
 import { useAdminRoomServiceOrders } from '../../hooks/useAdminRoomServiceOrders';
-
-function formatDateKey(date) {
-  return date.toISOString().slice(0, 10);
-}
+import { roomServiceStatus, STATUS_LABELS } from './roomServiceStatus';
 
 function isToday(dateStr) {
   if (!dateStr) return false;
@@ -55,8 +52,6 @@ function RoomServiceBarChart({ data }) {
 
   const rawMax = Math.max(...data.map((d) => d.value), 1);
   const max = rawMax < 10 ? 10 : Math.ceil(rawMax / 10) * 10;
-
-  const barWidth = (width - padX * 2) / data.length;
 
   const getY = (v) => height - padY - (v / max) * (height - padY * 2);
 
@@ -146,7 +141,6 @@ function truncateName(name, max = 10) {
 }
 
 export default function AdminRoomServiceDashboard() {
-  const [products, setProducts] = useState([]);
   const [period, setPeriod] = useState('day');
   const [productStocks, setProductStocks] = useState([]);
 
@@ -176,7 +170,7 @@ export default function AdminRoomServiceDashboard() {
                   : 9999;
 
               return { ...p, minStock };
-            } catch (e) {
+            } catch {
               console.error('stock 실패:', p.prodId);
               return { ...p, minStock: 9999 };
             }
@@ -194,24 +188,12 @@ export default function AdminRoomServiceDashboard() {
   // 1️⃣ 오늘 상태별 건수
   // =========================
   const todayStats = useMemo(() => {
-    const result = {
-      requested: 0,
-      paid: 0,
-      delivered: 0,
-      cancelled: 0,
-    };
-
-    orders.forEach((o) => {
-      if (!isToday(o.createdAt)) return;
-
-      const st = String(o.orderSt ?? '').toLowerCase();
-
-      if (st === 'requested') result.requested++;
-      else if (st === 'paid') result.paid++;
-      else if (st === 'delivered') result.delivered++;
-      else result.cancelled++;
+    const result = Object.fromEntries(
+      Object.keys(STATUS_LABELS).map((status) => [status, 0])
+    );
+    orders.forEach((order) => {
+      if (isToday(order.createdAt)) result[roomServiceStatus(order).status]++;
     });
-
     return result;
   }, [orders]);
 
@@ -278,16 +260,17 @@ export default function AdminRoomServiceDashboard() {
       {/* ================= TOP ================= */}
       <div className={styles.topRow}>
         <div className={`${styles.card} ${styles.cardSmall}`}>
-          <h3>오늘의 주문</h3>
-          <p>요청 {todayStats.requested}건</p>
-          <p>결제완료 {todayStats.paid}건</p>
-          <p>배송완료 {todayStats.delivered}건</p>
-          <p>취소 {todayStats.cancelled}건</p>
+          <h3>오늘의 주문 (최근 100건 기준)</h3>
+          {Object.entries(STATUS_LABELS).map(([status, label]) => (
+            <p key={status}>
+              {label} {todayStats[status]}건
+            </p>
+          ))}
         </div>
 
         <div className={`${styles.card} ${styles.cardLarge}`}>
           <div className={styles.chartHeader}>
-            <h3>총 주문 건수</h3>
+            <h3>배송 완료 주문 (최근 100건 기준)</h3>
             <div className={styles.filterGroup}>
               <button
                 className={period === 'day' ? styles.activeBtn : ''}

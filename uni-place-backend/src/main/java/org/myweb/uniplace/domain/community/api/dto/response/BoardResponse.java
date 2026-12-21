@@ -1,5 +1,6 @@
 package org.myweb.uniplace.domain.community.api.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -18,9 +19,12 @@ public class BoardResponse {
     private Integer boardId;
     private String boardTitle;
 
-    private String userId;            // 익명이면 "익명(글쓴이)", 아니면 닉네임
-    private String realUserId;        // 항상 실제 userId (본인 여부 판단용)
-    private String realUserNickname;  // 항상 실제 닉네임 (어드민 표시용)
+    private String userId;
+    private boolean mine;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String realUserId;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String realUserNickname;
 
     private String boardCtnt;
 
@@ -42,7 +46,8 @@ public class BoardResponse {
 
     private List<FileResponse> files;
 
-    public static BoardResponse fromEntity(Board e, List<FileResponse> files, long likeCount, boolean likedByMe, User author) {
+    public static BoardResponse fromEntity(Board e, List<FileResponse> files, long likeCount,
+                                           boolean likedByMe, User author, boolean mine, boolean administrator) {
         String realNickname = (author != null && author.getUserNickname() != null && !author.getUserNickname().isBlank())
                 ? author.getUserNickname()
                 : e.getUserId();
@@ -58,8 +63,9 @@ public class BoardResponse {
                 .boardId(e.getBoardId())
                 .boardTitle(e.getBoardTitle())
                 .userId(displayName)
-                .realUserId(e.getUserId())
-                .realUserNickname(realNickname)   // 어드민용: 항상 실제 닉네임
+                .mine(mine)
+                .realUserId(administrator ? e.getUserId() : null)
+                .realUserNickname(administrator ? realNickname : null)
                 .boardCtnt(e.getBoardCtnt())
                 .readCount(e.getReadCount())
                 .code(e.getCode())
@@ -74,19 +80,5 @@ public class BoardResponse {
                 .updatedAt(e.getUpdatedAt())
                 .files(files)
                 .build();
-    }
-
-    // 하위 호환 - User 없이 호출 시 (기존 userId 그대로 표시)
-    public static BoardResponse fromEntity(Board e, List<FileResponse> files, long likeCount, boolean likedByMe) {
-        return fromEntity(e, files, likeCount, likedByMe, null);
-    }
-
-    public static BoardResponse fromEntity(Board e, long likeCount, boolean likedByMe) {
-        return fromEntity(e, null, likeCount, likedByMe, null);
-    }
-
-    // 파일 없이 + User 포함
-    public static BoardResponse fromEntity(Board e, long likeCount, boolean likedByMe, User author) {
-        return fromEntity(e, null, likeCount, likedByMe, author);
     }
 }

@@ -2,14 +2,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
+import { newRequestId } from '../../../../shared/utils/requestId';
+import { useAuth } from '../../../user/hooks/useAuth';
 import { inspectionApi } from '../../api/inspectionApi';
+import { inspectionStatusLabels, isAnalysisActive } from './inspectionStatus';
 import styles from './AdminInspectionList.module.css';
-
-const STATUS_LABEL = {
-  completed: { text: '완료', color: '#16a34a' },
-  issue_detected: { text: '문제 감지', color: '#dc2626' },
-  no_change: { text: '변화 없음', color: '#6b7280' },
-};
 
 const SPACE_TYPE_LABEL = {
   room: '객실',
@@ -17,8 +14,18 @@ const SPACE_TYPE_LABEL = {
   common_space: '공용공간',
 };
 
-export default function AdminInspectionList() {
+function readPendingRequests(storageKey) {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(storageKey));
+    return Array.isArray(stored) ? stored.filter((id) => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function InspectionList({ adminId }) {
   const navigate = useNavigate();
+  const storageKey = `inspection-requests:${adminId}`;
 
   // ── 목록 상태 ──────────────────────────────────────────
   const [rows, setRows] = useState([]);
@@ -44,6 +51,60 @@ export default function AdminInspectionList() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const fileInputRef = useRef(null);
+  const submissionId = useRef(null);
+  const requestRef = useRef(null);
+  const [pendingRequests, setPendingRequests] = useState(() => readPendingRequests(storageKey));
+  const pendingRef = useRef(pendingRequests);
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryMessage, setRecoveryMessage] = useState('');
+
+  const storePendingRequest = useCallback((requestId, retain) => {
+    const remaining = pendingRef.current.filter((id) => id !== requestId);
+    const ids = retain ? [requestId, ...remaining] : remaining;
+    pendingRef.current = ids;
+    setPendingRequests(ids);
+    try {
+      if (ids.length) sessionStorage.setItem(storageKey, JSON.stringify(ids));
+      else sessionStorage.removeItem(storageKey);
+    } catch {
+      // Keep the identifiers in this view when browser storage is unavailable.
+    }
+  }, [storageKey]);
+
+  const openRegisteredInspection = useCallback((requestId, result) => {
+    if (!result?.inspectionId) return false;
+    storePendingRequest(requestId, false);
+    navigate(`/admin/inspections/${result.inspectionId}`);
+    return true;
+  }, [navigate, storePendingRequest]);
+
+  const recoverPending = useCallback(async () => {
+    if (requestRef.current || !pendingRef.current.length) return;
+    const request = new AbortController();
+    requestRef.current = request;
+    setRecovering(true);
+    setRecoveryMessage('');
+    try {
+      for (const id of pendingRef.current) {
+        const result = await inspectionApi.getByRequestId(id, request.signal);
+        if (request.signal.aborted || openRegisteredInspection(id, result)) return;
+      }
+      setRecoveryMessage('아직 확인된 점검이 없습니다. 잠시 후 다시 확인해 주세요.');
+    } catch {
+      if (!request.signal.aborted) setRecoveryMessage('등록 결과를 확인하지 못했습니다. 잠시 후 다시 확인해 주세요.');
+    } finally {
+      if (requestRef.current === request) requestRef.current = null;
+      if (!request.signal.aborted) setRecovering(false);
+    }
+  }, [openRegisteredInspection]);
+
+  useEffect(() => {
+    recoverPending();
+    return () => {
+      requestRef.current?.abort();
+      requestRef.current = null;
+    };
+  }, [recoverPending]);
 
   // ── 목록 로드 ──────────────────────────────────────────
   const loadList = useCallback(async () => {
@@ -70,25 +131,46 @@ export default function AdminInspectionList() {
     loadList();
   }, [loadList]);
 
+  useEffect(() => {
+    if (!imageFile) {
+      setImagePreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(imageFile);
+    setImagePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [imageFile]);
+
   // ── 이미지 선택 ────────────────────────────────────────
   const handleImageChange = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    submissionId.current = null;
     setImageFile(file);
-    setImagePreview(URL.createObjectURL(file));
+  };
+
+  const updateForm = (field, value) => {
+    submissionId.current = null;
+    setForm((current) => ({ ...current, [field]: value }));
   };
 
   // ── 점검 생성 제출 ─────────────────────────────────────
   const handleSubmit = async () => {
+    if (requestRef.current) return;
     if (!imageFile) {
       setSubmitError('이미지를 선택해주세요.');
       return;
     }
-    if (!form.spaceId) {
-      setSubmitError('공간 ID를 입력해주세요.');
+    if (!/^[1-9][0-9]*$/.test(form.spaceId) || Number(form.spaceId) > 2147483647) {
+      setSubmitError('공간 ID는 양의 정수로 입력해 주세요.');
       return;
     }
 
+    const request = new AbortController();
+    requestRef.current = request;
+    const requestId = submissionId.current ?? newRequestId();
+    submissionId.current = requestId;
+    storePendingRequest(requestId, true);
     setSubmitting(true);
     setSubmitError('');
     try {
@@ -96,18 +178,41 @@ export default function AdminInspectionList() {
       formData.append('afterImage', imageFile);
       formData.append('spaceType', form.spaceType);
       formData.append('spaceId', form.spaceId);
+      formData.append('requestId', requestId);
       if (form.inspectionMemo)
         formData.append('inspectionMemo', form.inspectionMemo);
 
-      const result = await inspectionApi.createInspection(formData);
-      setShowModal(false);
-      resetModal();
-      // 생성 후 상세 페이지로 이동
-      navigate(`/admin/inspections/${result.inspectionId}`);
+      const result = await inspectionApi.createInspection(formData, request.signal);
+      if (request.signal.aborted || openRegisteredInspection(requestId, result)) return;
+      throw new Error('등록 결과를 확인하지 못했습니다.');
     } catch (e) {
-      setSubmitError(e?.message || '점검 생성에 실패했습니다.');
+      if (request.signal.aborted) return;
+      if (e?.status === 409) {
+        // A conflicting receipt belongs to different input. Never open it as this submission.
+        storePendingRequest(requestId, false);
+        submissionId.current = null;
+        setSubmitError('이미 다른 점검에 사용한 요청 번호입니다. 입력을 확인하고 다시 등록해 주세요.');
+        return;
+      }
+      if ([400, 401, 403, 413, 415, 422].includes(e?.status)) {
+        storePendingRequest(requestId, false);
+        setSubmitError(e?.message || '점검 입력을 확인해 주세요.');
+        return;
+      }
+      if (!e?.status || e.status === 408 || e.status >= 500) {
+        try {
+          const recovered = await inspectionApi.getByRequestId(requestId, request.signal);
+          if (request.signal.aborted || openRegisteredInspection(requestId, recovered)) return;
+        } catch {
+          if (request.signal.aborted) return;
+        }
+        setSubmitError('등록 결과를 확인하지 못했습니다. 같은 입력으로 다시 시도하거나 등록 상태를 확인해 주세요.');
+      } else {
+        setSubmitError(e?.message || '점검을 등록하지 못했습니다.');
+      }
     } finally {
-      setSubmitting(false);
+      if (requestRef.current === request) requestRef.current = null;
+      if (!request.signal.aborted) setSubmitting(false);
     }
   };
 
@@ -116,6 +221,7 @@ export default function AdminInspectionList() {
     setImageFile(null);
     setImagePreview(null);
     setSubmitError('');
+    submissionId.current = null;
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -138,6 +244,7 @@ export default function AdminInspectionList() {
   };
 
   const closeModal = () => {
+    if (submitting) return;
     setShowModal(false);
     resetModal();
   };
@@ -162,6 +269,7 @@ export default function AdminInspectionList() {
           <button
             className={styles.btnCreate}
             onClick={() => setShowModal(true)}
+            disabled={recovering}
           >
             + 새 점검 등록
           </button>
@@ -170,6 +278,14 @@ export default function AdminInspectionList() {
 
       {/* 오류 */}
       {error && <div className={styles.error}>{error}</div>}
+      {pendingRequests.length > 0 && (
+        <div className={styles.actions}>
+          <button type="button" className={styles.btnTicket} onClick={recoverPending} disabled={recovering || showModal}>
+            {recovering ? '등록 상태 확인 중…' : '이전 등록 상태 확인'}
+          </button>
+          {recoveryMessage && <span role="status">{recoveryMessage}</span>}
+        </div>
+      )}
 
       {/* 테이블 */}
       <div className={styles.tableWrap}>
@@ -200,7 +316,7 @@ export default function AdminInspectionList() {
               </tr>
             ) : (
               rows.map((row) => {
-                const st = STATUS_LABEL[row.inspectionStatus] ?? {
+                const st = inspectionStatusLabels[row.inspectionStatus] ?? {
                   text: row.inspectionStatus,
                   color: '#6b7280',
                 };
@@ -239,7 +355,8 @@ export default function AdminInspectionList() {
                         </button>
                         <button
                           className={styles.btnDelete}
-                          disabled={deletingId === row.inspectionId}
+                          disabled={deletingId === row.inspectionId || isAnalysisActive(row.inspectionStatus)}
+                          title={isAnalysisActive(row.inspectionStatus) ? '상세 화면에서 먼저 분석을 취소해 주세요.' : undefined}
                           onClick={() => handleDelete(row.inspectionId)}
                         >
                           {deletingId === row.inspectionId ? '...' : '삭제'}
@@ -281,12 +398,12 @@ export default function AdminInspectionList() {
             </p>
 
             <div className={styles.field}>
-              <label>공간 종류</label>
+              <label htmlFor="inspection-space-type">공간 종류</label>
               <select
+                id="inspection-space-type"
                 value={form.spaceType}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, spaceType: e.target.value }))
-                }
+                disabled={submitting}
+                onChange={(e) => updateForm('spaceType', e.target.value)}
               >
                 <option value="room">객실 (room)</option>
                 <option value="building">건물 (building)</option>
@@ -295,26 +412,28 @@ export default function AdminInspectionList() {
             </div>
 
             <div className={styles.field}>
-              <label>공간 ID</label>
+              <label htmlFor="inspection-space-id">공간 ID</label>
               <input
+                id="inspection-space-id"
                 type="number"
                 placeholder="예: 101"
                 value={form.spaceId}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, spaceId: e.target.value }))
-                }
+                disabled={submitting}
+                onChange={(e) => updateForm('spaceId', e.target.value)}
               />
             </div>
 
             <div className={styles.field}>
-              <label>
+              <label htmlFor="inspection-photo">
                 점검 이미지 <span className={styles.required}>*</span>
               </label>
               <input
+                id="inspection-photo"
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/gif,image/webp"
                 onChange={handleImageChange}
+                disabled={submitting}
                 className={styles.fileInput}
               />
               {imagePreview && (
@@ -327,18 +446,19 @@ export default function AdminInspectionList() {
             </div>
 
             <div className={styles.field}>
-              <label>점검 메모 (선택)</label>
+              <label htmlFor="inspection-memo">점검 메모 (선택)</label>
               <textarea
+                id="inspection-memo"
+                maxLength={1000}
                 placeholder="점검 내용을 간단히 적어주세요."
                 value={form.inspectionMemo}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, inspectionMemo: e.target.value }))
-                }
+                disabled={submitting}
+                onChange={(e) => updateForm('inspectionMemo', e.target.value)}
                 rows={3}
               />
             </div>
 
-            {submitError && <div className={styles.error}>{submitError}</div>}
+            {submitError && <div role="alert" className={styles.error}>{submitError}</div>}
 
             <div className={styles.modalActions}>
               <button
@@ -353,7 +473,7 @@ export default function AdminInspectionList() {
                 onClick={handleSubmit}
                 disabled={submitting}
               >
-                {submitting ? 'AI 분석 중...' : '점검 등록'}
+                {submitting ? '등록 중…' : '점검 등록'}
               </button>
             </div>
           </div>
@@ -362,4 +482,10 @@ export default function AdminInspectionList() {
       )}
     </div>
   );
+}
+
+export default function AdminInspectionList() {
+  const { user } = useAuth();
+  if (!user?.userId) return null;
+  return <InspectionList key={user.userId} adminId={user.userId} />;
 }

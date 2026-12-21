@@ -12,8 +12,9 @@ import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
 import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
+import org.myweb.uniplace.global.exception.BusinessException;
+import org.myweb.uniplace.global.exception.ErrorCode;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 @Component
 public class ContractAnomalyUseCase extends AbstractForwardUseCase {
@@ -26,46 +27,27 @@ public class ContractAnomalyUseCase extends AbstractForwardUseCase {
     }
 
     @Override
-    @Transactional(readOnly = true)
     public AiGatewayResponse execute(AiGatewayRequest request) {
-        Map<String, Object> slots = new HashMap<>();
-        if (request.getSlots() != null) {
-            slots.putAll(request.getSlots());
-        }
-
         String userId = request.getUserId();
         if (userId == null || userId.isBlank()) {
-            userId = stringSlot(slots, "userId", "user_id");
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
 
-        List<Contract> history = fetchContractHistory(userId);
+        // Keep accepting legacy request fields, but only send facts from the signed-in account.
+        List<Contract> history = contractRepository.findTop30ByUser_UserIdOrderByCreatedAtDescContractIdDesc(userId);
+        Map<String, Object> slots = new HashMap<>();
+        slots.put("contractCount", history.size());
+        slots.put("patternScore", estimatePatternScore(history));
+        slots.put("items", toItems(history));
         if (!history.isEmpty()) {
-            putIfMissing(slots, "contractCount", history.size(), "contract_count");
-            putIfMissing(slots, "contractSt", history.get(0).getContractSt().name(), "contract_st");
-
-            LocalDateTime latestAt = history.get(0).getCreatedAt();
-            if (latestAt != null) {
-                putIfMissing(slots, "createdAt", latestAt.toString(), "created_at");
-            }
-
-            if (!hasSlot(slots, "items")) {
-                slots.put("items", toItems(history));
-            }
-
-            if (!hasSlot(slots, "patternScore", "pattern_score")) {
-                slots.put("patternScore", estimatePatternScore(history));
+            Contract latest = history.getFirst();
+            slots.put("contractSt", latest.getContractSt().name());
+            if (latest.getCreatedAt() != null) {
+                slots.put("createdAt", latest.getCreatedAt().toString());
             }
         }
-
-        AiGatewayRequest enrichedRequest = AiGatewayRequest.builder()
-            .intent(request.getIntent())
-            .userId(request.getUserId())
-            .userSegment(request.getUserSegment())
-            .prompt(request.getPrompt())
-            .slots(slots)
-            .build();
-
-        return super.execute(enrichedRequest);
+        return super.execute(AiGatewayRequest.builder()
+                .intent(getIntent()).userId(userId).slots(slots).build());
     }
 
     @Override
@@ -73,23 +55,12 @@ public class ContractAnomalyUseCase extends AbstractForwardUseCase {
         return AiIntent.CONTRACT_ANOMALY_DETECTION;
     }
 
-    private List<Contract> fetchContractHistory(String userId) {
-        if (userId == null || userId.isBlank()) {
-            return List.of();
-        }
-        return contractRepository.findMyContracts(userId).stream()
-            .limit(30)
-            .toList();
-    }
-
     private List<Map<String, Object>> toItems(List<Contract> history) {
         return history.stream()
             .map(contract -> {
                 Map<String, Object> item = new HashMap<>();
-                item.put("contract_id", contract.getContractId());
                 item.put("contract_st", contract.getContractSt() != null ? contract.getContractSt().name() : null);
                 item.put("created_at", contract.getCreatedAt() != null ? contract.getCreatedAt().toString() : null);
-                item.put("room_id", contract.getRoom() != null ? contract.getRoom().getRoomId() : null);
                 return item;
             })
             .toList();
@@ -159,40 +130,5 @@ public class ContractAnomalyUseCase extends AbstractForwardUseCase {
             return 0.0;
         }
         return Math.min(score, 0.95);
-    }
-
-    private void putIfMissing(Map<String, Object> slots, String key, Object value, String... aliases) {
-        if (value == null) {
-            return;
-        }
-        if (!hasSlot(slots, key) && !hasSlot(slots, aliases)) {
-            slots.put(key, value);
-        }
-    }
-
-    private boolean hasSlot(Map<String, Object> slots, String... keys) {
-        for (String key : keys) {
-            if (slots.containsKey(key) && slots.get(key) != null) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private String stringSlot(Map<String, Object> slots, String... keys) {
-        for (String key : keys) {
-            if (!slots.containsKey(key)) {
-                continue;
-            }
-            Object value = slots.get(key);
-            if (value == null) {
-                continue;
-            }
-            String text = String.valueOf(value).trim();
-            if (!text.isEmpty()) {
-                return text;
-            }
-        }
-        return null;
     }
 }

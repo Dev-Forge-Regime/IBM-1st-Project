@@ -52,8 +52,9 @@ public class QnaController {
             @RequestParam(name = "direct", defaultValue = "DESC") String direct
     ) {
         if (page < 1) page = 1;
-        if (size < 1) size = 10;
+        size = size < 1 ? 10 : Math.min(size, 100);
 
+        if (!java.util.Set.of("qnaId", "createdAt", "updatedAt", "qnaSt", "qnaTitle", "readCount").contains(sort)) sort = "qnaId";
         Sort.Direction direction =
                 "ASC".equalsIgnoreCase(direct) ? Sort.Direction.ASC : Sort.Direction.DESC;
         Pageable pageable = PageRequest.of(page - 1, size, direction, sort);
@@ -74,8 +75,9 @@ public class QnaController {
             @RequestParam(name = "direct", defaultValue = "DESC") String direct
     ) {
         if (page < 1) page = 1;
-        if (size < 1) size = 20;
+        size = size < 1 ? 20 : Math.min(size, 100);
 
+        if (!java.util.Set.of("qnaId", "createdAt", "updatedAt", "qnaSt", "qnaTitle", "readCount").contains(sort)) sort = "qnaId";
         Sort.Direction direction =
                 "ASC".equalsIgnoreCase(direct) ? Sort.Direction.ASC : Sort.Direction.DESC;
         Pageable pageable = PageRequest.of(page - 1, size, direction, sort);

@@ -28,12 +28,14 @@ import org.myweb.uniplace.global.slack.SlackNotificationService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -46,19 +48,14 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 @Transactional
 public class RoomServiceOrderServiceImpl implements RoomServiceOrderService {
-    private static final String PAYMENT_TARGET_TYPE_ORDER = "order";
-    private static final List<String> PAYMENT_STATES_PAID_FIRST = List.of(
-        "paid", "PAID"
-    );
-    private static final List<String> PAYMENT_STATES_FALLBACK = List.of(
-        "paid", "PAID", "pending", "PENDING", "ready", "READY", "cancelled", "CANCELLED", "disputed", "DISPUTED"
-    );
-
     private final RoomServiceOrderRepository roomServiceOrderRepository;
     private final OrderRepository orderRepository;
+    private final OrderService orderService;
+    private final Clock bookingClock;
     private final UserRepository userRepository;
     private final ContractRepository contractRepository;
     private final PaymentRepository paymentRepository;
+    private final OrderPayments orderPayments;
     private final NotificationService notificationService;
     private final SlackNotificationService slackNotificationService;
 
@@ -95,15 +92,7 @@ public class RoomServiceOrderServiceImpl implements RoomServiceOrderService {
             .roomServiceDesc(trimToNull(request.getRoomServiceDesc()))
             .build();
 
-        roomServiceOrderRepository.save(roomServiceOrder);
-        Integer roomServiceOrderId = roomServiceOrder.getOrderId();
-        String adminUrlPath = roomServiceOrderId == null
-            ? "/admin/roomservice/room_orders"
-            : "/admin/roomservice/room_orders?orderId=" + roomServiceOrderId;
-
-        // 주문 접수 시점에는 알림 없음 - 결제 완료 후 notifyOrderPaid()가 호출됨
-
-        return toResponse(roomServiceOrder);
+        return toResponse(roomServiceOrderRepository.save(roomServiceOrder));
     }
 
     /**
@@ -113,7 +102,7 @@ public class RoomServiceOrderServiceImpl implements RoomServiceOrderService {
     public void notifyOrderPaid(Integer orderId) {
         RoomServiceOrder roomServiceOrder = roomServiceOrderRepository.findById(orderId)
             .orElse(null);
-        if (roomServiceOrder == null) return;
+        if (roomServiceOrder == null || roomServiceOrder.getOrderSt() != RoomServiceOrderStatus.paid) return;
 
         User user = roomServiceOrder.getUser();
         Room tenantRoom = roomServiceOrder.getRoom();
@@ -164,15 +153,28 @@ public class RoomServiceOrderServiceImpl implements RoomServiceOrderService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public RoomServiceOrderResponse getOrder(Integer orderId) {
+        return toResponse(roomServiceOrderRepository.findById(orderId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_SERVICE_ORDER_NOT_FOUND)));
+    }
+
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public RoomServiceOrderResponse updateStatus(Integer orderId, RoomServiceOrderStatusRequest request) {
         if (request == null || request.getOrderSt() == null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
 
-        RoomServiceOrder order = roomServiceOrderRepository.findById(orderId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_SERVICE_ORDER_NOT_FOUND));
-
-        order.updateStatus(request.getOrderSt());
+        RoomServiceOrder order = lockService(orderId);
+        if (request.getOrderSt() == order.getOrderSt()) return toResponse(order);
+        if (request.getOrderSt() == RoomServiceOrderStatus.cancelled) {
+            cancelUnpaidService(order);
+        } else if (request.getOrderSt() == RoomServiceOrderStatus.delivered && canDeliver(order)) {
+            order.updateStatus(RoomServiceOrderStatus.delivered);
+        } else {
+            throw new BusinessException(ErrorCode.ROOM_SERVICE_TRANSITION_INVALID);
+        }
 
         // 상태 변경 → 유저 알림
         try {
@@ -190,38 +192,59 @@ public class RoomServiceOrderServiceImpl implements RoomServiceOrderService {
     }
 
     @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public RoomServiceOrderResponse cancelOrder(String userId, Integer orderId) {
-        RoomServiceOrder roomServiceOrder = roomServiceOrderRepository.findById(orderId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_SERVICE_ORDER_NOT_FOUND));
-
-        if (!roomServiceOrder.getUser().getUserId().equals(userId)) {
+        RoomServiceOrder order = lockService(orderId);
+        if (!order.getUser().getUserId().equals(userId)) {
             throw new BusinessException(ErrorCode.ORDER_ACCESS_DENIED);
         }
+        cancelUnpaidService(order);
+        return toResponse(order);
+    }
 
-        if (roomServiceOrder.getOrderSt() == RoomServiceOrderStatus.cancelled) {
+    // Serialize all sibling deliveries with approval, cancellation and final refund.
+    private RoomServiceOrder lockService(Integer id) {
+        Order parent = orderRepository.lockParentForRoomService(id)
+            .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_SERVICE_ORDER_NOT_FOUND));
+        return parent.getRoomServiceOrders().stream()
+            .filter(service -> Objects.equals(service.getOrderId(), id))
+            .filter(service -> Objects.equals(service.getUser().getUserId(), parent.getUser().getUserId()))
+            .findFirst().orElseThrow(() -> new BusinessException(ErrorCode.ROOM_SERVICE_ORDER_NOT_FOUND));
+    }
+
+    private boolean canDeliver(RoomServiceOrder order) {
+        var parent = order.getParentOrder();
+        if (parent.getOrderSt() != OrderStatus.paid
+                || (order.getOrderSt() != RoomServiceOrderStatus.requested
+                    && order.getOrderSt() != RoomServiceOrderStatus.paid)) {
+            return false;
+        }
+        Payment payment = orderPayments.find(order.getParentOrder());
+        return payment != null && "paid".equalsIgnoreCase(payment.getPaymentSt());
+    }
+
+    private void cancelUnpaidService(RoomServiceOrder order) {
+        Order parent = order.getParentOrder();
+        if (order.getOrderSt() == RoomServiceOrderStatus.cancelled) return;
+        if (order.getOrderSt() != RoomServiceOrderStatus.requested || parent.getOrderSt() != OrderStatus.ordered) {
             throw new BusinessException(ErrorCode.ORDER_CANNOT_CANCEL);
         }
-
-        roomServiceOrder.updateStatus(RoomServiceOrderStatus.cancelled);
-
-        Order parentOrder = roomServiceOrder.getParentOrder();
-        boolean allCancelled = parentOrder.getRoomServiceOrders().stream()
-            .allMatch(rso -> rso.getOrderSt() == RoomServiceOrderStatus.cancelled);
-
-        if (allCancelled) {
-            if (parentOrder.getOrderSt() == OrderStatus.ordered) {
-                parentOrder.cancel();
-            } else if (parentOrder.getOrderSt() == OrderStatus.paid) {
-                parentOrder.markRefunded(null);
-            }
+        if (paymentRepository.hasUnresolvedApprovalForOrder(parent.getOrderId())) {
+            throw new BusinessException(ErrorCode.PAYMENT_REVIEW_REQUIRED);
         }
-
-        return toResponse(roomServiceOrder);
+        boolean hasSibling = parent.getRoomServiceOrders().stream()
+            .anyMatch(other -> !other.getOrderId().equals(order.getOrderId())
+                && other.getOrderSt() != RoomServiceOrderStatus.cancelled);
+        if (hasSibling) {
+            order.updateStatus(RoomServiceOrderStatus.cancelled);
+        } else {
+            orderService.cancelOrder(parent.getUser().getUserId(), parent.getOrderId());
+        }
     }
 
     private Order resolveParentOrder(User user, RoomServiceOrderCreateRequest request) {
         if (request.getOrderId() != null) {
-            Order existing = orderRepository.findById(request.getOrderId())
+            Order existing = orderRepository.findForPaymentUpdate(request.getOrderId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
 
             if (!existing.getUser().getUserId().equals(user.getUserId())) {
@@ -248,7 +271,7 @@ public class RoomServiceOrderServiceImpl implements RoomServiceOrderService {
         List<Contract> contracts = contractRepository.findActiveContractsWithRoomAndBuilding(
             userId,
             ContractStatus.active,
-            LocalDate.now()
+            LocalDate.now(bookingClock)
         );
 
         if (contracts.isEmpty()) {
@@ -282,31 +305,8 @@ public class RoomServiceOrderServiceImpl implements RoomServiceOrderService {
     }
 
     private RoomServiceOrderResponse toResponse(RoomServiceOrder order, Map<Integer, Payment> paymentById) {
-        Integer paymentId = order.getParentOrder() != null ? order.getParentOrder().getPaymentId() : null;
-        Payment payment = paymentId != null ? paymentById.get(paymentId) : null;
-        if (payment == null && paymentId != null) {
-            payment = paymentRepository.findById(paymentId).orElse(null);
-        }
-        if (payment == null && order.getParentOrder() != null) {
-            payment = paymentRepository
-                .findTopByUserIdAndTargetTypeAndTargetIdAndPaymentStInOrderByPaymentIdDesc(
-                    order.getUser().getUserId(),
-                    PAYMENT_TARGET_TYPE_ORDER,
-                    order.getParentOrder().getOrderId(),
-                    PAYMENT_STATES_PAID_FIRST
-                )
-                .orElse(null);
-        }
-        if (payment == null && order.getParentOrder() != null) {
-            payment = paymentRepository
-                .findTopByUserIdAndTargetTypeAndTargetIdAndPaymentStInOrderByPaymentIdDesc(
-                    order.getUser().getUserId(),
-                    PAYMENT_TARGET_TYPE_ORDER,
-                    order.getParentOrder().getOrderId(),
-                    PAYMENT_STATES_FALLBACK
-                )
-                .orElse(null);
-        }
+        Payment payment = Objects.equals(order.getUser().getUserId(), order.getParentOrder().getUser().getUserId())
+            ? orderPayments.find(order.getParentOrder(), paymentById) : null;
         return RoomServiceOrderResponse.from(order, payment);
     }
 

@@ -1,12 +1,6 @@
 name: frontend-static-deploy
 
 on:
-  push:
-    branches:
-      - dev
-    paths:
-      - ".github/workflows/frontend-static-deploy.yml"
-      - "uni-place-frontend/**"
   workflow_dispatch:
 
 concurrency:
@@ -26,8 +20,6 @@ jobs:
       FRONTEND_CLOUDFRONT_DISTRIBUTION_ID: E28HT3NFNRO4V1
       APP_CONFIG_BACKEND_BASE_URL: ${{ vars.FRONTEND_BACKEND_BASE_URL || vars.REACT_APP_BACKEND_BASE_URL || '/api' }}
       APP_CONFIG_KAKAO_MAP_KEY: ${{ vars.FRONTEND_KAKAO_MAP_KEY || vars.VITE_KAKAO_MAP_KEY || secrets.FRONTEND_KAKAO_MAP_KEY || '' }}
-      APP_CONFIG_KMA_KEY: ${{ secrets.FRONTEND_KMA_KEY || secrets.VITE_KMA_KEY || vars.FRONTEND_KMA_KEY || vars.VITE_KMA_KEY || '' }}
-      APP_CONFIG_GEMINI_API_KEY: ${{ secrets.FRONTEND_GEMINI_API_KEY || secrets.REACT_APP_GEMINI_API_KEY || vars.FRONTEND_GEMINI_API_KEY || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -51,20 +43,8 @@ jobs:
         run: npm run build
 
       - name: Generate app-config.js
-        run: |
-          backend_base_url="${APP_CONFIG_BACKEND_BASE_URL:-/api}"
-          kakao_map_key="${APP_CONFIG_KAKAO_MAP_KEY:-}"
-          kma_key="${APP_CONFIG_KMA_KEY:-}"
-          gemini_api_key="${APP_CONFIG_GEMINI_API_KEY:-}"
-
-          cat > ./uni-place-frontend/dist/app-config.js <<EOF
-          window.__APP_CONFIG__ = {
-            BACKEND_BASE_URL: '${backend_base_url}',
-            KAKAO_MAP_KEY: '${kakao_map_key}',
-            KMA_KEY: '${kma_key}',
-            GEMINI_API_KEY: '${gemini_api_key}',
-          };
-          EOF
+        working-directory: ./uni-place-frontend
+        run: node scripts/write-app-config.mjs dist/app-config.js
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4

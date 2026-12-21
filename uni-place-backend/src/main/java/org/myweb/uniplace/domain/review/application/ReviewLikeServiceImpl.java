@@ -11,13 +11,14 @@ import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import lombok.RequiredArgsConstructor;
 
 @Service
 @RequiredArgsConstructor
-@Transactional
+@Transactional(isolation = Isolation.READ_COMMITTED)
 public class ReviewLikeServiceImpl implements ReviewLikeService {
 
     private final ReviewRepository reviewRepository;
@@ -26,7 +27,7 @@ public class ReviewLikeServiceImpl implements ReviewLikeService {
 
     @Override
     public void likeReview(int reviewId, String userId) {
-        Review review = reviewRepository.findById(reviewId)
+        Review review = reviewRepository.findForUpdate(reviewId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.REVIEW_NOT_FOUND));
 
         ReviewLike.Id id = new ReviewLike.Id(userId, reviewId);
@@ -50,6 +51,7 @@ public class ReviewLikeServiceImpl implements ReviewLikeService {
 
     @Override
     public void unlikeReview(int reviewId, String userId) {
+        if (reviewRepository.findForUpdate(reviewId).isEmpty()) return;
         ReviewLike.Id id = new ReviewLike.Id(userId, reviewId);
         if (!reviewLikeRepository.existsById(id)) return;
         reviewLikeRepository.deleteById(id);

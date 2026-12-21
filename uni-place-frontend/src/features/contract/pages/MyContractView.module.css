@@ -91,6 +91,13 @@
 .payHistoryBtn:hover { border-color:var(--primary,#b8945a); color:var(--primary,#b8945a); }
 .reviewBtn { background:transparent; border-color:#e8e2d6; color:#484848; }
 .reviewBtn:hover { border-color:#5a7ab8; color:#5a7ab8; }
+.reviewBtn:disabled { cursor:wait; opacity:.65; transform:none; }
+
+.renewalResults { flex:0 0 100%; font-size:13px; line-height:1.6; }
+.renewalResults p { margin:4px 0; white-space:pre-line; }
+.renewalResults ul { margin:0; padding:0; list-style:none; }
+.renewalResults li { display:flex; flex-wrap:wrap; gap:4px 12px; padding:8px 0; border-bottom:1px solid #eee8df; }
+.renewalResults a { color:#554028; font-weight:700; }
 
 .roomLoading { display:flex; align-items:center; gap:10px; color:#9a9080; font-size:13px; padding:32px 0; }
 .roomError { color:#c03030; font-size:13.5px; font-weight:700; margin:20px 0; }
@@ -120,6 +127,12 @@
 .imgCloseBtn { width:30px; height:30px; display:flex; align-items:center; justify-content:center; background:none; border:1px solid #e8e2d6; cursor:pointer; font-size:13px; color:#9a9080; transition:background .15s, color .15s; }
 .imgCloseBtn:hover { background:#ede8df; color:#1a1a1a; }
 .imgScrollArea { overflow-y:auto; flex:1; padding:16px; background:#f5f2ec; display:flex; flex-direction:column; align-items:center; }
+.contractPdf {
+  width: 100%;
+  min-height: min(70vh, 720px);
+  border: 0;
+}
+
 .contractImg { width:100%; max-width:640px; height:auto; box-shadow:0 4px 20px rgba(0,0,0,.15); display:block; }
 .imgLoadError { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:60px 20px; color:#9a9080; font-size:13.5px; }
 .imgLoadError span { font-size:36px; }

@@ -1,10 +1,13 @@
 package org.myweb.uniplace.domain.payment.domain.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.*;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.Map;
 
 @Entity
 @Table(name = "payment_refund")
@@ -39,9 +42,32 @@ public class PaymentRefund {
     @Column(name = "completed_at")
     private LocalDateTime completedAt;
 
+    @JsonIgnore
+    @Column(name = "request_fingerprint", length = 64, columnDefinition = "CHAR(64)")
+    private String requestFingerprint;
+
+    @Column(name = "gateway_confirmed_at")
+    private LocalDateTime gatewayConfirmedAt;
+
+    @JsonIgnore
+    @Builder.Default
+    @ElementCollection
+    @CollectionTable(name = "payment_refund_item", joinColumns = @JoinColumn(name = "refund_id"))
+    @MapKeyColumn(name = "order_item_id")
+    @Column(name = "quantity", nullable = false)
+    private Map<Integer, Integer> itemQuantities = new HashMap<>();
+
+    public void markGatewayConfirmed(LocalDateTime confirmedAt) {
+        this.gatewayConfirmedAt = confirmedAt;
+    }
+
     public void markDone(LocalDateTime completedAt) {
         this.refundSt = RefundSt.done;
         this.completedAt = completedAt;
+    }
+
+    public void recordItemQuantities(Map<Integer, Integer> quantities) {
+        itemQuantities.putAll(quantities);
     }
 
     public void markFailed(LocalDateTime completedAt) {

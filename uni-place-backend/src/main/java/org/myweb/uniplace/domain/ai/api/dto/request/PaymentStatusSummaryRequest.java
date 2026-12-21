@@ -7,6 +7,7 @@ import org.myweb.uniplace.domain.ai.domain.AiIntent;
 public class PaymentStatusSummaryRequest {
 
     private String userId;
+    private Integer paymentId;
     private String billingMonth;
     private String paymentSt;
     private String chargeStatus;

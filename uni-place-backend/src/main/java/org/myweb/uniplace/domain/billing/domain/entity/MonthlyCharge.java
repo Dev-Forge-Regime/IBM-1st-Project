@@ -2,9 +2,15 @@ package org.myweb.uniplace.domain.billing.domain.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.myweb.uniplace.domain.contract.domain.RentDueDates;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.time.format.DateTimeParseException;
+import java.util.Locale;
+import java.util.Set;
 
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -23,6 +29,12 @@ public class MonthlyCharge {
     public static final String ST_UNPAID = "unpaid";
     public static final String ST_PAID = "paid";
     public static final String ST_OVERDUE = "overdue";
+    // Older clients submitted the display codes as charge types. Keep the original ledger values.
+    public static final Set<String> RENT_TYPES = Set.of("rent", "monthly_rent", "charge");
+
+    public static boolean isRentType(String type) {
+        return type != null && RENT_TYPES.contains(type.strip().toLowerCase(Locale.ROOT));
+    }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -69,5 +81,14 @@ public class MonthlyCharge {
 
     public void markOverdue() {
         this.chargeSt = ST_OVERDUE;
+    }
+
+    public LocalDate rentDueDate(Integer paymentDay) {
+        if (!isRentType(chargeType) || billingDt == null) return null;
+        try {
+            return RentDueDates.forMonth(YearMonth.parse(billingDt), paymentDay);
+        } catch (DateTimeParseException invalidMonth) {
+            return null;
+        }
     }
 }

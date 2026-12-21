@@ -1,126 +1,126 @@
 package org.myweb.uniplace.domain.billing.application;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.YearMonth;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
-
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.myweb.uniplace.domain.billing.domain.entity.MonthlyCharge;
 import org.myweb.uniplace.domain.billing.repository.MonthlyChargeRepository;
 import org.myweb.uniplace.domain.contract.domain.entity.Contract;
+import org.myweb.uniplace.domain.contract.domain.enums.ContractStatus;
 import org.myweb.uniplace.domain.contract.repository.ContractRepository;
 import org.myweb.uniplace.domain.notification.application.NotificationFactory;
 import org.myweb.uniplace.domain.notification.domain.enums.TargetType;
 import org.myweb.uniplace.domain.notification.repository.NotificationRepository;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-
-/**
- * 월세 연체 자동 감지 + 알림 발송 스케줄러
- *
- * 매일 자정 실행:
- *   1. unpaid 청구 중 납부일이 지난 건 → overdue로 변경 + 연체 알림
- *   2. unpaid 청구 중 납부일 3일 전 → 미납 사전 알림
- *   3. unpaid 청구 중 납부일 당일 → 납부일 당일 알림
- */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class BillingOverdueScheduler {
 
-    private final MonthlyChargeRepository chargeRepository;
-    private final ContractRepository contractRepository;
-    private final NotificationFactory notificationFactory;
-    private final NotificationRepository notificationRepository;
+    private static final int PAGE_SIZE = 200;
+    private final MonthlyChargeRepository charges;
+    private final ContractRepository contracts;
+    private final NotificationFactory factory;
+    private final NotificationRepository notifications;
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate transactions;
+    private final Clock bookingClock;
 
-    private static final DateTimeFormatter YM_FMT = DateTimeFormatter.ofPattern("yyyy-MM");
-
-    @Scheduled(cron = "0 0 0 * * *")
-    @Transactional
+    @Scheduled(cron = "${billing.notice-cron:0 0 0 * * *}", zone = "Asia/Seoul")
     public void checkOverdueAndNotify() {
-        LocalDate today = LocalDate.now();
-        log.info("[BillingScheduler] 연체/미납 체크 시작: {}", today);
-
-        List<MonthlyCharge> unpaidCharges = chargeRepository.findByChargeSt(MonthlyCharge.ST_UNPAID);
-        int overdueCount = 0;
-        int reminderCount = 0;
-
-        for (MonthlyCharge charge : unpaidCharges) {
-            Contract contract = contractRepository.findById(charge.getContractId()).orElse(null);
-            if (contract == null || contract.getUser() == null) continue;
-
-            LocalDate dueDate = calcDueDate(charge.getBillingDt(), contract.getPaymentDay());
-            if (dueDate == null) continue;
-
-            String userId = contract.getUser().getUserId();
-            String monthLabel = charge.getBillingDt().replace("-", "년 ") + "월";
-
-            // 납부일 지남 → overdue
-            if (today.isAfter(dueDate)) {
-                charge.markOverdue();
-                chargeRepository.save(charge);
-                overdueCount++;
-
-                notificationRepository.save(notificationFactory.create(
-                        userId,
-                        "BILL_OVERDUE",
-                        monthLabel + " 월세가 연체되었습니다. 빠른 납부 부탁드립니다.",
-                        null,
-                        TargetType.payment,
-                        charge.getChargeId(),
-                        "/me?tab=myroom&sub=rent-payment"
-                ));
-                log.info("[BillingScheduler] 연체 처리: chargeId={} userId={}", charge.getChargeId(), userId);
+        LocalDate today = LocalDate.now(bookingClock);
+        LocalDate reminder = today.plusDays(3);
+        // A tenant need not open the billing page. Never backfill historical debt from this job.
+        prepareInvoices(today);
+        prepareInvoices(reminder);
+        String through = YearMonth.from(reminder).toString();
+        int after = 0;
+        List<Integer> ids;
+        do {
+            // Fetch IDs only. Payment approval may complete before we lock the individual charge.
+            ids = charges.findNoticeCandidates(after, through, MonthlyCharge.RENT_TYPES, PageRequest.of(0, PAGE_SIZE));
+            for (Integer id : ids) {
+                try {
+                    transactions.executeWithoutResult(tx -> checkCharge(id, today));
+                } catch (RuntimeException failure) {
+                    log.error("Rent notice failed for charge {}", id, failure);
+                }
+                after = id;
             }
-            // 납부일 당일
-            else if (today.isEqual(dueDate)) {
-                notificationRepository.save(notificationFactory.create(
-                        userId,
-                        "BILL_DUE_TODAY",
-                        "오늘은 " + monthLabel + " 월세 납부일입니다.",
-                        null,
-                        TargetType.payment,
-                        charge.getChargeId(),
-                        "/me?tab=myroom&sub=rent-payment"
-                ));
-                reminderCount++;
-            }
-            // 납부일 3일 전
-            else if (today.isEqual(dueDate.minusDays(3))) {
-                notificationRepository.save(notificationFactory.create(
-                        userId,
-                        "BILL_REMINDER",
-                        monthLabel + " 월세 납부일이 3일 남았습니다.",
-                        null,
-                        TargetType.payment,
-                        charge.getChargeId(),
-                        "/me?tab=myroom&sub=rent-payment"
-                ));
-                reminderCount++;
-            }
-        }
-
-        log.info("[BillingScheduler] 완료: 연체 {}건, 알림 {}건", overdueCount, reminderCount);
+        } while (ids.size() == PAGE_SIZE);
     }
 
-    /**
-     * billing_dt(YYYY-MM) + paymentDay → 납부 마감일 계산
-     * 예: "2026-03" + 25 → 2026-03-25
-     * 월 마지막 날 초과 시 해당 월 마지막 날로 조정 (예: 2월 31일 → 2월 28일)
-     */
-    private LocalDate calcDueDate(String billingDt, int paymentDay) {
-        try {
-            YearMonth ym = YearMonth.parse(billingDt, YM_FMT);
-            int lastDay = ym.lengthOfMonth();
-            int day = Math.min(paymentDay, lastDay);
-            return ym.atDay(day);
-        } catch (Exception e) {
-            log.warn("[BillingScheduler] 날짜 파싱 실패: billingDt={} paymentDay={}", billingDt, paymentDay);
-            return null;
+    private void prepareInvoices(LocalDate due) {
+        int day = due.getDayOfMonth();
+        int lastDay = day == due.lengthOfMonth() ? 31 : day;
+        YearMonth month = YearMonth.from(due);
+        int after = 0;
+        List<Integer> ids;
+        do {
+            ids = contracts.findMissingRentInvoices(after, RentSchedule.BILLABLE, Contract.RentType.monthly_rent,
+                    due, day, lastDay, month.toString(), MonthlyCharge.RENT_TYPES, PageRequest.of(0, PAGE_SIZE));
+            for (Integer id : ids) {
+                try {
+                    transactions.executeWithoutResult(tx -> prepareInvoice(id, due));
+                } catch (RuntimeException failure) {
+                    log.error("Rent invoice failed for contract {} due {}", id, due, failure);
+                }
+                after = id;
+            }
+        } while (ids.size() == PAGE_SIZE);
+    }
+
+    void prepareInvoice(Integer id, LocalDate due) {
+        var contract = contracts.lockForBilling(id).orElse(null);
+        if (contract == null) return;
+        var charge = RentSchedule.invoiceFor(contract, YearMonth.from(due));
+        if (charge == null || !due.equals(charge.rentDueDate(contract.getPaymentDay()))) return;
+        if (!charges.existsForMonth(id, charge.getBillingDt(), charge.getChargeType())) {
+            charges.save(charge);
         }
+    }
+
+    void checkCharge(Integer id, LocalDate today) {
+        var charge = charges.findForPaymentUpdate(id).orElse(null);
+        if (charge == null || !MonthlyCharge.ST_UNPAID.equalsIgnoreCase(charge.getChargeSt())
+                || charge.getPaymentId() != null) return;
+        var contract = contracts.findById(charge.getContractId()).orElse(null);
+        if (contract == null || contract.getUser() == null || contract.getContractSt() == ContractStatus.cancelled
+                || contract.getContractSt() == ContractStatus.requested) return;
+
+        LocalDate due = charge.rentDueDate(contract.getPaymentDay());
+        if (!RentSchedule.covers(contract, due) || charge.getPrice().signum() <= 0
+                || (today.isBefore(due) && !today.plusDays(3).equals(due))) return;
+        if (charges.hasDuplicateRentMonth(List.of(id), MonthlyCharge.RENT_TYPES)) return;
+        String month = charge.getBillingDt().replace("-", "년 ") + "월";
+        String code;
+        String message;
+        if (today.isAfter(due)) {
+            charge.markOverdue();
+            code = "BILL_OVERDUE";
+            message = month + " 월세가 연체되었습니다. 청구 내역과 납부 기한을 확인해 주세요.";
+        } else if (today.equals(due)) {
+            code = "BILL_DUE_TODAY";
+            message = "오늘은 " + month + " 월세 납부일입니다.";
+        } else {
+            code = "BILL_REMINDER";
+            message = month + " 월세 납부일이 3일 남았습니다.";
+        }
+
+        // The charge lock serializes both workers. Record delivery in the same transaction as the inbox row.
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select 1 from rent_notice_receipt where charge_id=? and due_date=? and code=?)
+                """, Boolean.class, id, due, code))) return;
+        jdbc.update("insert into rent_notice_receipt (charge_id, due_date, code) values (?, ?, ?)", id, due, code);
+        String path = "/me?tab=myroom&sub=rent-payment&contractId=" + charge.getContractId() + "&chargeId=" + id;
+        notifications.save(factory.create(contract.getUser().getUserId(), code, message, null, TargetType.payment, id, path));
     }
 }

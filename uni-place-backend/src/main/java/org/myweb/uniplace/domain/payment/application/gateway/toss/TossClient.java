@@ -4,7 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import org.myweb.uniplace.domain.payment.application.gateway.exception.PaymentGatewayException;
 import org.myweb.uniplace.domain.payment.application.gateway.toss.dto.TossApproveRequest;
 import org.myweb.uniplace.domain.payment.application.gateway.toss.dto.TossApproveResponse;
@@ -109,11 +109,12 @@ public class TossClient {
         }
     }
 
-    public TossCancelResponse cancel(@NonNull String paymentKey, @NonNull TossCancelRequest request) {
+    public TossCancelResponse cancel(@NonNull String paymentKey, @NonNull TossCancelRequest request, @NonNull String idempotencyKey) {
         try {
             TossCancelResponse response = restClient.post()
                 .uri("/v1/payments/{paymentKey}/cancel", paymentKey)
                 .header(HttpHeaders.AUTHORIZATION, basicAuthHeader())
+                .header("Idempotency-Key", idempotencyKey)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .retrieve()

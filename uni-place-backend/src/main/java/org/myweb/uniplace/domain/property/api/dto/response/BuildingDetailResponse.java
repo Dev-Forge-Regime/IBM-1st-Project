@@ -30,7 +30,6 @@ public class BuildingDetailResponse {
     private String buildingLessorNm;
     private String buildingLessorTel;
     private String buildingLessorAddr;
-    private String buildingLessorRrn;
 
     private List<FileResponse> files;
 
@@ -48,7 +47,6 @@ public class BuildingDetailResponse {
                 .buildingLessorNm(b.getBuildingLessorNm())
                 .buildingLessorTel(b.getBuildingLessorTel())
                 .buildingLessorAddr(b.getBuildingLessorAddr())
-                .buildingLessorRrn(b.getBuildingLessorRrn())
                 .files(files)
                 .build();
     }

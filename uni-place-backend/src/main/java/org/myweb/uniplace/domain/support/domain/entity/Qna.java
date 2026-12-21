@@ -66,6 +66,15 @@ public class Qna extends BaseTimeEntity {
         if (qnaLev == null) qnaLev = 0;
     }
 
+    public boolean isQuestion() {
+        return parentId == null && Integer.valueOf(0).equals(qnaLev);
+    }
+
+    public void markAnswered() {
+        replyCk = "Y";
+        qnaSt = QnaStatus.complete;
+    }
+
     public void update(String qnaTitle, String qnaCtnt) {
         if (qnaTitle != null) this.qnaTitle = qnaTitle;
         if (qnaCtnt != null) this.qnaCtnt = qnaCtnt;
@@ -85,4 +94,3 @@ public class Qna extends BaseTimeEntity {
         this.readCount = (this.readCount == null ? 0 : this.readCount) + 1;
     }
 }
-
