@@ -81,6 +81,7 @@ tasks.named('test') {
 	useJUnitPlatform()
 	// MySQL tests drive claims explicitly. Cached contexts outlive their disposable databases.
 	systemProperty 'inspection.analysis.dispatch-enabled', 'false'
+	systemProperty 'support.complaints.retry-cron', '-'
 }
 
 tasks.register('cleanIdeBin') {

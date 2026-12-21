@@ -90,7 +90,7 @@ function NotificationItem({ item, onRead, onNavigate }) {
   );
 }
 
-export default function NotificationList({ inlineMode = false }) {
+export default function NotificationList({ inlineMode = false, onNavigate }) {
   const navigate = useNavigate();
 
   const {
@@ -176,7 +176,7 @@ export default function NotificationList({ inlineMode = false }) {
               key={item.notificationId}
               item={item}
               onRead={markRead}
-              onNavigate={navigate}
+              onNavigate={onNavigate ?? navigate}
             />
           ))}
         </div>

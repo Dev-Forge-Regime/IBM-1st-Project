@@ -67,9 +67,15 @@ function timeAgo(ms) {
 }
 
 export default function NotificationBell() {
+  const { user, loading } = useAuth();
+  if (loading || !user?.userId) return null;
+  const role = user.userRole ?? user.role;
+  if (String(role).toLowerCase().replace(/^role_/, '') === 'guest') return null;
+  return <NotificationInbox key={JSON.stringify([user.userId, role])} />;
+}
+
+function NotificationInbox() {
   const navigate = useNavigate();
-  const { user } = useAuth();
-  const isLoggedIn = !!user;
   const [open, setOpen] = useState(false);
   const [notiModalOpen, setNotiModalOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -82,7 +88,7 @@ export default function NotificationBell() {
   const pollBlockedRef = useRef(false);
 
   const fetchUnreadCount = useCallback(async () => {
-    if (pollBlockedRef.current || !isLoggedIn) return;
+    if (pollBlockedRef.current) return;
     try {
       const res = await notificationApi.getUnread({ page: 0, size: 1 });
       setUnreadCount(res?.unreadCount ?? 0);
@@ -91,22 +97,16 @@ export default function NotificationBell() {
         pollBlockedRef.current = true;
       }
     }
-  }, [isLoggedIn]);
+  }, []);
 
   useEffect(() => {
-    // 로그인 상태 바뀌면 pollBlocked 리셋
-    pollBlockedRef.current = false;
-  }, [isLoggedIn]);
-
-  useEffect(() => {
-    if (!isLoggedIn) return;
     fetchUnreadCount();
     const id = setInterval(fetchUnreadCount, 30000);
     return () => clearInterval(id);
-  }, [fetchUnreadCount, isLoggedIn]);
+  }, [fetchUnreadCount]);
 
   const loadDropdown = useCallback(async () => {
-    if (pollBlockedRef.current || !isLoggedIn) return;
+    if (pollBlockedRef.current) return;
     setLoading(true);
     try {
       const res = await notificationApi.getUnread({ page: 0, size: 100 });
@@ -119,7 +119,7 @@ export default function NotificationBell() {
     } finally {
       setLoading(false);
     }
-  }, [isLoggedIn]);
+  }, []);
 
   const handleOpen = useCallback(() => {
     const next = !open;
@@ -286,7 +286,13 @@ export default function NotificationBell() {
             <div style={{ padding: 24, textAlign: 'center' }}>로딩 중...</div>
           }
         >
-          <NotificationList inlineMode />
+          <NotificationList
+            inlineMode
+            onNavigate={(path) => {
+              setNotiModalOpen(false);
+              navigate(path);
+            }}
+          />
         </Suspense>
       </Modal>
     </>
