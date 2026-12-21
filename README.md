@@ -11,6 +11,15 @@
 
 ---
 
+## 최신 변경 확인
+
+[본체 #90](https://github.com/Dev-Forge-Regime/IBM-1st-Project/pull/90)과 [AI #19](https://github.com/Dev-Forge-Regime/uniplace-ai/pull/19)를 함께 검증했다. 아래 항목은 합성 계정과 로컬 데이터로 재현할 수 있다.
+
+- **문의 사진** · 글 작성자와 현재 관리자만 사진을 열 수 있다. 사진 업로드가 실패해도 작성한 글은 하나만 남는다. [권한 검사](uni-place-backend/src/test/java/org/myweb/uniplace/domain/support/SupportPrivacyMySqlTest.java)
+- **결제와 재고** · 결제 준비 응답이 끊긴 뒤 같은 주문을 다시 확인하고 취소하면 재고가 복구된다. 월 청구에서 납부액이 0원인 항목은 결제 대상에서 빠진다. [브라우저 시나리오](uni-place-frontend/e2e/booking-conflict.spec.js)
+- **리뷰** · 실제 입주한 방을 선택해 리뷰를 작성하거나, 이미 작성한 리뷰를 바로 열 수 있다. [화면 코드](uni-place-frontend/src/features/review)
+- **서비스 연동** · Spring이 보낸 JSON을 FastAPI가 처리하고 그 결과를 Spring이 다시 읽는다. [API 계약 검사](uni-place-backend/src/test/java/org/myweb/uniplace/domain/ai/application/gateway/AiWireContractTest.java)
+
 ## 1. 실행 화면
 
 로컬에서 직접 띄워 찍은 화면이다(1440×900, 해상도 2배). 데이터는 Flyway가 넣는 데모 자료다.
@@ -173,14 +182,16 @@ FRONTEND_PROXY_TARGET=http://localhost:8080 VITE_BACKEND_BASE_URL=/api npx vite
 
 ### 테스트
 
-| 명령 | 결과(확인) |
-|---|---|
-| `cd uni-place-backend && bash gradlew test` | 통과. 클래스 24개, 테스트 118개 중 16개 건너뜀, 실패 0. 약 2분. Docker가 켜져 있어야 한다 |
-| `cd uni-place-frontend && npm test` | 통과, 68개 |
-| `cd uni-place-frontend && npm run lint` | 통과 |
-| `cd uni-place-frontend && npm run build` | 통과 |
+2026년 12월 21일에 [전체 백엔드와 Flyway 업그레이드 검사](https://github.com/Dev-Forge-Regime/IBM-1st-Project/actions/runs/50812025962)가 통과했다. 백엔드와 브라우저 시나리오에는 Docker가 필요하다. 아래 명령은 저장소 루트에서 각각 실행한다.
 
-실행해 보지 못한 것: `npm run test:e2e:booking`(Playwright 예약 충돌 시나리오, AI 서비스 필요), MySQL 복원 검사 `gradlew test --tests '*BookingBackupRestoreMySqlTest'`를 단독으로 돌리는 것, Docker 이미지 빌드(`Dockerfile`), `docker compose`(`uni-place-backend/compose.yaml`), Kubernetes·Argo CD 배포(`deploy/README.md`).
+| 명령 | 확인 결과 |
+|---|---|
+| `cd uni-place-backend && bash gradlew test` | Spring과 MySQL 검사 통과 |
+| `cd uni-place-frontend && npm test -- --maxWorkers=2` | 322건 통과 |
+| `cd uni-place-frontend && npm run lint && npm run build` | 정적 검사와 빌드 통과 |
+| `cd uni-place-frontend && CHROMIUM_PATH=/usr/bin/chromium npm run test:e2e:booking -- --contracts` | 첨부 권한, 결제 복구, 리뷰 등 10건 통과 |
+
+Chromium이 다른 경로에 있다면 `CHROMIUM_PATH`를 설치 위치에 맞춘다. Spring과 FastAPI를 함께 검사하는 절차는 [AI 실행 안내](https://github.com/Dev-Forge-Regime/uniplace-ai/tree/docs/review-guide#4-5-테스트-확인함)에 있다.
 
 ### 자주 막히는 곳
 
