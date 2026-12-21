@@ -2,6 +2,7 @@ package org.myweb.uniplace.domain.support.domain.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.DynamicUpdate;
 import org.myweb.uniplace.domain.support.domain.enums.ComplainImportance;
 import org.myweb.uniplace.domain.support.domain.enums.ComplainStatus;
 import org.myweb.uniplace.global.common.BaseTimeEntity;
@@ -11,6 +12,7 @@ import org.myweb.uniplace.global.common.BaseTimeEntity;
 @AllArgsConstructor
 @Builder
 @Entity
+@DynamicUpdate
 @Table(name = "complain")
 public class Complain extends BaseTimeEntity {
 

@@ -11,28 +11,32 @@ import org.springframework.stereotype.Repository;
 @Repository
 public interface NotificationRepository extends JpaRepository<Notification, Integer> {
 
-    Page<Notification> findByReceiverIdOrderByCreatedAtDesc(String receiverId, Pageable pageable);
+    // Apply the same current-role check before paging, counting and changing read state.
+    String VISIBLE = """
+        n.receiverId = :receiverId
+        and (n.code not in ('COMP_NEW', 'COMP_URGENT') or exists (
+            select 1 from User u where u.userId = :receiverId
+              and u.userRole = 'admin' and u.userSt = 'active' and u.deleteYN <> 'Y'
+        ))
+        """;
 
-    Page<Notification> findByReceiverIdAndIsReadOrderByCreatedAtDesc(String receiverId, String isRead, Pageable pageable);
+    @Query("select n from Notification n where " + VISIBLE
+            + " and (:unreadOnly = false or n.isRead = 'N') order by n.createdAt desc, n.notificationId desc")
+    Page<Notification> visible(@Param("receiverId") String receiverId, @Param("unreadOnly") boolean unreadOnly,
+                               Pageable pageable);
 
-    long countByReceiverIdAndIsRead(String receiverId, String isRead);
+    @Query("select count(n) from Notification n where " + VISIBLE + " and n.isRead = 'N'")
+    long unreadCount(@Param("receiverId") String receiverId);
+
+    @Query("select n from Notification n where " + VISIBLE + " and n.notificationId = :id")
+    java.util.Optional<Notification> visibleById(@Param("receiverId") String receiverId, @Param("id") Integer id);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("""
-        update Notification n
-           set n.isRead = 'Y',
-               n.isReadAt = current_timestamp
-         where n.receiverId = :receiverId
-           and n.isRead = 'N'
-    """)
+    @Query("update Notification n set n.isRead = 'Y', n.isReadAt = current_timestamp where " + VISIBLE
+            + " and n.isRead = 'N'")
     int markAllRead(@Param("receiverId") String receiverId);
 
-    // ✅ 추가: 읽은 알림 전체 삭제
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("""
-        delete from Notification n
-         where n.receiverId = :receiverId
-           and n.isRead = 'Y'
-    """)
+    @Query("delete from Notification n where " + VISIBLE + " and n.isRead = 'Y'")
     int deleteAllReadByReceiverId(@Param("receiverId") String receiverId);
 }

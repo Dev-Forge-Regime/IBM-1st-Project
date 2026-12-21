@@ -302,9 +302,9 @@ export function resolveNotificationPath(item) {
   }
 
   // 민원
-  const compId = messageNumber(msg, 'compId') ?? targetId;
   if (code.startsWith('COMP_')) {
-    if (code === 'COMP_NEW') {
+    const compId = targetId ?? messageNumber(msg, 'compId');
+    if (code === 'COMP_NEW' || code === 'COMP_URGENT') {
       return compId
         ? `/admin/support/complain/${compId}`
         : '/admin/support/complain';
