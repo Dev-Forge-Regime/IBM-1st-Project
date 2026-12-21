@@ -32,8 +32,13 @@ public enum FileRefType {
         return input != null && value.equalsIgnoreCase(input.trim());
     }
 
+    public static boolean isSupportAttachment(String parentType) {
+        return QNA.matches(parentType) || COMPLAIN.matches(parentType);
+    }
+
     public static boolean requiresAuthenticatedUrl(String parentType) {
-        return AI_DOCUMENT.matches(parentType) || CONTRACT.matches(parentType) || INSPECTION.matches(parentType);
+        return AI_DOCUMENT.matches(parentType) || CONTRACT.matches(parentType) || INSPECTION.matches(parentType)
+                || isSupportAttachment(parentType);
     }
 
     // ✅ name() 기준으로도, value 기준으로도 찾을 수 있게 수정

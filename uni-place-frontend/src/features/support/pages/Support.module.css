@@ -970,3 +970,65 @@
     font-size: 12px;
   }
 }
+
+.attachments:not(:empty) {
+  border-top: 1px solid #eee;
+  margin-top: 20px;
+  padding-top: 16px;
+}
+.photoGrid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 12px 0;
+}
+.selectedPhoto {
+  position: relative;
+}
+.selectedPhoto img,
+.attachmentPreview img {
+  display: block;
+  width: 120px;
+  height: 96px;
+  object-fit: cover;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+}
+.selectedPhoto button {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #b63131;
+  color: white;
+  border: none;
+  cursor: pointer;
+}
+.attachment {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.attachmentPreview {
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+}
+.attachmentPreview[aria-expanded='true'] {
+  cursor: zoom-out;
+}
+.attachmentPreview[aria-expanded='true'] img {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 75vh;
+  object-fit: contain;
+}

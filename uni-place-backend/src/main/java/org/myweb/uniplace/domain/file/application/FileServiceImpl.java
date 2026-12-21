@@ -13,6 +13,7 @@ import org.myweb.uniplace.domain.file.api.dto.response.FileUploadResponse;
 import org.myweb.uniplace.domain.file.domain.entity.UploadFile;
 import org.myweb.uniplace.domain.file.domain.enums.FileRefType;
 import org.myweb.uniplace.domain.file.repository.UploadFileRepository;
+import org.myweb.uniplace.domain.support.application.SupportAccess;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
 import org.myweb.uniplace.global.storage.StorageService;
@@ -37,6 +38,7 @@ public class FileServiceImpl implements FileService {
     private final StorageService storageService;   // 로컬 or S3 자동 주입
     private final AiDocumentAccess aiDocuments;
     private final ContractFileAccess contractFiles;
+    private final SupportAccess supportAccess;
     private final CurrentAdministrator currentAdministrator;
 
     private static final List<String> ALLOWED_EXT = List.of(
@@ -53,7 +55,10 @@ public class FileServiceImpl implements FileService {
     }
 
     @Override
-    public FileUploadResponse uploadFromApi(FileUploadRequest request) {
+    public FileUploadResponse uploadFromApi(FileUploadRequest request, AuthUser principal) {
+        if (request != null && FileRefType.isSupportAttachment(request.getFileParentType())) {
+            supportAccess.authorizeAttachment(request.getFileParentType(), request.getFileParentId(), principal, false, true);
+        }
         rejectManagedUpload(request);
         return uploadFiles(request);
     }
@@ -61,6 +66,9 @@ public class FileServiceImpl implements FileService {
     @Override
     public FileUploadResponse uploadFromAi(FileUploadRequest request, String ownerId) {
         rejectManagedUpload(request);
+        if (request != null && FileRefType.isSupportAttachment(request.getFileParentType())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
         return uploadFiles(request, true, ownerId);
     }
 
@@ -104,6 +112,7 @@ public class FileServiceImpl implements FileService {
                 UploadFile saved = saveSingle(parentType, parentId, file, stored, ownerId);
                 var response = FileResponse.fromEntity(saved, storageService);
                 uploaded.add(privateDocument || FileRefType.CONTRACT.matches(parentType)
+                        || FileRefType.isSupportAttachment(parentType)
                         ? response.withoutStorageLocation() : response);
             }
         } catch (Exception e) {
@@ -182,6 +191,8 @@ public class FileServiceImpl implements FileService {
         }
         if (FileRefType.CONTRACT.matches(normalized)) {
             contractFiles.authorizeRead(parentId, principal, adminRoute);
+        } else if (FileRefType.isSupportAttachment(normalized)) {
+            supportAccess.authorizeAttachment(normalized, parentId, principal, adminRoute, false);
         } else if (FileRefType.INSPECTION.matches(normalized)) {
             currentAdministrator.require(principal);
         } else {
@@ -196,6 +207,8 @@ public class FileServiceImpl implements FileService {
         FileResponse meta = adminRoute ? getFileForAdmin(fileId) : getFile(fileId);
         if (FileRefType.CONTRACT.matches(meta.getFileParentType())) {
             contractFiles.authorizeRead(meta.getFileParentId(), principal, adminRoute);
+        } else if (FileRefType.isSupportAttachment(meta.getFileParentType())) {
+            supportAccess.authorizeAttachment(meta.getFileParentType(), meta.getFileParentId(), principal, adminRoute, false);
         } else if (FileRefType.INSPECTION.matches(meta.getFileParentType())) {
             currentAdministrator.require(principal);
         }
@@ -210,6 +223,9 @@ public class FileServiceImpl implements FileService {
         }
         if (AiDocumentAccess.isAiDocument(normalized)) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        if (FileRefType.isSupportAttachment(normalized)) {
+            supportAccess.authorizeAttachment(normalized, parentId, principal, false, true);
         }
         softDeleteFilesByParent(normalized, parentId, fileIds);
     }

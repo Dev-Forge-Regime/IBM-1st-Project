@@ -1,8 +1,7 @@
 import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useComplains } from '../hooks/useComplains';
-import { useAuth } from '../../user/hooks/useAuth';
-import { useRequireAuth } from '../hooks/useRequireAuth';
+import withSupportSession from '../components/withSupportSession';
 import styles from './Support.module.css';
 
 const STATUS_MAP = {
@@ -28,27 +27,11 @@ const CODE_META = {
   SUP_BILLING: { label: '요금/정산', cls: 'type_billing' },
 };
 
-function normalizeRole(user) {
-  const raw =
-    user?.userRole ??
-    user?.role ??
-    user?.userRl ??
-    user?.user_role ??
-    user?.authority ??
-    user?.authorities?.[0];
-  return String(raw ?? '')
-    .toLowerCase()
-    .replace('role_', '');
-}
+export default withSupportSession(ComplainList, '민원 접수');
 
-export default function ComplainList() {
-  const { user } = useAuth();
+function ComplainList({ role }) {
   const navigate = useNavigate();
 
-  // ✅ 비회원 → 경고창 후 로그인 이동
-  const blocked = useRequireAuth(user, '민원 접수');
-
-  const role = normalizeRole(user);
   const isAdmin = role === 'admin';
   const canCreate = role === 'admin' || role === 'tenant';
 
@@ -59,7 +42,6 @@ export default function ComplainList() {
 
   if (loading) return <div className={styles.loading}>로딩중...</div>;
   if (error) return <div className={styles.errorMsg}>{error}</div>;
-  if (blocked) return null;
 
   return (
     <div className={styles.container}>
@@ -86,7 +68,7 @@ export default function ComplainList() {
               <th style={{ width: 100 }}>유형</th>
               <th>제목</th>
               {isAdmin && <th style={{ width: 140 }}>작성자</th>}
-              <th style={{ width: 80 }}>중요도</th>
+              {isAdmin && <th style={{ width: 80 }}>중요도</th>}
               <th style={{ width: 100 }}>상태</th>
               <th style={{ width: 110 }}>날짜</th>
             </tr>
@@ -95,7 +77,7 @@ export default function ComplainList() {
             {complains.length === 0 ? (
               <tr>
                 <td
-                  colSpan={isAdmin ? 7 : 6}
+                  colSpan={isAdmin ? 7 : 5}
                   style={{ textAlign: 'center', padding: 48, color: '#9ca3af' }}
                 >
                   접수된 민원이 없습니다.
@@ -108,7 +90,7 @@ export default function ComplainList() {
                   cls: 'type_etc',
                 };
                 const imp = IMPORTANCE_MAP[item.importance];
-                const isHigh = item.importance === 'high';
+                const isHigh = isAdmin && item.importance === 'high';
                 const isHighActive = isHigh && item.compSt !== 'resolved';
 
                 return (
@@ -163,29 +145,31 @@ export default function ComplainList() {
                         {item.userId || '-'}
                       </td>
                     )}
-                    <td style={{ textAlign: 'center' }}>
-                      {imp ? (
-                        <span
-                          style={{
-                            padding: '4px 10px',
-                            borderRadius: 12,
-                            fontSize: 12,
-                            fontWeight: 700,
-                            color: isHighActive ? '#fff' : imp.color,
-                            background: isHighActive ? '#e55353' : imp.bg,
-                            boxShadow: isHighActive
-                              ? '0 1px 4px rgba(229,83,83,0.4)'
-                              : 'none',
-                          }}
-                        >
-                          {imp.label}
-                        </span>
-                      ) : (
-                        <span style={{ color: '#9ca3af', fontSize: 12 }}>
-                          -
-                        </span>
-                      )}
-                    </td>
+                    {isAdmin && (
+                      <td style={{ textAlign: 'center' }}>
+                        {imp ? (
+                          <span
+                            style={{
+                              padding: '4px 10px',
+                              borderRadius: 12,
+                              fontSize: 12,
+                              fontWeight: 700,
+                              color: isHighActive ? '#fff' : imp.color,
+                              background: isHighActive ? '#e55353' : imp.bg,
+                              boxShadow: isHighActive
+                                ? '0 1px 4px rgba(229,83,83,0.4)'
+                                : 'none',
+                            }}
+                          >
+                            {imp.label}
+                          </span>
+                        ) : (
+                          <span style={{ color: '#9ca3af', fontSize: 12 }}>
+                            -
+                          </span>
+                        )}
+                      </td>
+                    )}
                     <td style={{ textAlign: 'center' }}>
                       <span
                         className={styles.statusBadge}
