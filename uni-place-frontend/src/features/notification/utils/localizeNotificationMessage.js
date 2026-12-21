@@ -42,6 +42,8 @@ function normalizeByCode(item, code, message) {
       return '1:1 문의에 답변이 등록되었습니다.';
     case 'COMP_NEW':
       return '민원이 접수되었습니다.';
+    case 'COMP_URGENT':
+      return '긴급 민원이 접수되었습니다. 즉시 확인해 주세요.';
     case 'COMP_REPLIED':
       return '접수하신 민원에 답변이 등록되었습니다.';
     case 'ORDER_NEW':
