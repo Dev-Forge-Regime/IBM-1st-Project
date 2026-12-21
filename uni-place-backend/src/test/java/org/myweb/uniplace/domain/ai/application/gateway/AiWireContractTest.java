@@ -342,7 +342,7 @@ class AiWireContractTest {
     @Test
     void contractRiskIgnoresCallerScoresAndHistoryEvenWhenThereAreNoContracts() {
         var contracts = mock(ContractRepository.class);
-        var risk = new ContractAnomalyUseCase(gateway, contracts);
+        var risk = new ContractAnomalyUseCase(gateway, contracts, Clock.system(SEOUL));
         var supplied = Map.<String, Object>of("user_id", "unrelated", "contractCount", 40,
                 "pattern_score", 1.0, "items", List.of(Map.of("contract_st", "requested")));
         assertThatThrownBy(() -> risk.execute(AiGatewayRequest.builder().intent(CONTRACT_ANOMALY_DETECTION)
