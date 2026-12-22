@@ -95,9 +95,9 @@ public class PaymentReconcileService {
                     .ifPresent(payment -> reconcileOne(payment, false)));
             } catch (Exception e) {
                 log.warn("[ALERT][PAYMENT_RECONCILE] reconcile failed paymentId={} reason={}",
-                    paymentId, trimMessageKor(e.getMessage()));
+                    paymentId, e.getClass().getSimpleName());
                 notifyAdmins(NotificationType.PAY_BATCH_FAIL.name(),
-                    "결제 대사 실패. paymentId=" + paymentId + ", reason=" + trimMessageKor(e.getMessage()),
+                    "결제 대사 실패. paymentId=" + paymentId,
                     null, paymentId, "/admin/payments/" + paymentId);
             }
         }
@@ -570,20 +570,6 @@ public class PaymentReconcileService {
         return (int) value;
     }
 
-    private static String trimMessage(String message) {
-        if (!hasText(message)) {
-            return "알 수 없음";
-        }
-        return message.length() > 255 ? message.substring(0, 255) : message;
-    }
-
-    private static String trimMessageKor(String message) {
-        if (!hasText(message)) {
-            return "알 수 없음";
-        }
-        return message.length() > 255 ? message.substring(0, 255) : message;
-    }
-
     private static boolean hasText(String value) {
         return value != null && !value.isBlank();
     }
@@ -612,7 +598,7 @@ public class PaymentReconcileService {
             );
         } catch (Exception e) {
             log.warn("[PAYMENT][NOTIFY][ADMIN] reconcile notify failed code={} paymentId={} reason={}",
-                code, paymentId, trimMessageKor(e.getMessage()));
+                code, paymentId, e.getClass().getSimpleName());
         }
     }
 }

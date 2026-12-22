@@ -412,7 +412,7 @@ public class RefundServiceImpl implements RefundService {
             );
         } catch (Exception e) {
             log.warn("[PAYMENT][NOTIFY] refund notify failed paymentId={} reason={}",
-                payment.getPaymentId(), e.getMessage());
+                payment.getPaymentId(), e.getClass().getSimpleName());
         }
     }
 

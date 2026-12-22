@@ -1,6 +1,5 @@
 package org.myweb.uniplace.domain.payment.application.gateway.toss;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
@@ -34,6 +33,7 @@ public class TossClient {
         requestFactory.setReadTimeout(60000);
 
         this.restClient = RestClient.builder()
+            .defaultStatusHandler(HttpStatusCode::isError, PaymentGatewayException.httpError("TOSS"))
             .requestFactory(requestFactory)
             .baseUrl(props.getApi_base_url())
             .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
@@ -49,20 +49,6 @@ public class TossClient {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "TOSS",
-                        String.valueOf(res.getStatusCode().value()),
-                        "toss create http error",
-                        body
-                    );
-                })
                 .body(TossReadyResponse.class);
             if (response == null) {
                 throw new PaymentGatewayException("TOSS", "toss create empty response", null);
@@ -83,20 +69,6 @@ public class TossClient {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "TOSS",
-                        String.valueOf(res.getStatusCode().value()),
-                        "toss confirm http error",
-                        body
-                    );
-                })
                 .body(TossApproveResponse.class);
             if (response == null) {
                 throw new PaymentGatewayException("TOSS", "toss confirm empty response", null);
@@ -118,20 +90,6 @@ public class TossClient {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "TOSS",
-                        String.valueOf(res.getStatusCode().value()),
-                        "toss cancel http error",
-                        body
-                    );
-                })
                 .body(TossCancelResponse.class);
             if (response == null) {
                 throw new PaymentGatewayException("TOSS", "toss cancel empty response", null);
@@ -150,20 +108,6 @@ public class TossClient {
                 .uri("/v1/payments/{paymentKey}", paymentKey)
                 .header(HttpHeaders.AUTHORIZATION, basicAuthHeader())
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "TOSS",
-                        String.valueOf(res.getStatusCode().value()),
-                        "toss get by paymentKey http error",
-                        body
-                    );
-                })
                 .body(JsonNode.class);
             if (response == null) {
                 throw new PaymentGatewayException("TOSS", "toss get by paymentKey empty response", null);
@@ -182,20 +126,6 @@ public class TossClient {
                 .uri("/v1/payments/orders/{orderId}", orderId)
                 .header(HttpHeaders.AUTHORIZATION, basicAuthHeader())
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "TOSS",
-                        String.valueOf(res.getStatusCode().value()),
-                        "toss get by orderId http error",
-                        body
-                    );
-                })
                 .body(JsonNode.class);
             if (response == null) {
                 throw new PaymentGatewayException("TOSS", "toss get by orderId empty response", null);

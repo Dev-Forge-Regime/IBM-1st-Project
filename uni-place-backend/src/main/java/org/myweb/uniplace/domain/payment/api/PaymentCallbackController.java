@@ -50,7 +50,7 @@ public class PaymentCallbackController {
         @RequestParam(value = "orderId", required = false) String orderId,
         @RequestParam(value = "amount", required = false) BigDecimal amount
     ) {
-        log.info("[PAYMENT_CALLBACK][APPROVAL] provider={}, pid={}, mu={}", provider, paymentId, merchantUid);
+        log.info("[PAYMENT_CALLBACK][APPROVAL] pid={}", paymentId);
         PaymentApproveRequest req = new PaymentApproveRequest();
         req.setPaymentId(paymentId);
         req.setMerchantUid(merchantUid);
@@ -71,8 +71,7 @@ public class PaymentCallbackController {
                 provider, paymentId, merchantUid, pgToken, naverPaymentId, paymentKey, payToken, orderId, amount
             ));
             PaymentResponse response = paymentService.approveFromCallback(req);
-            log.info("[PAYMENT_CALLBACK][APPROVAL_OK] provider={}, pid={}, st={}",
-                provider,
+            log.info("[PAYMENT_CALLBACK][APPROVAL_OK] pid={}, st={}",
                 response != null ? response.getPaymentId() : null,
                 response != null ? response.getPaymentSt() : null
             );
@@ -83,8 +82,8 @@ public class PaymentCallbackController {
             };
             return redirect(resolveRedirectUrl(httpRequest, paymentId, outcome));
         } catch (Exception e) {
-            log.warn("[PAYMENT_CALLBACK][APPROVAL_FAIL] provider={}, pid={}, reason={}",
-                provider, paymentId, e.getMessage());
+            log.warn("[PAYMENT_CALLBACK][APPROVAL_FAIL] pid={}, type={}",
+                paymentId, e.getClass().getSimpleName());
             return redirect(resolveRedirectUrl(httpRequest, paymentId, callbackOutcome(paymentId, merchantUid, "fail")));
         }
     }
@@ -96,7 +95,7 @@ public class PaymentCallbackController {
         @RequestParam("pid") Integer paymentId,
         @RequestParam("mu") String merchantUid
     ) {
-        log.info("[PAYMENT_CALLBACK][CANCEL] provider={}, pid={}, mu={}", provider, paymentId, merchantUid);
+        log.info("[PAYMENT_CALLBACK][CANCEL] pid={}", paymentId);
         paymentService.cancelFromCallback(paymentId, merchantUid);
         return redirect(resolveRedirectUrl(httpRequest, paymentId, callbackOutcome(paymentId, merchantUid, "cancel")));
     }

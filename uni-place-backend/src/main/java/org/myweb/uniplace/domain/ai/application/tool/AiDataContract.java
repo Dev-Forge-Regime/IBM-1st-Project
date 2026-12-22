@@ -30,6 +30,11 @@ public final class AiDataContract {
     private static final String ORDER_COLUMNS =
         "SELECT order_id, user_id, order_st, total_price, payment_id, order_created_at FROM orders";
 
+    private static final String PAYMENT_COLUMNS =
+        "SELECT payment_id, user_id, service_goods_id, target_type, target_id, currency, total_price, captured_price,"
+            + " payment_method_id, provider, tax_scope_price, tax_ex_scope_price, tax_free_price, payment_st,"
+            + " paid_at, created_at, approval_requested_at FROM payment";
+
     /** Credentials, biometrics, login tokens and internal request receipts. */
     static final Set<String> SECRET_TABLES = Set.of(
         "face_descriptor", "face_match_token", "refresh_tokens", "password_reset_tokens", "social_accounts",
@@ -78,7 +83,7 @@ public final class AiDataContract {
             + USER_ID,
         "complain", "SELECT comp_id, comp_title, user_id, comp_ctnt, created_at, updated_at, comp_st, code,"
             + " file_ck, reply_ck, reply_ctnt FROM complain WHERE user_id = " + USER_ID,
-        "payment", "SELECT * FROM payment WHERE user_id = " + USER_ID,
+        "payment", PAYMENT_COLUMNS + " WHERE user_id = " + USER_ID,
         "qna", "SELECT * FROM qna WHERE user_id = " + USER_ID,
         "orders", ORDER_COLUMNS + " WHERE user_id = " + USER_ID,
         "order_items", "SELECT order_item_id, order_id, prod_id, building_id, order_quantity, order_price"
@@ -88,12 +93,15 @@ public final class AiDataContract {
             + " (SELECT contract_id FROM contract WHERE user_id = " + USER_ID + ")"
     );
 
-    private static final String SUPPORT_NOTICES =
-        "'COMP_NEW', 'COMP_URGENT', 'COMP_REPLIED', 'QNA_NEW', 'QNA_ANSWERED'";
+    private static final String PRIVATE_NOTICES =
+        "'COMP_NEW', 'COMP_URGENT', 'COMP_REPLIED', 'QNA_NEW', 'QNA_ANSWERED', 'PAY_FAIL', 'PAY_BATCH_FAIL'";
 
     /** Tables administrators read without their secret columns (password hash, resident registration numbers). */
     static final Map<String, String> ADMIN_PROJECTIONS = Map.of(
         "orders", ORDER_COLUMNS,
+        "payment", PAYMENT_COLUMNS,
+        "payment_intent", "SELECT payment_intent_id, payment_id, provider, intent_st, created_at, updated_at FROM payment_intent",
+        "payment_refund", "SELECT refund_id, payment_id, refund_price, refund_st, completed_at, gateway_confirmed_at FROM payment_refund",
         "users", "SELECT user_id, user_nm, user_nickname, user_email, user_birth, user_tel, user_role, created_at,"
             + " updated_at, last_login_at, first_sign, user_st, delete_yn FROM users",
         "contract", "SELECT contract_id, user_id, room_id, contract_start, contract_end, deposit, rent_price,"
@@ -104,8 +112,8 @@ public final class AiDataContract {
             + " building_lessor_addr, created_at, updated_at, delete_yn FROM building",
         "room_reservation", PUBLIC_PROJECTIONS.get("room_reservation"),
         "notification", "SELECT notification_id, receiver_id, code,"
-            + " CASE WHEN code IN ('BRD_REPLY', 'BRD_REREPLY', " + SUPPORT_NOTICES + ") THEN NULL ELSE sender_id END AS sender_id,"
-            + " CASE WHEN target = 'tour' OR code IN (" + SUPPORT_NOTICES + ") THEN NULL ELSE message END AS message,"
+            + " CASE WHEN code IN ('BRD_REPLY', 'BRD_REREPLY', " + PRIVATE_NOTICES + ") THEN NULL ELSE sender_id END AS sender_id,"
+            + " CASE WHEN target = 'tour' OR code IN (" + PRIVATE_NOTICES + ") THEN NULL ELSE message END AS message,"
             + " created_at, is_read, is_read_at, target_id, target, url_path FROM notification"
     );
 

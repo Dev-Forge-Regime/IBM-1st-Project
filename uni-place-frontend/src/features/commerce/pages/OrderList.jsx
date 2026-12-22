@@ -5,7 +5,6 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import { useOrders } from '../hooks/useOrders';
-import { commerceApi } from '../api/commerceApi';
 import styles from './OrderList.module.css';
 import layoutStyles from '../../user/pages/MemberInfo.module.css';
 import Modal from '../../../shared/components/Modal/Modal';
@@ -34,7 +33,7 @@ function fmtDate(d) {
 function resolvePaymentToast(search) {
   const payment = new URLSearchParams(search || '').get('payment');
   if (payment === 'success') {
-    return '카카오페이 결제가 완료되었습니다. 주문 내역에서 확인하세요.';
+    return '결제가 완료되었습니다. 주문 내역에서 확인하세요.';
   }
   if (payment === 'pending') {
     return '결제사에서 승인 여부를 확인 중입니다. 주문 내역을 새로고침해 주세요.';
