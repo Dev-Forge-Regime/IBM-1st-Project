@@ -508,7 +508,7 @@ public class PaymentServiceImpl implements PaymentService {
         payment.markFailed();
         paymentRepository.save(payment);
         paymentAttemptService.recordAttemptSt(payment.getPaymentId(), PaymentAttempt.AttemptSt.failed);
-        notifyPaymentFailKor(payment, trimMessage(failMessage));
+        notifyPaymentFailKor(payment);
 
         // 연결된 Order/RoomServiceOrder도 실패 처리
         paymentOrders.fail(payment);
@@ -637,11 +637,11 @@ public class PaymentServiceImpl implements PaymentService {
                 try {
                     roomServiceOrderService.notifyOrderPaid(order.getOrderId());
                 } catch (Exception ex) {
-                    log.warn("[ORDER][NOTIFY] orderId={} reason={}", order.getOrderId(), ex.getMessage());
+                    log.warn("[ORDER][NOTIFY] orderId={} reason={}", order.getOrderId(), ex.getClass().getSimpleName());
                 }
             }
         } catch (Exception ex) {
-            log.warn("[ORDER][NOTIFY] paymentId={} reason={}", payment.getPaymentId(), ex.getMessage());
+            log.warn("[ORDER][NOTIFY] paymentId={} reason={}", payment.getPaymentId(), ex.getClass().getSimpleName());
         }
     }
 
@@ -1190,12 +1190,11 @@ public class PaymentServiceImpl implements PaymentService {
         safeNotifyUser(payment.getUserId(), NotificationType.PAY_OK.name(), msg, payment.getPaymentId());
     }
 
-    private void notifyPaymentFailKor(Payment payment, String reason) {
+    private void notifyPaymentFailKor(Payment payment) {
         if (payment == null || !hasText(payment.getUserId())) {
             return;
         }
-        String failReason = hasText(reason) ? " 사유: " + reason : "";
-        String msg = "결제에 실패했습니다. 다시 시도해 주세요. (paymentId=" + payment.getPaymentId() + ")" + failReason;
+        String msg = "결제에 실패했습니다. (paymentId=" + payment.getPaymentId() + ")";
         safeNotifyUser(payment.getUserId(), NotificationType.PAY_FAIL.name(), msg, payment.getPaymentId());
     }
 
@@ -1214,15 +1213,6 @@ public class PaymentServiceImpl implements PaymentService {
         String msg = "결제가 완료되었습니다. (paymentId=" + payment.getPaymentId()
             + ", 금액=" + payment.getCapturedPrice() + "원)";
         safeNotifyUser(payment.getUserId(), NotificationType.PAY_OK.name(), msg, payment.getPaymentId());
-    }
-
-    private void notifyPaymentFail(Payment payment, String reason) {
-        if (payment == null || !hasText(payment.getUserId())) {
-            return;
-        }
-        String failReason = hasText(reason) ? " 사유: " + reason : "";
-        String msg = "결제에 실패했습니다. 다시 시도해주세요. (paymentId=" + payment.getPaymentId() + ")" + failReason;
-        safeNotifyUser(payment.getUserId(), NotificationType.PAY_FAIL.name(), msg, payment.getPaymentId());
     }
 
     private void notifyPaymentRetry(Payment payment) {
@@ -1246,7 +1236,7 @@ public class PaymentServiceImpl implements PaymentService {
             );
         } catch (Exception e) {
             log.warn("[PAYMENT][NOTIFY] failed code={} paymentId={} reason={}",
-                code, paymentId, trimMessage(e.getMessage()));
+                code, paymentId, e.getClass().getSimpleName());
         }
     }
 
@@ -1268,7 +1258,7 @@ public class PaymentServiceImpl implements PaymentService {
             );
         } catch (Exception e) {
             log.warn("[PAYMENT][NOTIFY][ADMIN] failed code={} paymentId={} reason={}",
-                code, paymentId, trimMessage(e.getMessage()));
+                code, paymentId, e.getClass().getSimpleName());
         }
     }
 

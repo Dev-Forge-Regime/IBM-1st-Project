@@ -39,7 +39,7 @@ const ERROR_MESSAGES = {
   PAYMENT_400_3: '결제 대상 정보가 올바르지 않습니다.',
   PAYMENT_400_4: '환불할 수 없는 결제 상태입니다.',
   PAYMENT_400_5: '환불 금액이 올바르지 않습니다.',
-  PAYMENT_502: '결제사 처리 중 오류가 발생했습니다. 잠시 후 다시 시도해주세요.',
+  PAYMENT_502: '결제사 처리 결과를 확인하지 못했습니다. 결제 내역을 먼저 확인해 주세요.',
 
   // Order
   ORDER_404: '주문을 찾을 수 없습니다.',
@@ -148,6 +148,23 @@ function extractMessage(err) {
   );
 }
 
+// Older servers may send a provider diagnostic even if the error code is absent.
+export function isPaymentGatewayError(err) {
+  return [err, err?.response?.data, err?.data].some((source) => {
+    if (!source) return false;
+    return (
+      source.errorCode === 'PAYMENT_502' ||
+      source.error_code === 'PAYMENT_502' ||
+      source.error?.errorCode === 'PAYMENT_502' ||
+      source.code === 'PAYMENT_502' ||
+      source.error?.code === 'PAYMENT_502' ||
+      [source, source.message, source.error, source.error?.message, source.detail].some(
+        (text) => typeof text === 'string' && /\bPG\s*\[/i.test(text)
+      )
+    );
+  });
+}
+
 function hasAccessToken() {
   try {
     return Boolean(
@@ -216,6 +233,7 @@ export function toKoreanMessage(
   fallback = '오류가 발생했습니다. 잠시 후 다시 시도해주세요.'
 ) {
   if (!err) return fallback;
+  if (isPaymentGatewayError(err)) return ERROR_MESSAGES.PAYMENT_502;
 
   if (typeof err === 'string') {
     return err;
@@ -287,6 +305,17 @@ export function toErrorGuide(
       actions: [],
       status: 0,
       errorCode: '',
+    };
+  }
+
+  if (isPaymentGatewayError(err)) {
+    return {
+      kind: 'server',
+      title: '결제 상태를 확인해 주세요',
+      message: ERROR_MESSAGES.PAYMENT_502,
+      actions: [ACTIONS.support],
+      status: extractStatus(err),
+      errorCode: 'PAYMENT_502',
     };
   }
 
