@@ -12,40 +12,47 @@
 // const { createOrder, loading, error } = useOrderCreate();
 // await createOrder({ ... });
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { toKoreanMessage } from '../../../app/http/errorMapper';
 import { commerceApi } from '../api/commerceApi';
 
 // ─── 내 주문 목록 훅 ──────────────────────────────────────────────────────────
 // GET /orders/me
-export function useOrders() {
+export function useOrders(refreshKey) {
   const [orders, setOrders] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const active = useRef(null);
 
   const fetchOrders = useCallback(async () => {
+    const request = {};
+    active.current = request;
     setLoading(true);
     setError(null);
     try {
-      // OrderResponse[] 형태로 반환
-      // OrderResponse: { orderId, userId, orderSt, totalPrice, paymentId, orderCreatedAt,
-      //                  orderItems[], roomServiceOrders[] }
-      // OrderItemResponse: { orderItemId, prodId, prodNm, orderQuantity, orderPrice }
       const data = await commerceApi.getMyOrders();
-      setOrders(data ?? []);
+      if (active.current !== request) return;
+      if (!Array.isArray(data))
+        throw new Error('주문 목록을 확인할 수 없습니다.');
+      setOrders(data);
     } catch (err) {
-      setError(err?.message || '주문 목록을 불러오는 데 실패했습니다.');
+      if (active.current !== request) return;
+      setError(toKoreanMessage(err, '주문 목록을 불러오는 데 실패했습니다.'));
       setOrders([]);
     } finally {
-      setLoading(false);
+      if (active.current === request) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     fetchOrders();
-  }, [fetchOrders]);
+    return () => {
+      active.current = null;
+    };
+  }, [fetchOrders, refreshKey]);
 
   return {
-    orders,  // OrderResponse[]
+    orders, // OrderResponse[]
     loading,
     error,
     refetch: fetchOrders,
@@ -60,59 +67,85 @@ export function useOrders() {
  */
 export function useOrder(orderId) {
   const [order, setOrder] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [action, setAction] = useState('read');
   const [error, setError] = useState(null);
-  const [cancelLoading, setCancelLoading] = useState(false);
   const [cancelError, setCancelError] = useState(null);
+  const active = useRef(null);
 
-  const fetchOrder = useCallback(async (id) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await commerceApi.getOrder(id);
-      setOrder(data ?? null);
-    } catch (err) {
-      setError(err?.message || '주문 정보를 불러오는 데 실패했습니다.');
-      setOrder(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const fetchOrder = useCallback(
+    async (denial = null) => {
+      const request = {};
+      active.current = request;
+      setAction('read');
+      setError(null);
+      setCancelError(denial);
+      try {
+        if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+          throw new Error('주문 번호를 확인해 주세요.');
+        }
+        const data = await commerceApi.getOrder(orderId);
+        if (active.current !== request) return;
+        if (data?.orderId !== orderId)
+          throw new Error('주문 정보를 확인할 수 없습니다.');
+        setOrder(data);
+      } catch (err) {
+        if (active.current !== request) return;
+        setError(toKoreanMessage(err, '주문 정보를 불러오는 데 실패했습니다.'));
+        setOrder(null);
+      } finally {
+        if (active.current === request) {
+          active.current = null;
+          setAction(null);
+        }
+      }
+    },
+    [orderId]
+  );
 
   useEffect(() => {
-    if (!orderId) return;
-    fetchOrder(orderId);
-  }, [orderId, fetchOrder]);
+    fetchOrder();
+    return () => {
+      active.current = null;
+    };
+  }, [fetchOrder]);
 
   // ─── 주문 취소 ───────────────────────────────────────────────────────────
   const cancel = useCallback(async () => {
-    if (!orderId) return;
-    setCancelLoading(true);
+    if (active.current || order?.orderId !== orderId) return;
+    const request = {};
+    active.current = request;
+    setAction('cancel');
     setCancelError(null);
     try {
       const updated = await commerceApi.cancelOrder(orderId);
-      if (updated) setOrder(updated); // 취소 후 최신 상태로 업데이트
+      if (active.current !== request) return;
+      if (updated?.orderId !== orderId)
+        throw new Error('주문 취소 결과를 확인해 주세요.');
+      setOrder(updated);
       return updated;
     } catch (err) {
-      setCancelError(err?.message || '주문 취소에 실패했습니다.');
-      throw err;
+      if (active.current !== request) return;
+      // A rejected cancellation can mean the provider has already approved.
+      void fetchOrder(toKoreanMessage(err, '주문 취소에 실패했습니다.'));
     } finally {
-      setCancelLoading(false);
+      if (active.current === request) {
+        active.current = null;
+        setAction(null);
+      }
     }
-  }, [orderId]);
+  }, [order, orderId, fetchOrder]);
 
   const refetch = useCallback(() => {
-    if (!orderId) return;
-    fetchOrder(orderId);
-  }, [orderId, fetchOrder]);
+    if (!active.current) return fetchOrder();
+  }, [fetchOrder]);
 
   return {
-    order,         // OrderResponse | null
-    loading,
+    order, // OrderResponse | null
+    loading: action === 'read',
     error,
-    cancelLoading, // 취소 요청 중 로딩
-    cancelError,   // 취소 에러
-    cancel,        // cancel() — 주문 취소 실행
+    cancelLoading: action === 'cancel',
+    cancelError, // 취소 에러
+    cancel, // cancel() — 주문 취소 실행
     refetch,
   };
 }

@@ -89,14 +89,32 @@ export function forgetOrderAttempt(attempt) {
   }
 }
 
+export const ORDER_STATUS = {
+  payment_pending: {
+    text: '결제 확인 중',
+    color: '#7c5d18',
+    bg: 'rgba(197,138,58,0.1)',
+  },
+  ordered: { text: '결제 대기', color: '#c58a3a', bg: 'rgba(197,138,58,0.1)' },
+  paid: { text: '결제 완료', color: '#2e7d32', bg: 'rgba(46,125,50,0.1)' },
+  ended: { text: '완료', color: '#888', bg: 'rgba(0,0,0,0.06)' },
+  failed: { text: '결제 실패', color: '#c0392b', bg: 'rgba(231,76,60,0.1)' },
+  cancelled: { text: '취소됨', color: '#c0392b', bg: 'rgba(192,57,43,0.1)' },
+};
+
 // During approval the parent can remain ordered, with no paymentId yet.
 export function checkoutStatus(order) {
   if (order?.orderSt !== 'ordered') return order?.orderSt;
-  const payments = (order.roomServiceOrders ?? []).map((service) =>
-    String(service.paymentSt ?? '')
-      .trim()
-      .toLowerCase()
-  );
+  const state = String(order.paymentSt ?? '')
+    .trim()
+    .toLowerCase();
+  const payments = state
+    ? [state]
+    : (order.roomServiceOrders ?? []).map((service) =>
+        String(service.paymentSt ?? '')
+          .trim()
+          .toLowerCase()
+      );
   if (payments.some((state) => state === 'pending' || state === 'disputed'))
     return 'payment_pending';
   if (order.paymentId != null || payments.includes('paid')) return 'paid';

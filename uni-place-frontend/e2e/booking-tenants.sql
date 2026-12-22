@@ -14,6 +14,7 @@ FROM (SELECT 'booking-a' id, '01000000001' tel UNION ALL SELECT 'booking-b', '01
       UNION ALL SELECT 'booking-review', '01000000010'
       UNION ALL SELECT 'booking-bill', '01000000011'
       UNION ALL SELECT 'booking-cart', '01000000012'
+      UNION ALL SELECT 'booking-payment', '01000000013'
       UNION ALL SELECT 'booking-filter-other', '01000000009') tenants;
 
 INSERT INTO users (user_id, user_nm, user_email, user_pwd, user_birth, user_tel, user_role, first_sign)
@@ -73,6 +74,17 @@ JOIN (SELECT room_id, ROW_NUMBER() OVER (ORDER BY room_id) room_num
 INSERT INTO product(prod_id,prod_nm,prod_price,prod_stock,code,prod_desc)
 SELECT 976890, 'Room checkout fixture', 3500, 10, code, 'test' FROM product ORDER BY prod_id LIMIT 1;
 INSERT INTO product_building_stock(prod_id,building_id,stock) VALUES (976890,1,10);
+
+-- The order has no direct payment link until the provider confirms capture.
+INSERT INTO orders(order_id,user_id,order_st,total_price)
+VALUES (976894,'booking-payment','ordered',3500);
+INSERT INTO order_items(order_item_id,order_id,prod_id,building_id,order_quantity,order_price)
+VALUES (976894,976894,976890,1,1,3500);
+INSERT INTO room_service_order(order_id,parent_order_id,user_id,room_id,total_price,order_st)
+VALUES (976894,976894,'booking-payment',9202,3500,'requested');
+INSERT INTO payment(payment_id,user_id,service_goods_id,target_type,target_id,total_price,provider,
+                    merchant_uid,payment_st,approval_requested_at)
+VALUES (976894,'booking-payment',1,'order',976894,3500,'fixture','booking-awaiting-confirmation','disputed',NOW());
 
 -- Future boundaries keep all four UI dates selectable. Other tests use their own two tenants.
 INSERT INTO contract (user_id, room_id, contract_start, contract_end, rent_price, payment_day,

@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { api } from '../../../app/http/axiosInstance';
 import { authApi } from '../../user/api/authApi';
@@ -298,7 +298,7 @@ test('an explicit refusal followed by a cancelled replay cannot double-charge or
 test('a refresh after a denied cancellation replaces outdated actions and shows the reason', async () => {
   commerceApi.getOrder
     .mockResolvedValueOnce(ordered)
-    .mockResolvedValueOnce({ ...ordered, orderSt: 'paid' });
+    .mockResolvedValue({ ...ordered, orderSt: 'paid' });
   commerceApi.cancelOrder.mockRejectedValue(
     new Error('결제 확인이 필요합니다.')
   );
@@ -310,6 +310,8 @@ test('a refresh after a denied cancellation replaces outdated actions and shows 
   );
   expect(await screen.findByText('결제 완료')).toBeVisible();
   expect(screen.queryByText('주문 취소')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '주문 상태 새로고침' }));
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   expect(commerceApi.cancelOrder).toHaveBeenCalledTimes(1);
 });
 
@@ -473,6 +475,81 @@ test.each(['pending', 'disputed', 'paid'])(
   }
 );
 
+test('an order without delivery rows can be refreshed after an approval or a failed read', async () => {
+  commerceApi.getOrder
+    .mockResolvedValueOnce({ ...ordered, paymentSt: 'pending' })
+    .mockRejectedValueOnce(new Error('주문 조회 실패'))
+    .mockResolvedValueOnce({ ...ordered, paymentSt: 'paid' });
+  mount(OrderDetail);
+  await screen.findByText('#77');
+  expect(screen.getByText('결제 확인 중')).toBeVisible();
+  expect(screen.queryByText('주문 취소')).toBeNull();
+  const refresh = screen.getByRole('button', { name: '주문 상태 새로고침' });
+  fireEvent.click(refresh);
+  expect(refresh).toBeDisabled();
+  expect(await screen.findByRole('alert')).toHaveTextContent('주문 조회 실패');
+  fireEvent.click(refresh);
+  expect(await screen.findByText('결제 완료')).toBeVisible();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText('주문 취소')).toBeNull();
+  expect(commerceApi.getOrder).toHaveBeenCalledTimes(3);
+  expect(commerceApi.cancelOrder).not.toHaveBeenCalled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+function detail(orderId) {
+  return (
+    <MemoryRouter>
+      <OrderDetail inlineMode orderId={orderId} />
+    </MemoryRouter>
+  );
+}
+
+test('a late lookup cannot replace the next order or enable cancellation', async () => {
+  const first = Promise.withResolvers();
+  commerceApi.getOrder
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({ ...ordered, orderId: 78, paymentSt: 'disputed' });
+  const view = render(detail(77));
+  view.rerender(detail(78));
+  await screen.findByText('#78');
+  await act(async () => first.resolve(ordered));
+  expect(screen.queryByText('#77')).toBeNull();
+  expect(screen.getByText('결제 확인 중')).toBeVisible();
+  expect(screen.queryByText('주문 취소')).toBeNull();
+});
+
+test('switching orders closes the previous cancellation confirmation', async () => {
+  commerceApi.getOrder
+    .mockResolvedValueOnce(ordered)
+    .mockResolvedValueOnce({ ...ordered, orderId: 78 });
+  const view = render(detail(77));
+  fireEvent.click(await screen.findByRole('button', { name: '주문 취소' }));
+  expect(screen.getByText('주문을 취소할까요?')).toBeVisible();
+  view.rerender(detail(78));
+  await screen.findByText('#78');
+  expect(screen.queryByText('주문을 취소할까요?')).toBeNull();
+  expect(commerceApi.cancelOrder).not.toHaveBeenCalled();
+});
+
+test('a late cancellation failure does not refetch or show errors on the next order', async () => {
+  const cancellation = Promise.withResolvers();
+  commerceApi.getOrder
+    .mockResolvedValueOnce(ordered)
+    .mockResolvedValueOnce({ ...ordered, orderId: 78, orderSt: 'paid' });
+  commerceApi.cancelOrder.mockReturnValueOnce(cancellation.promise);
+  const view = render(detail(77));
+  fireEvent.click(await screen.findByRole('button', { name: '주문 취소' }));
+  fireEvent.click(screen.getAllByRole('button', { name: '주문 취소' }).at(-1));
+  view.rerender(detail(78));
+  await screen.findByText('#78');
+  await act(async () => cancellation.reject(new Error('이전 주문 취소 실패')));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('결제 완료')).toBeVisible();
+  expect(commerceApi.cancelOrder).toHaveBeenCalledExactlyOnceWith(77);
+  expect(commerceApi.getOrder).toHaveBeenCalledTimes(2);
+});
+
 test('the remaining ready order can be cancelled once after a sibling cancellation', async () => {
   const roomServiceOrders = [
     { orderId: 50, orderSt: 'requested', roomNo: 101, paymentSt: 'ready' },
@@ -498,13 +575,26 @@ test('the remaining ready order can be cancelled once after a sibling cancellati
   expect(screen.getByText('취소됨')).toBeVisible();
 });
 
-test.each(['pending', 'disputed', 'paid'])(
-  'an order replay with a %s approval cannot be charged again',
-  async (paymentSt) => {
-    commerceApi.createOrder.mockResolvedValue({
-      ...ordered,
-      roomServiceOrders: [{ orderId: 501, orderSt: 'requested', paymentSt }],
-    });
+test.each([
+  ['pending', 'delivery'],
+  ['disputed', 'delivery'],
+  ['paid', 'delivery'],
+  ['pending', 'order'],
+  ['disputed', 'order'],
+  ['paid', 'order'],
+])(
+  'an order replay with a %s approval on the %s cannot be charged again',
+  async (paymentSt, source) => {
+    commerceApi.createOrder.mockResolvedValue(
+      source === 'order'
+        ? { ...ordered, paymentSt }
+        : {
+            ...ordered,
+            roomServiceOrders: [
+              { orderId: 501, orderSt: 'requested', paymentSt },
+            ],
+          }
+    );
     mount();
     await pay();
     await screen.findByText('주문 상세 확인');
@@ -646,3 +736,69 @@ test.each([
     expect(commerceApi.cancelOrder).not.toHaveBeenCalled();
   }
 );
+
+test('refreshing the pending callback uses each order’s payment state', async () => {
+  commerceApi.getMyOrders
+    .mockResolvedValueOnce([
+      { ...ordered, paymentSt: 'pending' },
+      {
+        ...ordered,
+        orderId: 78,
+        roomServiceOrders: [{ paymentSt: 'disputed' }],
+      },
+      { ...ordered, orderId: 79, orderSt: 'cancelled', paymentSt: 'pending' },
+      { ...ordered, orderId: 80, paymentSt: 'ready' },
+    ])
+    .mockResolvedValueOnce([{ ...ordered, paymentSt: 'paid' }]);
+  render(
+    <MemoryRouter initialEntries={['/commerce/orders?payment=pending']}>
+      <OrderList inlineMode />
+    </MemoryRouter>
+  );
+  await screen.findByText('주문 #77');
+  const card = (id) =>
+    screen.getByRole('button', { name: new RegExp('주문 #' + id) });
+  expect(card(77)).toHaveTextContent('결제 확인 중');
+  expect(card(78)).toHaveTextContent('결제 확인 중');
+  expect(card(79)).toHaveTextContent('취소됨');
+  expect(card(80)).toHaveTextContent('결제 대기');
+  fireEvent.click(screen.getByRole('button', { name: /새로고침/ }));
+  expect(await screen.findByText('결제 완료')).toBeVisible();
+  expect(screen.queryByText(/승인 여부를 확인 중/)).toBeNull();
+  expect(commerceApi.getMyOrders).toHaveBeenCalledTimes(2);
+  expect(commerceApi.createOrder).not.toHaveBeenCalled();
+  expect(commerceApi.cancelOrder).not.toHaveBeenCalled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('a failed order lookup never shows an empty history and can be retried', async () => {
+  commerceApi.getMyOrders
+    .mockRejectedValueOnce(new Error('주문 목록 조회 실패'))
+    .mockResolvedValueOnce([]);
+  mount(OrderList);
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    '주문 목록 조회 실패'
+  );
+  expect(screen.queryByText('주문 내역이 없습니다')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /새로고침/ }));
+  expect(await screen.findByText('주문 내역이 없습니다')).toBeVisible();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('a late order list cannot overwrite the callback refresh', async () => {
+  const first = Promise.withResolvers();
+  commerceApi.getMyOrders
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce([{ ...ordered, paymentSt: 'pending' }]);
+  render(
+    <MemoryRouter>
+      <Link to="/commerce/orders?payment=pending">결제에서 돌아오기</Link>
+      <OrderList inlineMode />
+    </MemoryRouter>
+  );
+  fireEvent.click(screen.getByText('결제에서 돌아오기'));
+  await screen.findByText('결제 확인 중');
+  await act(async () => first.resolve([ordered]));
+  expect(screen.getByText('결제 확인 중')).toBeVisible();
+  expect(screen.queryByText('결제 대기')).toBeNull();
+});
