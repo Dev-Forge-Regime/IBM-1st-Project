@@ -24,6 +24,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -47,6 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 @AutoConfigureMockMvc
 @Testcontainers(disabledWithoutDocker = true)
+@DirtiesContext
 @Transactional
 class SupportPrivacyMySqlTest {
     private static final String OWNER = "support-owner";
@@ -162,6 +164,118 @@ class SupportPrivacyMySqlTest {
         mvc.perform(delete((type.equals("QNA") ? "/qna/" : "/complains/") + ITEM)
                 .header("Authorization", owner)).andExpect(status().isOk());
         mvc.perform(get(remaining.getViewUrl()).header("Authorization", admin)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void guestAndStaleRolesCannotReadOrChangeTheInbox() throws Exception {
+        jdbc.update("""
+            insert into notification (receiver_id,code,message,target,target_id)
+            values (?, 'COMP_REPLIED', 'reply', 'support', ?)
+            """, OWNER, ITEM);
+        int id = jdbc.queryForObject("select notification_id from notification where receiver_id=?", Integer.class, OWNER);
+        for (String token : List.of(guest, bearer(OWNER, "admin"))) {
+            for (var request : List.of(get("/notifications"), get("/notifications/unread"),
+                    patch("/notifications/read").contentType("application/json").content("{\"notificationId\":" + id + "}"),
+                    patch("/notifications/read-all"), delete("/notifications/read"))) {
+                mvc.perform(request.header("Authorization", token)).andExpect(status().isForbidden());
+            }
+        }
+        mvc.perform(get("/notifications").header("Authorization", owner))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(1));
+    }
+
+    @Test
+    void onlyActiveAdministratorsCanReplyAndTheOwnerReceivesOneNoticeOnRetry() throws Exception {
+        String path = "/complains/" + ITEM + "/reply";
+        String body = """
+                {"replyCtnt":"현장 확인 중입니다.","compSt":"in_progress","expectedReplyCtnt":"","expectedCompSt":"received"}
+                """;
+        for (String token : List.of(guest, revoked, other, owner)) {
+            mvc.perform(post(path).header("Authorization", token).contentType("application/json").content(body))
+                    .andExpect(status().isForbidden());
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(post(path).header("Authorization", admin).contentType("application/json").content(body))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.compSt").value("in_progress"))
+                    .andExpect(jsonPath("$.data.replyCk").value("Y"));
+        }
+        mvc.perform(get("/complains/" + ITEM).header("Authorization", owner)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.replyCtnt").value("현장 확인 중입니다."))
+                .andExpect(jsonPath("$.data.aiReason").doesNotExist());
+        mvc.perform(get("/complains/" + ITEM).header("Authorization", other)).andExpect(status().isForbidden());
+        mvc.perform(get("/notifications/unread").header("Authorization", owner)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.unreadCount").value(1))
+                .andExpect(jsonPath("$.data.notifications.content[0].targetId").value(ITEM))
+                .andExpect(jsonPath("$.data.notifications.content[0].urlPath").value("/support/complain/" + ITEM))
+                .andExpect(content().string(not(containsString("현장 확인"))));
+        mvc.perform(get("/notifications/unread").header("Authorization", other))
+                .andExpect(jsonPath("$.data.unreadCount").value(0));
+    }
+
+    @Test
+    void invalidRepliesDoNotResolveOrNotifyAndLegacyRequestsStillWork() throws Exception {
+        String path = "/complains/" + ITEM + "/reply";
+        for (String invalid : List.of("{}", "{\"replyCtnt\":null}", "{\"replyCtnt\":\"   \"}",
+                "{\"replyCtnt\":\"" + "가".repeat(2001) + "\"}")) {
+            mvc.perform(post(path).header("Authorization", admin).contentType("application/json").content(invalid))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(get("/complains/" + ITEM).header("Authorization", owner))
+                .andExpect(jsonPath("$.data.compSt").value("received"))
+                .andExpect(jsonPath("$.data.replyCk").value("N"));
+        assertThat(jdbc.queryForObject("select count(*) from notification where receiver_id=?", Integer.class, OWNER)).isZero();
+        String reply = "가".repeat(2000);
+        mvc.perform(post(path).header("Authorization", admin).contentType("application/json")
+                .content("{\"replyCtnt\":\"" + reply + "\"}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.compSt").value("resolved"))
+                .andExpect(jsonPath("$.data.replyCtnt").value(reply));
+    }
+
+    @Test
+    void staleReplyOrStatusCannotReplaceANewerDecision() throws Exception {
+        String path = "/complains/" + ITEM;
+        String first = """
+                {"replyCtnt":"접수했습니다","compSt":"in_progress","expectedCompSt":"received","expectedReplyCtnt":""}
+                """;
+        mvc.perform(post(path + "/reply").header("Authorization", admin).contentType("application/json")
+                .content(first)).andExpect(status().isOk());
+        mvc.perform(patch(path + "/status").header("Authorization", admin).contentType("application/json")
+                .content("{\"compSt\":\"resolved\",\"expectedCompSt\":\"in_progress\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.compSt").value("resolved"));
+        mvc.perform(post(path + "/reply").header("Authorization", admin).contentType("application/json")
+                .content(first)).andExpect(status().isOk()).andExpect(jsonPath("$.data.compSt").value("resolved"));
+        mvc.perform(patch(path + "/status").header("Authorization", admin).contentType("application/json")
+                .content("{\"compSt\":\"received\",\"expectedCompSt\":\"in_progress\"}"))
+                .andExpect(status().isConflict());
+        mvc.perform(post(path + "/reply").header("Authorization", admin).contentType("application/json")
+                .content(first.replace("접수했습니다", "다른 답변"))).andExpect(status().isConflict());
+        String revised = """
+                {"replyCtnt":"처리했습니다","compSt":"resolved","expectedCompSt":"resolved","expectedReplyCtnt":"접수했습니다"}
+                """;
+        mvc.perform(post(path + "/reply").header("Authorization", admin).contentType("application/json")
+                .content(revised)).andExpect(status().isOk());
+        mvc.perform(post(path + "/reply").header("Authorization", admin).contentType("application/json")
+                .content(revised.replace("처리했습니다", "다른 답변"))).andExpect(status().isConflict());
+        mvc.perform(get(path).header("Authorization", owner)).andExpect(jsonPath("$.data.compSt").value("resolved"))
+                .andExpect(jsonPath("$.data.replyCtnt").value("처리했습니다"));
+        assertThat(jdbc.queryForObject("select count(*) from notification where receiver_id=? and code='COMP_REPLIED'",
+                Integer.class, OWNER)).isEqualTo(2);
+    }
+
+    @Test
+    void privateQuestionAlertsDoNotPersistTheAuthorOrGoToInactiveAdmins() throws Exception {
+        jdbc.update("update users set user_role='admin',user_st='inactive' where user_id=?", OTHER);
+        mvc.perform(post("/qna").header("Authorization", owner).contentType("application/json").content("""
+                {"qnaTitle":"Private title","qnaCtnt":"Private contents","code":"SUP_GENERAL"}
+                """)).andExpect(status().isOk());
+        var rows = jdbc.queryForList("select * from notification where code='QNA_NEW' and receiver_id in (?,?)", ADMIN, OTHER);
+        assertThat(rows).hasSize(1);
+        var row = rows.getFirst();
+        assertThat(row.get("receiver_id")).isEqualTo(ADMIN);
+        assertThat(row.get("sender_id")).isNull();
+        assertThat(row.get("target_id")).isNotNull();
+        assertThat(row.get("url_path")).isEqualTo("/admin/support/qna/" + row.get("target_id"));
+        assertThat((String) row.get("message")).doesNotContain(OWNER, "Private", "userId", "qnaId");
     }
 
     @Test

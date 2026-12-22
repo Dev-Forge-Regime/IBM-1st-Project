@@ -14,7 +14,7 @@ public interface NotificationRepository extends JpaRepository<Notification, Inte
     // Apply the same current-role check before paging, counting and changing read state.
     String VISIBLE = """
         n.receiverId = :receiverId
-        and (n.code not in ('COMP_NEW', 'COMP_URGENT') or exists (
+        and (n.code not in ('COMP_NEW', 'COMP_URGENT', 'QNA_NEW', 'PAY_BATCH_FAIL') or exists (
             select 1 from User u where u.userId = :receiverId
               and u.userRole = 'admin' and u.userSt = 'active' and u.deleteYN <> 'Y'
         ))

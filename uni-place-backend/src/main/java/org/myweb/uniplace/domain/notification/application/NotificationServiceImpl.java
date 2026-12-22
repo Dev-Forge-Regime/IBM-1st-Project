@@ -103,6 +103,7 @@ public class NotificationServiceImpl implements NotificationService {
         List<User> admins = userRepository.findAllByUserRole(UserRole.admin);
         for (User admin : admins) {
             if ("Y".equalsIgnoreCase(admin.getDeleteYN())) continue;
+            if (target == TargetType.support && !admin.canLogin()) continue;
 
             Notification n = notificationFactory.create(
                     admin.getUserId(),

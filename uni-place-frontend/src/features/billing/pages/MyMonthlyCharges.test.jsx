@@ -505,3 +505,32 @@ test('the legacy two-argument call still omits the expected price', async () => 
     serviceGoodsId: 2, chargeIds: [5], provider: 'KAKAO',
   });
 });
+
+test.each(['http', 'envelope'])('a gateway failure (%s) masks provider details until the charges are refreshed', async (source) => {
+  const data = { success: false, errorCode: 'PAYMENT_502', message: 'PG[KAKAO/TEST] 비공개 응답' };
+  if (source === 'http') api.post.mockRejectedValueOnce({ response: { status: 502, data } });
+  else api.post.mockResolvedValueOnce({ data });
+  showPage();
+  await select();
+  const dialog = openCheckout();
+  fireEvent.click(dialog.getByText('선택한 수단으로 결제'));
+  const alert = await dialog.findByRole('alert');
+  expect(alert).toHaveTextContent('결제 내역');
+  expect(alert).not.toHaveTextContent(/PG\[|비공개|다시 시도/);
+  expect(dialog.queryByText('선택한 수단으로 결제')).toBeNull();
+  fireEvent.click(source === 'http' ? dialog.getByText('결제 상태 새로고침') : dialog.getByLabelText('닫기'));
+  expect(await screen.findByLabelText('가온 101호 월세 선택')).not.toBeChecked();
+  expect(api.post).toHaveBeenCalledOnce();
+  expect(window.location.hash).toBe('');
+});
+
+test.each([
+  ['prepareKakaoByCharge', 1],
+  ['prepareKakaoBatch', [1, 2]],
+])('the legacy %s path does not retain the raw gateway response', async (method, selection) => {
+  api.post.mockRejectedValueOnce({ response: { status: 502, data: { message: 'PG[KAKAO/TEST] 비공개 응답' } } });
+  await expect(billingApi[method](selection)).rejects.toMatchObject({
+    status: 502, errorCode: 'PAYMENT_502', message: expect.stringContaining('결제 내역'),
+  });
+  expect(api.post).toHaveBeenCalledOnce();
+});

@@ -1402,7 +1402,7 @@ test('home cards link to an anonymous thread without exposing the owner @contrac
   }
 });
 
-test('an urgent complaint reaches the administrator inbox once without exposing the sender @contracts', async ({ page, browser }) => {
+test('an urgent complaint and a retried answer each notify the correct recipient once @contracts', async ({ page, browser }) => {
   const admin = await browser.newPage();
   try {
     const [tenantToken, adminToken] = await Promise.all([login(page, 'booking-a'), login(admin, 'booking-admin')]);
@@ -1442,6 +1442,46 @@ test('an urgent complaint reaches the administrator inbox once without exposing 
     await expect(admin.getByText('알림 전체보기', { exact: true })).not.toBeVisible();
     await expect(admin.getByText(title, { exact: true })).toBeVisible();
     await expect(admin.getByText(/중요도: 긴급/)).toBeVisible();
+
+    const answer = '담당자가 현장에 도착했습니다.';
+    const endpoint = origin + '/api/complains/' + compId;
+    await admin.getByRole('combobox', { name: '처리상태' }).selectOption('in_progress');
+    const draft = admin.getByRole('textbox', { name: '답변 내용' });
+    await draft.fill(answer);
+    // The first response is lost after Spring commits the answer and its notification.
+    await admin.route(endpoint + '/reply', async route => {
+      const saved = await route.fetch();
+      expect(saved.status()).toBe(200);
+      expect((await saved.json()).data.compSt).toBe('in_progress');
+      await route.abort('failed');
+    }, { times: 1 });
+    const send = admin.getByRole('button', { name: '답변 등록', exact: true });
+    await send.click();
+    await expect(admin.getByText(/저장 결과를 확인하지 못했습니다/)).toBeVisible();
+    await expect(draft).toHaveValue(answer);
+    const closed = await admin.request.patch(endpoint + '/status', {
+      headers: { Authorization: 'Bearer ' + adminToken },
+      data: { compSt: 'resolved', expectedCompSt: 'in_progress' },
+    });
+    expect(closed.ok()).toBeTruthy();
+    await send.click();
+    await expect(admin.getByRole('button', { name: '답변 수정', exact: true })).toBeDisabled();
+    await expect(admin.getByRole('combobox', { name: '처리상태' })).toHaveValue('resolved');
+
+    const inbox = await page.request.get(origin + '/api/notifications/unread', { headers: tenant });
+    expect(inbox.ok()).toBeTruthy();
+    const replyPath = '/support/complain/' + compId;
+    const replies = (await inbox.json()).data.notifications.content.filter(item => item.urlPath === replyPath);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatchObject({ code: 'COMP_REPLIED', targetId: compId });
+    expect(replies[0].message).not.toContain(answer);
+    await page.getByRole('button', { name: '알림', exact: true }).click();
+    await page.getByRole('button', { name: /알림 전체 보기/ }).click();
+    await page.getByText('접수하신 민원에 답변이 등록되었습니다.', { exact: true }).first().click();
+    await expect(page).toHaveURL(origin + replyPath);
+    await expect(page.getByText(answer, { exact: true })).toBeVisible();
+    await expect(page.getByText('처리완료', { exact: true })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: '답변 내용' })).toHaveCount(0);
   } finally {
     await admin.close();
   }
