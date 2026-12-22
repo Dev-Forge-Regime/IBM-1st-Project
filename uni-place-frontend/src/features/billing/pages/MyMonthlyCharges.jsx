@@ -468,7 +468,7 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
   };
 
   const handleProviderPayment = async () => {
-    if (!checkout || activePayment.current) return;
+    if (!checkout || checkout.needsReview || activePayment.current) return;
     const provider = PAYMENT_OPTIONS.find((option) => option.id === payMethod && option.available);
     if (!provider) {
       setPayError('지원하는 결제 수단을 선택해 주세요.');
@@ -496,6 +496,9 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
         setPayError('청구 내역이나 금액이 변경되었습니다. 최신 내역을 확인하고 다시 선택해 주세요.');
         loadData();
       } else {
+        if (['PAYMENT_502', 'PAYMENT_409'].includes(e?.errorCode)) {
+          setCheckout({ ...checkout, needsReview: true });
+        }
         setPayError(e?.message || '결제를 준비하지 못했습니다. 다시 시도해 주세요.');
       }
     } finally {
@@ -602,8 +605,8 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
       {checkout && createPortal(
         <Modal
           open
-          onClose={closePay}
-          title="결제 수단 선택"
+          onClose={checkout.needsReview ? refresh : closePay}
+          title={checkout.needsReview ? '결제 상태 확인' : '결제 수단 선택'}
           size="md"
         >
           <div className={styles.modalBody}>
@@ -619,20 +622,22 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
               </ul>
               {checkout.hasOverdue && <p className={styles.overdueNotice}>{OVERDUE_NOTICE}</p>}
             </div>
-            <PaymentOptionPanel
-              options={PAYMENT_OPTIONS}
-              selectedOption={payMethod}
-              amountText={formatMoney(checkout.amount)}
-              subtitle={`계약 ${checkout.count}건 · 월세 ${checkout.chargeIds.length}건`}
-              loading={payLoading}
-              onSelect={(method) => {
-                setPayMethod(method);
-                setPayError('');
-              }}
-              onCancel={closePay}
-              onConfirm={handleProviderPayment}
-              confirmLabel="선택한 수단으로 결제"
-            />
+            {!checkout.needsReview && (
+              <PaymentOptionPanel
+                options={PAYMENT_OPTIONS}
+                selectedOption={payMethod}
+                amountText={formatMoney(checkout.amount)}
+                subtitle={`계약 ${checkout.count}건 · 월세 ${checkout.chargeIds.length}건`}
+                loading={payLoading}
+                onSelect={(method) => {
+                  setPayMethod(method);
+                  setPayError('');
+                }}
+                onCancel={closePay}
+                onConfirm={handleProviderPayment}
+                confirmLabel="선택한 수단으로 결제"
+              />
+            )}
             {payError && <div role="alert" className={styles.errorBox}>{payError}</div>}
             <button type="button" className={styles.refreshMiniBtn} disabled={payLoading} onClick={refresh}>
               결제 상태 새로고침

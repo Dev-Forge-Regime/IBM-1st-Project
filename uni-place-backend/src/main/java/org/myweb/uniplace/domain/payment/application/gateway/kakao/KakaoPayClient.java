@@ -1,7 +1,5 @@
 package org.myweb.uniplace.domain.payment.application.gateway.kakao;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import org.myweb.uniplace.domain.payment.application.gateway.exception.PaymentGatewayException;
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoApproveRequest;
 import org.myweb.uniplace.domain.payment.application.gateway.kakao.dto.KakaoApproveResponse;
@@ -28,6 +26,7 @@ public class KakaoPayClient {
     public KakaoPayClient(KakaoPayProperties props) {
         this.props = props;
         this.restClient = RestClient.builder()
+            .defaultStatusHandler(HttpStatusCode::isError, PaymentGatewayException.httpError("KAKAO"))
             .baseUrl(props.getBase_url())
             .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
             .defaultHeader(HttpHeaders.AUTHORIZATION, "SECRET_KEY " + props.getSecret_key())
@@ -40,20 +39,6 @@ public class KakaoPayClient {
                 .uri("/online/v1/payment/ready")
                 .body(request)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "KAKAO",
-                        String.valueOf(res.getStatusCode().value()),
-                        "kakao ready http error",
-                        body
-                    );
-                })
                 .body(KakaoReadyResponse.class);
             if (response == null) {
                 throw new PaymentGatewayException("KAKAO", "kakao ready empty response", null);
@@ -72,20 +57,6 @@ public class KakaoPayClient {
                 .uri("/online/v1/payment/approve")
                 .body(request)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "KAKAO",
-                        String.valueOf(res.getStatusCode().value()),
-                        "kakao approve http error",
-                        body
-                    );
-                })
                 .body(KakaoApproveResponse.class);
             if (response == null) {
                 throw new PaymentGatewayException("KAKAO", "kakao approve empty response", null);
@@ -104,20 +75,6 @@ public class KakaoPayClient {
                 .uri("/online/v1/payment/cancel")
                 .body(request)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "KAKAO",
-                        String.valueOf(res.getStatusCode().value()),
-                        "kakao cancel http error",
-                        body
-                    );
-                })
                 .body(KakaoCancelResponse.class);
             if (response == null) {
                 throw new PaymentGatewayException("KAKAO", "kakao cancel empty response", null);
@@ -136,20 +93,6 @@ public class KakaoPayClient {
                 .uri("/online/v1/payment/order")
                 .body(request)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "KAKAO",
-                        String.valueOf(res.getStatusCode().value()),
-                        "kakao order http error",
-                        body
-                    );
-                })
                 .body(KakaoOrderResponse.class);
             if (response == null) {
                 throw new PaymentGatewayException("KAKAO", "kakao order empty response", null);

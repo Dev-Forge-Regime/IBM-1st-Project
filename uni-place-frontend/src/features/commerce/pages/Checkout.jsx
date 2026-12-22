@@ -6,7 +6,7 @@ import { commerceApi } from '../api/commerceApi';
 import { useOrderCreate } from '../hooks/useOrders';
 import { useTenantContract } from '../hooks/useTenantContract';
 import { authApi } from '../../user/api/authApi';
-import { api } from '../../../app/http/axiosInstance';
+import { paymentApi } from '../../payment/api/paymentApi';
 import {
   checkCart,
   checkoutStatus,
@@ -62,28 +62,6 @@ const PAYMENT_OPTIONS = [
     available: true,
   },
 ];
-
-async function prepareEasyPay(orderId, provider) {
-  try {
-    const res = await api.post('/payments/prepare', {
-      serviceGoodsId: ORDER_SERVICE_GOODS_ID,
-      orderId,
-      provider,
-    });
-    const body = res?.data;
-    if (body?.success === false) {
-      throw new Error(body.message || '결제 준비에 실패했습니다.');
-    }
-    return body?.data ?? body;
-  } catch (e) {
-    const message =
-      e?.response?.data?.message ||
-      e?.response?.data?.error?.message ||
-      e?.message ||
-      '결제 준비에 실패했습니다.';
-    throw new Error(message);
-  }
-}
 
 export default function Checkout({
   inlineMode = false,
@@ -317,7 +295,11 @@ export default function Checkout({
         );
         return;
       }
-      const pay = await prepareEasyPay(order.orderId, payMethod.toUpperCase());
+      const pay = await paymentApi.prepare({
+        serviceGoodsId: ORDER_SERVICE_GOODS_ID,
+        orderId: order.orderId,
+        provider: payMethod.toUpperCase(),
+      });
       const url =
         pay?.redirectPcUrl || pay?.redirectMobileUrl || pay?.redirectAppUrl;
       if (!url)
@@ -377,6 +359,12 @@ export default function Checkout({
         setError(
           '이전 요청과 겹치거나 주문 내용이 변경되었습니다. 기존 주문 내역을 먼저 확인해 주세요.'
         );
+      } else if (
+        order?.orderId &&
+        ['PAYMENT_502', 'PAYMENT_409'].includes(e.errorCode)
+      ) {
+        setRecovery({ orderId: order.orderId, awaitingApproval: true });
+        setError(`주문 #${order.orderId} · ${e.message}`);
       } else if (order?.orderId) {
         setRecovery({ orderId: order.orderId, retryable: true });
         setError(

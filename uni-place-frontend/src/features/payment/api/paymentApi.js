@@ -1,6 +1,32 @@
 import { api } from '../../../app/http/axiosInstance';
+import { isPaymentGatewayError, toKoreanMessage } from '../../../app/http/errorMapper';
+
+function preparationError(response) {
+  const payload = response?.data ?? response;
+  const errorCode = isPaymentGatewayError(payload)
+    ? 'PAYMENT_502'
+    : payload?.errorCode ?? payload?.code;
+  const message = errorCode === 'PAYMENT_502'
+    ? toKoreanMessage({ errorCode })
+    : payload?.message || payload?.error?.message || '결제 준비에 실패했습니다.';
+  return Object.assign(new Error(message), { status: response?.status, errorCode });
+}
+
+async function prepare(path, body) {
+  let response;
+  try {
+    response = await api.post(path, body);
+  } catch (error) {
+    throw preparationError(error?.response ?? error);
+  }
+  if (response?.data?.success === false) throw preparationError(response);
+  return response?.data?.data ?? response?.data;
+}
 
 export const paymentApi = {
+  prepare: (body) => prepare('/payments/prepare', body),
+  prepareMonthlyBatch: (body) => prepare('/payments/prepare/monthly-batch', body),
+
   /** 내 결제 내역 목록 */
   getMyPayments: ({ targetType, year, month, page = 1, size = 10, signal } = {}) =>
     api.get('/payments/my', {
