@@ -1879,6 +1879,21 @@ test('registers adjusted rent and excludes a zero month from tenant checkout @co
     await expect(review).toContainText('2040-03');
     await expect(review).toContainText('71,000원');
     await expect(review).not.toContainText('2040-02');
+
+    let preparations = 0;
+    await tenant.route('**/api/payments/prepare/monthly-batch', route => {
+      preparations += 1;
+      return route.abort('failed');
+    });
+    const dialog = tenant.getByRole('dialog');
+    const confirm = dialog.getByRole('button', { name: '선택한 수단으로 결제' });
+    await confirm.click();
+    await expect(dialog.getByRole('alert')).toContainText('결제 내역을 먼저 확인해 주세요');
+    await expect(confirm).toHaveCount(0);
+    await dialog.getByRole('button', { name: '결제 상태 새로고침' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(rent.getByRole('checkbox')).not.toBeChecked();
+    expect(preparations).toBe(1);
   } finally {
     await tenant.close();
   }
