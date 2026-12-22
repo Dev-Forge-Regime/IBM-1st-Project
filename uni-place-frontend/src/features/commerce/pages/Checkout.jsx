@@ -6,7 +6,7 @@ import { commerceApi } from '../api/commerceApi';
 import { useOrderCreate } from '../hooks/useOrders';
 import { useTenantContract } from '../hooks/useTenantContract';
 import { authApi } from '../../user/api/authApi';
-import { paymentApi } from '../../payment/api/paymentApi';
+import { paymentApi, paymentRedirectUrl } from '../../payment/api/paymentApi';
 import {
   checkCart,
   checkoutStatus,
@@ -300,10 +300,7 @@ export default function Checkout({
         orderId: order.orderId,
         provider: payMethod.toUpperCase(),
       });
-      const url =
-        pay?.redirectPcUrl || pay?.redirectMobileUrl || pay?.redirectAppUrl;
-      if (!url)
-        throw new Error('선택한 결제수단의 결제 URL을 받지 못했습니다.');
+      const url = paymentRedirectUrl(pay);
       // The payment belongs to the confirmed order. A later cart edit belongs
       // to the next checkout and must never trigger an unconditional clear.
       let changed = false;

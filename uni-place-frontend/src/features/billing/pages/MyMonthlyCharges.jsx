@@ -5,6 +5,7 @@ import Modal from '../../../shared/components/Modal/Modal';
 import { formatMoney } from '../../../shared/utils/formatMoney';
 import { currentSeoulDate } from '../../../shared/utils/seoulMonth';
 import PaymentOptionPanel from '../../payment/components/PaymentOptionPanel';
+import { paymentRedirectUrl } from '../../payment/api/paymentApi';
 import { contractApi } from '../../contract/api/contractApi';
 import { billingApi } from '../api/billingApi';
 import { CHARGE_LABELS, classifyCharges } from '../monthlyChargeStatus';
@@ -60,10 +61,6 @@ const PAYMENT_OPTIONS = [
     available: true,
   },
 ];
-
-function hasText(value) {
-  return value !== null && value !== undefined && String(value).trim() !== '';
-}
 
 // Spring LocalDate values are calendar dates. Converting them to a browser time
 // can move the first of a month into the preceding month.
@@ -484,11 +481,7 @@ export default function MyMonthlyCharges({ focusContractId = null }) {
         checkout.chargeIds, provider.id.toUpperCase(), checkout.amount
       );
       if (activePayment.current !== request) return;
-      const openUrl = pay?.redirectPcUrl || pay?.redirectMobileUrl || pay?.redirectAppUrl;
-      if (!hasText(openUrl)) {
-        throw new Error('선택한 결제수단의 결제 URL을 가져오지 못했습니다.');
-      }
-      window.location.href = openUrl;
+      window.location.href = paymentRedirectUrl(pay);
     } catch (e) {
       if (activePayment.current !== request) return;
       if (e?.status === 409 && e.errorCode === 'PAYMENT_SELECTION_CHANGED') {

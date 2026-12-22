@@ -264,14 +264,24 @@ test('a changed price reloads the cart before a new confirmation', async () => {
   );
 });
 
-test('a failed preparation followed by a cancelled replay cannot double-charge or empty the cart', async () => {
+test('an explicit refusal followed by a cancelled replay cannot double-charge or empty the cart', async () => {
   commerceApi.createOrder
     .mockResolvedValueOnce(ordered)
     .mockResolvedValueOnce({ ...ordered, orderSt: 'cancelled' });
-  api.post.mockRejectedValue(new Error('offline'));
+  api.post.mockRejectedValueOnce({
+    response: {
+      status: 400,
+      data: {
+        errorCode: 'PAYMENT_400_3',
+        message: '결제 대상 정보가 올바르지 않습니다.',
+      },
+    },
+  });
   mount();
   await pay();
-  await screen.findByRole('alert');
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    '결제 대상 정보가 올바르지 않습니다.'
+  );
   await pay();
   await waitFor(() =>
     expect(screen.getByRole('alert')).toHaveTextContent('취소')
@@ -522,28 +532,84 @@ test('the combined delivery description is limited to the server field length', 
 });
 
 test.each([
-  { errorCode: 'PAYMENT_502', message: '민감한 응답 내용' },
-  { message: 'PG[TOSS/TEST] 민감한 응답 내용' },
+  {
+    source: 'gateway',
+    error: {
+      response: {
+        status: 502,
+        data: { errorCode: 'PAYMENT_502', message: '민감한 응답 내용' },
+      },
+    },
+  },
+  {
+    source: 'legacy gateway',
+    error: {
+      response: {
+        status: 502,
+        data: { message: 'PG[TOSS/TEST] 민감한 응답 내용' },
+      },
+    },
+  },
+  {
+    source: 'network',
+    error: { code: 'ERR_NETWORK', message: '민감한 응답 내용' },
+  },
+  {
+    source: 'timeout',
+    error: { code: 'ECONNABORTED', message: '민감한 응답 내용' },
+  },
+  {
+    source: 'gateway timeout',
+    error: { response: { status: 504, data: { message: '민감한 응답 내용' } } },
+  },
+  { source: 'missing redirect', data: { paymentId: 41 } },
+  { source: 'blank redirect', data: { paymentId: 41, redirectPcUrl: '  ' } },
+  { source: 'invalid redirect', data: { paymentId: 41, redirectPcUrl: 'https://' } },
+  { source: 'non-payment scheme', data: { paymentId: 41, redirectAppUrl: 'data:text/plain,test' } },
 ])(
-  'a gateway error hides diagnostics and routes the user to the existing order',
-  async (data) => {
-    api.post.mockRejectedValueOnce({ response: { status: 502, data } });
+  'an uncertain payment ($source) hides diagnostics and routes the user to the existing order',
+  async ({ error, data }) => {
+    if (error) api.post.mockRejectedValueOnce(error);
+    else api.post.mockResolvedValueOnce({ data: { success: true, data } });
     mount();
     await pay();
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('결제 내역');
+    expect(alert).toHaveTextContent(
+      '결제사 처리 결과를 확인하지 못했습니다. 결제 내역을 먼저 확인해 주세요.'
+    );
     expect(alert).not.toHaveTextContent(/PG\[|민감한|다시 시도/);
     expect(
       screen.getByRole('button', { name: /결제 옵션 선택창/ })
     ).toBeDisabled();
+    expect(screen.getByRole('button', { name: /결제하기/ })).toBeDisabled();
     expect(screen.queryByText('새 주문 시작')).toBeNull();
     fireEvent.click(screen.getByText('주문 상세 확인'));
     expect(go).toHaveBeenCalledWith('/commerce/orders/77', undefined);
+    expect(commerceApi.createOrder).toHaveBeenCalledOnce();
     expect(api.post).toHaveBeenCalledOnce();
     expect(commerceApi.clearCart).not.toHaveBeenCalled();
     expect(commerceApi.cancelOrder).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe('');
   }
 );
+
+test('a blank PC redirect falls back to the mobile payment page', async () => {
+  api.post.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: {
+        paymentId: 41,
+        redirectPcUrl: '  ',
+        redirectMobileUrl: '#mobile',
+      },
+    },
+  });
+  mount();
+  await pay();
+  await waitFor(() => expect(window.location.hash).toBe('#mobile'));
+  expect(api.post).toHaveBeenCalledOnce();
+  expect(commerceApi.clearCart).toHaveBeenCalledExactlyOnceWith('shown-cart');
+});
 
 test('an unrelated preparation message remains visible', async () => {
   api.post.mockRejectedValueOnce({
