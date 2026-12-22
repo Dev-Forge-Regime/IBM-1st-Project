@@ -1,7 +1,6 @@
 package org.myweb.uniplace.domain.support.application;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.myweb.uniplace.domain.commoncode.repository.CommonCodeRepository;
 import org.myweb.uniplace.domain.notification.application.NotificationService;
 import org.myweb.uniplace.domain.notification.domain.enums.NotificationType;
@@ -23,7 +22,6 @@ import java.util.List;
 import java.util.ArrayList;
 import org.myweb.uniplace.domain.file.repository.UploadFileRepository;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 @Transactional
@@ -111,16 +109,9 @@ public class QnaServiceImpl implements QnaService {
                 .build();
         Qna saved = qnaRepository.save(qna);
 
-        // QnA 질문 접수 → 어드민 알림
-        try {
-            notificationService.notifyAdmins(
-                NotificationType.QNA_NEW.name(),
-                "새 QnA 질문이 접수되었습니다. qnaId=" + saved.getQnaId() + ", userId=" + userId,
-                userId, TargetType.support, null, "/admin/support/qna/" + saved.getQnaId()
-            );
-        } catch (Exception e) {
-            log.warn("[QNA][NOTIFY][ADMIN] qnaId={} reason={}", saved.getQnaId(), e.getMessage());
-        }
+        notificationService.notifyAdmins(NotificationType.QNA_NEW.name(),
+                "새 1:1 문의가 접수되었습니다.", null, TargetType.support, saved.getQnaId(),
+                "/admin/support/qna/" + saved.getQnaId());
 
         return QnaResponse.from(saved);
     }
@@ -182,17 +173,8 @@ public class QnaServiceImpl implements QnaService {
 
         Qna saved = qnaRepository.save(answer);
 
-        // QnA 답변 등록 → 질문자 알림
-        try {
-            notificationService.notifyUser(
-                question.getUserId(),
-                NotificationType.QNA_ANSWERED.name(),
-                "문의하신 QnA에 답변이 등록되었습니다.",
-                adminUserId, TargetType.support, null, "/support/qna/" + qnaId
-            );
-        } catch (Exception e) {
-            log.warn("[QNA][NOTIFY] answered qnaId={} reason={}", qnaId, e.getMessage());
-        }
+        notificationService.notifyUser(question.getUserId(), NotificationType.QNA_ANSWERED.name(),
+                "1:1 문의에 답변이 등록되었습니다.", null, TargetType.support, qnaId, "/support/qna/" + qnaId);
 
         return QnaResponse.from(saved);
     }

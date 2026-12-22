@@ -115,6 +115,9 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/faqs").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.PUT, "/faqs/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.DELETE, "/faqs/**").hasRole("ADMIN")
+                .requestMatchers("/notifications", "/notifications/**")
+                        .access((authentication, context) ->
+                                new AuthorizationDecision(supportAccess.currentMember(authentication.get().getPrincipal())))
                 .requestMatchers("/qna/all", "/qna/*/answer", "/qna/*/status",
                         "/complains/*/status", "/complains/*/reply")
                         .access((authentication, context) ->

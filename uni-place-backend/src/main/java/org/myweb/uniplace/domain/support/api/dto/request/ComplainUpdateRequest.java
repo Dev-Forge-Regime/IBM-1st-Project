@@ -14,4 +14,5 @@ public class ComplainUpdateRequest {
     private String compCtnt;
 
     private ComplainStatus compSt;
+    private ComplainStatus expectedCompSt;
 }

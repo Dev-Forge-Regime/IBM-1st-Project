@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { supportApi } from '../api/supportApi';
 import SupportAttachments from '../components/SupportAttachments';
 import withSupportSession from '../components/withSupportSession';
 import styles from './Support.module.css';
+
+const REPLY_LIMIT = 2000;
 
 const STATUS_MAP = {
   received: '접수완료',
@@ -31,22 +33,18 @@ function ComplainDetail({ role, user }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // 상태 변경
-  const [statusValue, setStatusValue] = useState('received');
-  const [statusSubmitting, setStatusSubmitting] = useState(false);
-
-  // 관리자 답변
-  const [replyCtnt, setReplyCtnt] = useState('');
-  const [replySubmitting, setReplySubmitting] = useState(false);
+  const [statusDraft, setStatusDraft] = useState(null);
+  const [replyDraft, setReplyDraft] = useState(null);
+  const [pending, setPending] = useState(null);
+  const [feedback, setFeedback] = useState(null);
+  const activeRequest = useRef(null);
+  useEffect(() => () => activeRequest.current?.abort(), []);
 
   const isAdmin = role === 'admin';
   const isTenant = role === 'tenant';
   const isOwner = isTenant && data?.userId === user?.userId;
   const canEdit = isAdmin || isOwner;
   const canDelete = isAdmin || isOwner;
-
-  // replyCk가 'Y'이면 이미 답변이 있는 상태
-  const hasReply = data?.replyCk === 'Y';
 
   useEffect(() => {
     const request = new AbortController();
@@ -56,9 +54,6 @@ function ComplainDetail({ role, user }) {
         const res = await supportApi.getComplainDetail(id, signal);
         if (signal.aborted) return;
         setData(res);
-        setStatusValue(res?.compSt ?? 'received');
-        // 기존 답변 내용이 있으면 입력창에 채워두기
-        if (res?.replyCtnt) setReplyCtnt(res.replyCtnt);
       } catch (err) {
         if (signal.aborted) return;
         if (Number(err?.status) === 404) {
@@ -95,47 +90,133 @@ function ComplainDetail({ role, user }) {
     }
   };
 
-  const handleUpdateStatus = async () => {
-    if (!isAdmin) return;
-    setStatusSubmitting(true);
+  const statusValue = statusDraft ?? data.compSt;
+  const savedReply = data.replyCk === 'Y' ? (data.replyCtnt?.trim() ?? '') : '';
+  const hasReply = Boolean(savedReply);
+  const replyCtnt = replyDraft ?? savedReply;
+  const tooLong = replyCtnt.length > REPLY_LIMIT;
+  const busy = pending !== null;
+  const needsRefresh = Boolean(feedback?.refresh);
+  const canSaveStatus = !busy && !needsRefresh && statusValue !== data.compSt;
+  const canSaveReply =
+    !busy &&
+    !needsRefresh &&
+    !tooLong &&
+    replyCtnt.trim() !== '' &&
+    replyCtnt.trim() !== savedReply;
+
+  // Both edits depend on the last confirmed status. An outdated draft must
+  // be reviewed against the latest answer before another write.
+  const handleAction = async (action) => {
+    if (!isAdmin || activeRequest.current) return;
+    if (action === 'reply' && !canSaveReply) return;
+    if (action === 'status' && !canSaveStatus) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const { signal } = controller;
+    const target = action === 'refresh' ? feedback.target : action;
+    setPending(action);
+    if (action !== 'refresh') setFeedback(null);
     try {
-      const updated = await supportApi.updateComplainStatus(id, statusValue);
-      setData((prev) => ({
-        ...prev,
-        ...(updated ?? {}),
-        compSt: updated?.compSt ?? statusValue,
-      }));
-      alert('민원 처리상태가 변경되었습니다.');
+      let updated;
+      let message;
+      if (action === 'refresh') {
+        updated = await supportApi.getComplainDetail(id, signal);
+        message =
+          '최신 답변과 처리상태를 불러왔습니다. 변경 내용을 확인해 주세요.';
+      } else if (action === 'status') {
+        updated = await supportApi.updateComplainStatus(id, statusValue, {
+          expectedCompSt: data.compSt,
+          signal,
+        });
+        message = '민원 처리상태가 변경되었습니다.';
+      } else {
+        updated = await supportApi.createComplainReply(
+          id,
+          {
+            replyCtnt: replyCtnt.trim(),
+            compSt: statusValue,
+            expectedCompSt: data.compSt,
+            expectedReplyCtnt: data.replyCtnt ?? '',
+          },
+          signal
+        );
+        message = hasReply
+          ? '답변이 수정되었습니다.'
+          : '답변이 등록되었습니다.';
+      }
+      if (signal.aborted) return;
+      if (
+        updated?.compId !== data.compId ||
+        !updated?.compSt ||
+        (action === 'reply' &&
+          (updated.replyCk !== 'Y' || !updated.replyCtnt?.trim()))
+      )
+        throw new Error('Incomplete complaint response');
+      setData(updated);
+      setStatusDraft(null);
+      if (action === 'reply') setReplyDraft(null);
+      if (
+        action === 'status' &&
+        replyDraft !== null &&
+        updated.replyCtnt !== data.replyCtnt
+      ) {
+        // A concurrent answer can arrive with a successful status-only change.
+        setFeedback({
+          target,
+          refresh: true,
+          error: true,
+          message:
+            '처리상태를 변경했습니다. 다른 담당자가 수정한 최신 답변을 확인해 주세요.',
+        });
+      } else {
+        setFeedback({ target, message });
+      }
     } catch (e) {
-      alert(e.message || '민원 상태 변경에 실패했습니다.');
+      if (signal.aborted) return;
+      if ([401, 403, 404].includes(e.status)) {
+        setError('민원을 찾을 수 없거나 처리할 권한이 없습니다.');
+        return;
+      }
+      if (e.status === 409 || e.errorCode === 'COMPLAIN_CHANGED') {
+        setFeedback({
+          target,
+          refresh: true,
+          error: true,
+          message:
+            '다른 관리자가 민원을 변경했습니다. 최신 답변과 처리상태를 확인해 주세요.',
+        });
+      } else {
+        setFeedback({
+          target,
+          refresh: action === 'refresh',
+          error: true,
+          message:
+            action === 'refresh'
+              ? '최신 내용을 불러오지 못했습니다. 다시 시도해 주세요.'
+              : '저장 결과를 확인하지 못했습니다. 다시 시도해 주세요.',
+        });
+      }
     } finally {
-      setStatusSubmitting(false);
+      activeRequest.current = null;
+      if (!signal.aborted) setPending(null);
     }
   };
 
-  /** 관리자 답변 등록 / 수정 */
-  const handleCreateReply = async () => {
-    if (!replyCtnt.trim()) return alert('답변 내용을 입력해주세요.');
-    setReplySubmitting(true);
-    try {
-      const updated = await supportApi.createComplainReply(id, {
-        replyCtnt,
-        compSt: data.compSt,
-      });
-      setData((prev) => ({
-        ...prev,
-        ...(updated ?? {}),
-        replyCk: 'Y',
-        replyCtnt: updated?.replyCtnt ?? replyCtnt,
-        compSt: updated?.compSt ?? data.compSt,
-      }));
-      alert('답변이 등록되었습니다.');
-    } catch (e) {
-      alert(e.message || '답변 등록에 실패했습니다.');
-    } finally {
-      setReplySubmitting(false);
-    }
-  };
+  const result = feedback && (
+    <>
+      <p role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>
+      {needsRefresh && (
+        <button
+          className={styles.pageBtn}
+          onClick={() => handleAction('refresh')}
+          disabled={busy}
+        >
+          {pending === 'refresh' ? '불러오는 중...' : '최신 내용 확인'}
+        </button>
+      )}
+    </>
+  );
 
   return (
     <div className={styles.container}>
@@ -231,9 +312,13 @@ function ComplainDetail({ role, user }) {
                 <>
                   <select
                     className={styles.formSelect}
+                    aria-label="처리상태"
                     value={statusValue}
-                    onChange={(e) => setStatusValue(e.target.value)}
-                    disabled={statusSubmitting}
+                    onChange={(e) => {
+                      setStatusDraft(e.target.value);
+                      setFeedback(null);
+                    }}
+                    disabled={busy || needsRefresh}
                     style={{ maxWidth: 180 }}
                   >
                     <option value="received">접수완료</option>
@@ -242,23 +327,29 @@ function ComplainDetail({ role, user }) {
                   </select>
                   <button
                     className={styles.buttonPrimary}
-                    onClick={handleUpdateStatus}
-                    disabled={statusSubmitting}
+                    onClick={() => handleAction('status')}
+                    disabled={!canSaveStatus}
                   >
-                    {statusSubmitting ? '변경 중...' : '처리상태 변경'}
+                    {pending === 'status' ? '변경 중...' : '처리상태 변경'}
                   </button>
                 </>
               )}
             </div>
+            {feedback?.target === 'status' && result}
             <div style={{ marginTop: 16, display: 'flex', gap: 8 }}>
               <button
                 className={styles.buttonPrimary}
+                disabled={busy}
                 onClick={() => navigate(`/support/complain/edit/${id}`)}
               >
                 수정
               </button>
               {canDelete && (
-                <button className={styles.pageBtn} onClick={handleDelete}>
+                <button
+                  className={styles.pageBtn}
+                  onClick={handleDelete}
+                  disabled={busy}
+                >
                   삭제
                 </button>
               )}
@@ -268,7 +359,7 @@ function ComplainDetail({ role, user }) {
       </div>
 
       {/* ── 관리자 답변 표시 (replyCk=Y이고 내용 있을 때) ── */}
-      {hasReply && data.replyCtnt && (
+      {hasReply && (
         <div
           className={styles.card}
           style={{
@@ -325,6 +416,7 @@ function ComplainDetail({ role, user }) {
               lineHeight: 1.8,
               color: 'var(--muted)',
               whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
             }}
           >
             {data.replyCtnt}
@@ -346,23 +438,48 @@ function ComplainDetail({ role, user }) {
             {hasReply ? '✏️ 답변 수정' : '💬 답변 등록'}
           </h3>
 
-          <label className={styles.formLabel}>답변 내용</label>
+          <label className={styles.formLabel} htmlFor="complaint-reply">
+            답변 내용
+          </label>
           <textarea
+            id="complaint-reply"
+            aria-describedby="reply-limit"
+            aria-invalid={tooLong}
             className={styles.formTextarea}
             placeholder="입주민에게 전달할 답변 내용을 입력하세요."
             value={replyCtnt}
-            onChange={(e) => setReplyCtnt(e.target.value)}
-            disabled={replySubmitting}
+            onChange={(e) => {
+              setReplyDraft(
+                e.target.value === savedReply ? null : e.target.value
+              );
+              if (!needsRefresh) setFeedback(null);
+            }}
+            disabled={busy}
             style={{ minHeight: 120 }}
           />
 
+          <div id="reply-limit" style={{ fontSize: 13, marginTop: 6 }}>
+            {replyCtnt.length.toLocaleString('ko-KR')} /{' '}
+            {REPLY_LIMIT.toLocaleString('ko-KR')}자
+            {tooLong && (
+              <span role="alert">
+                {' '}
+                답변은 {REPLY_LIMIT.toLocaleString('ko-KR')}자 이내로 입력해
+                주세요.
+              </span>
+            )}
+          </div>
+          {canSaveStatus && (
+            <p>답변과 함께 ‘{STATUS_MAP[statusValue]}’ 상태로 저장합니다.</p>
+          )}
+          {feedback?.target === 'reply' && result}
           <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
             <button
               className={styles.buttonPrimary}
-              onClick={handleCreateReply}
-              disabled={replySubmitting}
+              onClick={() => handleAction('reply')}
+              disabled={!canSaveReply}
             >
-              {replySubmitting
+              {pending === 'reply'
                 ? '등록 중...'
                 : hasReply
                   ? '답변 수정'
