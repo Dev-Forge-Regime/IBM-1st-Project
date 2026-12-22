@@ -54,7 +54,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   contractApi.myContracts.mockResolvedValue([contract(1)]);
   vi.spyOn(billingApi, 'listByContract').mockResolvedValue([charge(1, '01', 31000)]);
-  api.post.mockResolvedValue({ data: { success: true, data: { redirectPcUrl: '#monthly-checkout' } } });
+  api.post.mockResolvedValue({ data: { success: true, data: { redirectPcUrl: window.location.origin + '/#monthly-checkout' } } });
 });
 
 afterEach(() => {
@@ -495,7 +495,7 @@ test('a late preparation response cannot redirect after leaving the page', async
   await select();
   fireEvent.click(openCheckout().getByText('선택한 수단으로 결제'));
   view.unmount();
-  await act(async () => finish({ data: { data: { redirectMobileUrl: '#stale' } } }));
+  await act(async () => finish({ data: { data: { redirectMobileUrl: window.location.origin + '/#stale' } } }));
   expect(window.location.hash).toBe('');
 });
 
@@ -533,9 +533,9 @@ test.each([
   expect(window.location.hash).toBe('');
 });
 
-test.each(['   ', 'not a URL', 42])('an unusable PC redirect (%j) falls back to mobile', async (redirectPcUrl) => {
+test.each(['   ', 'not a URL', '#', '#placeholder', 42])('an unusable PC redirect (%j) falls back to mobile', async (redirectPcUrl) => {
   api.post.mockResolvedValueOnce({
-    data: { success: true, data: { redirectPcUrl, redirectMobileUrl: ' #mobile ' } },
+    data: { success: true, data: { redirectPcUrl, redirectMobileUrl: ' ' + window.location.origin + '/#mobile ' } },
   });
   showPage();
   await select();

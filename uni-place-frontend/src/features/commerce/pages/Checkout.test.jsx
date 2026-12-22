@@ -96,7 +96,7 @@ beforeEach(() => {
   commerceApi.createOrder.mockResolvedValue(ordered);
   authApi.me.mockResolvedValue({ userNm: '김주문', userTel: '01012341234' });
   api.post.mockResolvedValue({
-    data: { success: true, data: { paymentId: 41, redirectPcUrl: '#gateway' } },
+    data: { success: true, data: { paymentId: 41, redirectPcUrl: window.location.origin + '/#gateway' } },
   });
 });
 afterEach(() => {
@@ -562,6 +562,11 @@ test.each([
     source: 'gateway timeout',
     error: { response: { status: 504, data: { message: '민감한 응답 내용' } } },
   },
+  {
+    source: 'proxy response',
+    error: { response: { status: 502, data: { message: 'Bad Gateway' } } },
+  },
+  { source: 'placeholder', data: { paymentId: 41, redirectPcUrl: '#' } },
   { source: 'missing redirect', data: { paymentId: 41 } },
   { source: 'blank redirect', data: { paymentId: 41, redirectPcUrl: '  ' } },
   { source: 'invalid redirect', data: { paymentId: 41, redirectPcUrl: 'https://' } },
@@ -577,7 +582,7 @@ test.each([
     expect(alert).toHaveTextContent(
       '결제사 처리 결과를 확인하지 못했습니다. 결제 내역을 먼저 확인해 주세요.'
     );
-    expect(alert).not.toHaveTextContent(/PG\[|민감한|다시 시도/);
+    expect(alert).not.toHaveTextContent(/PG\[|민감한|Bad Gateway|다시 시도/);
     expect(
       screen.getByRole('button', { name: /결제 옵션 선택창/ })
     ).toBeDisabled();
@@ -600,7 +605,7 @@ test('a blank PC redirect falls back to the mobile payment page', async () => {
       data: {
         paymentId: 41,
         redirectPcUrl: '  ',
-        redirectMobileUrl: '#mobile',
+        redirectMobileUrl: window.location.origin + '/#mobile',
       },
     },
   });
@@ -613,7 +618,7 @@ test('a blank PC redirect falls back to the mobile payment page', async () => {
 
 test('an unrelated preparation message remains visible', async () => {
   api.post.mockRejectedValueOnce({
-    response: { status: 502, data: { message: '결제 준비 확인' } },
+    response: { status: 400, data: { message: '결제 준비 확인' } },
   });
   mount();
   await pay();
