@@ -2,8 +2,9 @@ import { api } from '../../../app/http/axiosInstance';
 import { isPaymentGatewayError, toKoreanMessage } from '../../../app/http/errorMapper';
 
 function preparationError(response) {
-  const payload = response?.data ?? response;
-  const errorCode = isPaymentGatewayError(payload)
+  const payload = response?.data;
+  const uncertain = !response || [408, 502, 504].includes(response.status) || isPaymentGatewayError(payload);
+  const errorCode = uncertain
     ? 'PAYMENT_502'
     : payload?.errorCode ?? payload?.code;
   const message = errorCode === 'PAYMENT_502'
@@ -12,12 +13,30 @@ function preparationError(response) {
   return Object.assign(new Error(message), { status: response?.status, errorCode });
 }
 
+const PAYMENT_PROTOCOLS = new Set(['https:', 'http:', 'kakaotalk:', 'kakaopay:', 'naverpay:', 'supertoss:', 'app:']);
+
+export function paymentRedirectUrl(payment) {
+  const urls = [payment?.redirectPcUrl, payment?.redirectMobileUrl, payment?.redirectAppUrl];
+  for (const value of urls) {
+    if (typeof value !== 'string') continue;
+    const url = value.trim();
+    if (!url.includes('://')) continue;
+    try {
+      const target = new URL(url);
+      if (target.hostname && PAYMENT_PROTOCOLS.has(target.protocol)) return url;
+    } catch {
+      // Try the next address supplied by the provider.
+    }
+  }
+  throw preparationError();
+}
+
 async function prepare(path, body) {
   let response;
   try {
     response = await api.post(path, body);
   } catch (error) {
-    throw preparationError(error?.response ?? error);
+    throw preparationError(error?.response);
   }
   if (response?.data?.success === false) throw preparationError(response);
   return response?.data?.data ?? response?.data;

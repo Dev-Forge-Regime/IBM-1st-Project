@@ -7,7 +7,7 @@ query changes.
 
 ```bash
 base=$(mktemp -d)
-git -C .. archive 0779869b uni-place-backend | tar -x -C "$base"
+git -C .. archive 90d9a53f uni-place-backend | tar -x -C "$base"
 (cd "$base/uni-place-backend" && bash gradlew --max-workers=2 bootJar)
 bash gradlew --max-workers=2 bootJar
 bash benchmarks/property/compare.sh "$base"/uni-place-backend/build/libs/*SNAPSHOT.jar build/libs/*SNAPSHOT.jar
@@ -46,7 +46,7 @@ Run the database regression tests independently with Docker available.
 bash gradlew test --tests '*SpaceBookingMySqlTest' --tests '*BuildingListingMySqlTest'
 ```
 
-## Local comparison with 0779869b
+## Local comparison with 90d9a53f
 
 The same Spring Boot 4.2.0 and JDK 21 applications ran against MySQL 8.4.13 on a
 four-core Linux quota. All 4,096 measured responses matched their checked reference.

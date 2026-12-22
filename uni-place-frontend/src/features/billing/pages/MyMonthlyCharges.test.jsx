@@ -54,7 +54,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   contractApi.myContracts.mockResolvedValue([contract(1)]);
   vi.spyOn(billingApi, 'listByContract').mockResolvedValue([charge(1, '01', 31000)]);
-  api.post.mockResolvedValue({ data: { success: true, data: { redirectPcUrl: '#monthly-checkout' } } });
+  api.post.mockResolvedValue({ data: { success: true, data: { redirectPcUrl: window.location.origin + '/#monthly-checkout' } } });
 });
 
 afterEach(() => {
@@ -495,7 +495,7 @@ test('a late preparation response cannot redirect after leaving the page', async
   await select();
   fireEvent.click(openCheckout().getByText('선택한 수단으로 결제'));
   view.unmount();
-  await act(async () => finish({ data: { data: { redirectMobileUrl: '#stale' } } }));
+  await act(async () => finish({ data: { data: { redirectMobileUrl: window.location.origin + '/#stale' } } }));
   expect(window.location.hash).toBe('');
 });
 
@@ -506,22 +506,55 @@ test('the legacy two-argument call still omits the expected price', async () => 
   });
 });
 
-test.each(['http', 'envelope'])('a gateway failure (%s) masks provider details until the charges are refreshed', async (source) => {
-  const data = { success: false, errorCode: 'PAYMENT_502', message: 'PG[KAKAO/TEST] 비공개 응답' };
-  if (source === 'http') api.post.mockRejectedValueOnce({ response: { status: 502, data } });
+const gatewayError = { success: false, errorCode: 'PAYMENT_502', message: 'PG[KAKAO/TEST] 비공개 응답' };
+test.each([
+  { source: 'http', error: { response: { status: 502, data: gatewayError } } },
+  { source: 'envelope', data: gatewayError },
+  { source: 'network', error: { code: 'ERR_NETWORK', message: '비공개 응답' } },
+  { source: 'timeout', error: { code: 'ECONNABORTED', message: '비공개 응답' } },
+  { source: 'request timeout', error: { response: { status: 408, data: { message: '비공개 응답' } } } },
+  { source: 'invalid response', error: { response: { status: 502, data: '<html>비공개 응답</html>' } } },
+  { source: 'missing redirect', data: { success: true, data: { paymentId: 41 } } },
+])('an uncertain payment ($source) masks details until the charges are refreshed', async ({ source, error, data }) => {
+  if (error) api.post.mockRejectedValueOnce(error);
   else api.post.mockResolvedValueOnce({ data });
   showPage();
   await select();
   const dialog = openCheckout();
   fireEvent.click(dialog.getByText('선택한 수단으로 결제'));
   const alert = await dialog.findByRole('alert');
-  expect(alert).toHaveTextContent('결제 내역');
+  expect(alert).toHaveTextContent('결제사 처리 결과를 확인하지 못했습니다. 결제 내역을 먼저 확인해 주세요.');
   expect(alert).not.toHaveTextContent(/PG\[|비공개|다시 시도/);
   expect(dialog.queryByText('선택한 수단으로 결제')).toBeNull();
   fireEvent.click(source === 'http' ? dialog.getByText('결제 상태 새로고침') : dialog.getByLabelText('닫기'));
   expect(await screen.findByLabelText('가온 101호 월세 선택')).not.toBeChecked();
+  expect(billingApi.listByContract).toHaveBeenCalledTimes(2);
   expect(api.post).toHaveBeenCalledOnce();
   expect(window.location.hash).toBe('');
+});
+
+test.each(['   ', 'not a URL', '#', '#placeholder', 42])('an unusable PC redirect (%j) falls back to mobile', async (redirectPcUrl) => {
+  api.post.mockResolvedValueOnce({
+    data: { success: true, data: { redirectPcUrl, redirectMobileUrl: ' ' + window.location.origin + '/#mobile ' } },
+  });
+  showPage();
+  await select();
+  fireEvent.click(openCheckout().getByText('선택한 수단으로 결제'));
+  await waitFor(() => expect(window.location.hash).toBe('#mobile'));
+  expect(api.post).toHaveBeenCalledOnce();
+});
+
+test('an explicit refusal keeps the payment options available', async () => {
+  api.post.mockRejectedValueOnce({
+    response: { status: 400, data: { errorCode: 'PAYMENT_400_3', message: '결제 대상 정보가 올바르지 않습니다.' } },
+  });
+  showPage();
+  await select();
+  const dialog = openCheckout();
+  fireEvent.click(dialog.getByText('선택한 수단으로 결제'));
+  expect(await dialog.findByRole('alert')).toHaveTextContent('결제 대상 정보가 올바르지 않습니다.');
+  expect(dialog.getByText('선택한 수단으로 결제')).toBeEnabled();
+  expect(api.post).toHaveBeenCalledOnce();
 });
 
 test.each([

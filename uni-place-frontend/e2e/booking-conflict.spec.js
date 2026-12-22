@@ -1749,7 +1749,7 @@ test('recovers a lost checkout response and cancels the single unpaid order @con
   // Do not contact a payment provider from the browser test.
   await page.route('**/api/payments/prepare', route => {
     preparations.push(route.request().postDataJSON());
-    return route.fulfill({ status: 502, json: { success: false, message: '결제 준비 확인' } });
+    return route.fulfill({ status: 502, json: { message: 'Bad Gateway' } });
   });
   const checkout = async () => {
     await expect(page.locator('input[name=name]')).toHaveValue('booking-cart');
@@ -1767,7 +1767,9 @@ test('recovers a lost checkout response and cancels the single unpaid order @con
   expect(preparations).toHaveLength(0);
   await page.reload();
   await checkout();
-  await expect(page.getByRole('alert')).toContainText('결제 준비 확인');
+  await expect(page.getByRole('alert')).toContainText('결제 내역을 먼저 확인해 주세요');
+  await expect(page.getByRole('alert')).not.toContainText('Bad Gateway');
+  await expect(page.getByRole('button', { name: /결제하기/ })).toBeDisabled();
   expect(attempts).toHaveLength(2);
   expect(attempts[0].idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
   expect(attempts[0].expectedTotalPrice).toBe(7000);
@@ -1879,6 +1881,21 @@ test('registers adjusted rent and excludes a zero month from tenant checkout @co
     await expect(review).toContainText('2040-03');
     await expect(review).toContainText('71,000원');
     await expect(review).not.toContainText('2040-02');
+
+    let preparations = 0;
+    await tenant.route('**/api/payments/prepare/monthly-batch', route => {
+      preparations += 1;
+      return route.abort('failed');
+    });
+    const dialog = tenant.getByRole('dialog');
+    const confirm = dialog.getByRole('button', { name: '선택한 수단으로 결제' });
+    await confirm.click();
+    await expect(dialog.getByRole('alert')).toContainText('결제 내역을 먼저 확인해 주세요');
+    await expect(confirm).toHaveCount(0);
+    await dialog.getByRole('button', { name: '결제 상태 새로고침' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(rent.getByRole('checkbox')).not.toBeChecked();
+    expect(preparations).toBe(1);
   } finally {
     await tenant.close();
   }

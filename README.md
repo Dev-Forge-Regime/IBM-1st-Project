@@ -16,10 +16,11 @@
 [본체 #90](https://github.com/Dev-Forge-Regime/IBM-1st-Project/pull/90)과 [AI #19](https://github.com/Dev-Forge-Regime/uniplace-ai/pull/19)를 함께 검증했다. 아래 항목은 합성 계정과 로컬 데이터로 재현할 수 있다.
 
 - **민원 답변** · 관리자가 선택한 처리상태와 답변을 함께 저장한다. 응답이 끊겨 같은 답변을 다시 보내도 이용자 알림은 한 건이다. 다른 담당자의 변경과 충돌하면 작성 중인 초안을 보존하고 최신 답변을 확인할 수 있다. [화면 검사](uni-place-frontend/src/features/support/pages/ComplainDetail.test.jsx)
+- **결제 준비** · 응답이 끊기거나 사용할 결제 주소가 없으면 장바구니를 유지하고 주문 상세로 안내한다. 월세 화면에서는 결제 상태를 새로고친 뒤 청구 항목을 다시 선택한다. [주문 검사](uni-place-frontend/src/features/commerce/pages/Checkout.test.jsx) · [월세 검사](uni-place-frontend/src/features/billing/pages/MyMonthlyCharges.test.jsx)
 - **결제 오류** · 결제사 오류 본문과 승인 키를 로그나 챗봇에 전달하지 않는다. 승인 여부가 불확실하면 주문 상세나 월세 청구 내역에서 상태를 먼저 확인한다. [합성 결제사 검사](uni-place-backend/src/test/java/org/myweb/uniplace/domain/payment/application/PaymentErrorPrivacyTest.java)
 - **민원 알림** · 접수 내용이 저장된 뒤 활성 관리자에게만 알린다. 일부 알림이 저장되지 않으면 모두 취소하고 재시도한다. 일반 문의를 긴급 신고로 수정하면 한 번 더 알린다. [MySQL 검사](uni-place-backend/src/test/java/org/myweb/uniplace/domain/support/application/ComplaintDeliveryMySqlTest.java) · [V34 적용과 복구 절차](uni-place-backend/scripts/COMPLAINT_DELIVERY.md)
 - **문의 사진과 알림** · 1:1 문의 알림에 작성자 정보가 표시되지 않는다. 글 작성자와 현재 관리자만 사진을 열 수 있다. 사진 업로드가 실패해도 작성한 글은 하나만 남는다. [권한 검사](uni-place-backend/src/test/java/org/myweb/uniplace/domain/support/SupportPrivacyMySqlTest.java)
-- **결제와 재고** · 결제 준비 응답이 끊긴 뒤 같은 주문을 다시 확인하고 취소하면 재고가 복구된다. 월 청구에서 납부액이 0원인 항목은 결제 대상에서 빠진다. [브라우저 시나리오](uni-place-frontend/e2e/booking-conflict.spec.js)
+- **결제와 재고** · 주문 생성 응답이 끊겨도 같은 주문을 다시 확인할 수 있다. 미결제 주문을 취소하면 재고가 복구된다. 월 청구에서 납부액이 0원인 항목은 결제 대상에서 빠진다. [브라우저 시나리오](uni-place-frontend/e2e/booking-conflict.spec.js)
 - **리뷰** · 실제 입주한 방을 선택해 리뷰를 작성하거나, 이미 작성한 리뷰를 바로 열 수 있다. [화면 코드](uni-place-frontend/src/features/review)
 - **서비스 연동** · Spring이 보낸 JSON을 FastAPI가 처리하고 그 결과를 Spring이 다시 읽는다. 민원 긴급도 분류를 포함해 호환 모드별로 19건을 검사했다. [API 계약 검사](uni-place-backend/src/test/java/org/myweb/uniplace/domain/ai/application/gateway/AiWireContractTest.java)
 
@@ -185,14 +186,14 @@ FRONTEND_PROXY_TARGET=http://localhost:8080 VITE_BACKEND_BASE_URL=/api npx vite
 
 ### 테스트
 
-2026년 12월 22일 한국시간 기준 [전체 백엔드와 Flyway 업그레이드 검사](https://github.com/Dev-Forge-Regime/IBM-1st-Project/actions/runs/50975318280)가 통과했다. 백엔드와 브라우저 시나리오에는 Docker가 필요하다. 아래 명령은 저장소 루트에서 각각 실행한다.
+2026년 12월 22일 한국시간 기준 [전체 백엔드와 Flyway 업그레이드 검사](https://github.com/Dev-Forge-Regime/IBM-1st-Project/actions/runs/51075978316)가 통과했다. 백엔드와 브라우저 시나리오에는 Docker가 필요하다. 아래 명령은 저장소 루트에서 각각 실행한다.
 
 | 명령 | 확인 결과 |
 |---|---|
 | `cd uni-place-backend && bash gradlew test` | Spring과 MySQL 검사 통과 |
-| `cd uni-place-frontend && npm test -- --maxWorkers=2` | 356건 통과 |
+| `cd uni-place-frontend && npm test -- --maxWorkers=2` | 377건 통과 |
 | `cd uni-place-frontend && npm run lint && npm run build` | 정적 검사와 빌드 통과 |
-| `cd uni-place-frontend && CHROMIUM_PATH=/usr/bin/chromium npm run test:e2e:booking -- --contracts` | 긴급 민원과 답변 재전송, 첨부 권한, 결제 복구, 리뷰 등 11건 통과 |
+| `cd uni-place-frontend && CHROMIUM_PATH=/usr/bin/chromium npm run test:e2e:booking -- --contracts` | 긴급 민원과 답변 재전송, 첨부 권한, 주문 복구, 월세 결제 통신 오류 등 11건 통과 |
 
 Chromium이 다른 경로에 있다면 `CHROMIUM_PATH`를 설치 위치에 맞춘다. Spring과 FastAPI를 함께 검사하는 절차는 [AI 실행 안내](https://github.com/Dev-Forge-Regime/uniplace-ai/tree/docs/review-guide#4-5-테스트-확인함)에 있다.
 
@@ -221,5 +222,4 @@ docs/review/images/   이 README의 실행 화면
 
 - [`SPRING_BOOT_APP_RUNBOOK.md`](SPRING_BOOT_APP_RUNBOOK.md) — IDE 실행 설정과 스모크 체크, 예약 PIN 마이그레이션 절차
 - [`deploy/README.md`](deploy/README.md) — Kubernetes·Argo CD 배포, MySQL 복원 검사
-- [`AGENTS.md`](AGENTS.md) — 커밋 작성자 표기 규칙
 - [uniplace-ai](https://github.com/Dev-Forge-Regime/uniplace-ai) — AI 서비스 저장소
