@@ -112,13 +112,24 @@ public interface PaymentRepository extends JpaRepository<Payment, Integer> {
     Optional<Payment> findOpenForPreparation(@Param("userId") String userId, @Param("type") String type,
                                              @Param("id") Integer id);
 
-    @Query("""
-        select p from Payment p where p.userId = :userId and p.targetType = 'order' and p.targetId = :orderId
+    // An unresolved approval takes precedence over a later checkout that has only been prepared.
+    String ORDER_PAYMENT_PRIORITY = """
         order by case when p.paymentSt = 'paid' then 0
                       when p.paymentSt in ('pending', 'disputed')
                         or (p.paymentSt = 'ready' and p.approvalRequestedAt is not null) then 1
-                      else 2 end, p.paymentId desc limit 1
-        """)
+                      else 2 end, p.paymentId desc
+        """;
+
+    @Query("""
+        select p from Payment p join Order o on o.orderId = p.targetId and o.user.userId = p.userId
+        where o.orderId in :ids and p.targetType = 'order'
+          and (o.paymentId is null or o.paymentId = p.paymentId)
+        """ + ORDER_PAYMENT_PRIORITY)
+    List<Payment> findOrderPayments(@Param("ids") List<Integer> ids);
+
+    @Query("""
+        select p from Payment p where p.userId = :userId and p.targetType = 'order' and p.targetId = :orderId
+        """ + ORDER_PAYMENT_PRIORITY + " limit 1")
     Optional<Payment> findOrderPayment(@Param("userId") String userId, @Param("orderId") Integer orderId);
 
     @Query("""
@@ -133,6 +144,14 @@ public interface PaymentRepository extends JpaRepository<Payment, Integer> {
         """)
     boolean hasUnresolvedApprovalForOrder(@Param("orderId") Integer orderId);
 
-    @Query("select p.paymentId from Payment p where p.paymentSt in :states order by p.paymentId")
-    List<Integer> findReconcileCandidateIds(@Param("states") List<String> states, Limit limit);
+    @Query("select coalesce(max(p.paymentId), 0) from Payment p")
+    int highestPaymentId();
+
+    @Query("""
+        select p.paymentId from Payment p
+        where p.paymentSt in :states and p.paymentId > :afterId and p.paymentId <= :throughId
+        order by p.paymentId
+        """)
+    List<Integer> findReconcileCandidateIds(@Param("states") List<String> states, @Param("afterId") int afterId,
+                                            @Param("throughId") int throughId, Limit limit);
 }

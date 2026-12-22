@@ -5,19 +5,13 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import { useOrders } from '../hooks/useOrders';
+import { checkoutStatus, ORDER_STATUS } from '../utils/checkout';
 import styles from './OrderList.module.css';
 import layoutStyles from '../../user/pages/MemberInfo.module.css';
 import Modal from '../../../shared/components/Modal/Modal';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import TourReservationList from '../../reservation/pages/TourReservationList';
 
-const STATUS = {
-  ordered: { text: '결제 대기', color: '#c58a3a', bg: 'rgba(197,138,58,0.1)' },
-  paid: { text: '결제 완료', color: '#2e7d32', bg: 'rgba(46,125,50,0.1)' },
-  ended: { text: '완료', color: '#888', bg: 'rgba(0,0,0,0.06)' },
-  cancelled: { text: '취소됨', color: '#c0392b', bg: 'rgba(192,57,43,0.1)' },
-  failed: { text: '결제 실패', color: '#e74c3c', bg: 'rgba(231,76,60,0.1)' },
-};
 function fmt(price) {
   return price == null ? '0' : Number(price).toLocaleString('ko-KR');
 }
@@ -56,7 +50,10 @@ export default function OrderList({
   const location = useLocation();
   const [tourCreateOpen, setTourCreateOpen] = useState(false);
   const [tourListOpen, setTourListOpen] = useState(false);
-  const { orders, loading, error, refetch } = useOrders();
+  const payment = new URLSearchParams(location.search).get('payment');
+  const { orders, loading, error, refetch } = useOrders(
+    payment ? location.key : null
+  );
 
   const go = (path, state) => {
     if (inlineMode && onNav) onNav(path, state);
@@ -83,12 +80,11 @@ export default function OrderList({
 
   // 결제 성공 시 pending 제거 (abandon은 App.jsx에서 처리)
   useEffect(() => {
-    const payment = new URLSearchParams(location.search).get('payment');
     if (payment === 'success') {
       sessionStorage.removeItem('pending_kakao_order_id');
       sessionStorage.removeItem('pending_kakao_payment_id');
     }
-  }, [location.search]);
+  }, [payment]);
 
   const inner = (
     <div className={styles.root}>
@@ -107,7 +103,10 @@ export default function OrderList({
         <h1 className={styles.title}>주문 내역</h1>
         <button
           className={styles.refreshBtn}
-          onClick={refetch}
+          onClick={() => {
+            setToast('');
+            refetch();
+          }}
           disabled={loading}
         >
           ↻ 새로고침
@@ -118,8 +117,12 @@ export default function OrderList({
           <span className={styles.spin} />
         </div>
       )}
-      {error && <p className={styles.errMsg}>{error}</p>}
-      {!loading && orders.length === 0 && (
+      {error && (
+        <p role="alert" className={styles.errMsg}>
+          {error}
+        </p>
+      )}
+      {!loading && !error && orders.length === 0 && (
         <div className={styles.empty}>
           <div className={styles.emptyIcon}>📋</div>
           <p className={styles.emptyText}>주문 내역이 없습니다</p>
@@ -133,7 +136,7 @@ export default function OrderList({
       )}
       <div className={styles.list}>
         {orders.map((order) => {
-          const st = STATUS[order.orderSt] ?? {
+          const st = ORDER_STATUS[checkoutStatus(order)] ?? {
             text: order.orderSt,
             color: '#888',
             bg: 'rgba(0,0,0,0.05)',

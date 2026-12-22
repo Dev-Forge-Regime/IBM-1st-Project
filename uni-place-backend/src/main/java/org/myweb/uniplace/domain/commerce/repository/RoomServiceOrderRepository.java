@@ -13,6 +13,7 @@ public interface RoomServiceOrderRepository extends JpaRepository<RoomServiceOrd
 
     // 내 룸서비스 주문 목록 (취소된 주문 제외)
     @Query("SELECT r FROM RoomServiceOrder r " +
+           "JOIN FETCH r.parentOrder " +
            "JOIN FETCH r.room " +
            "WHERE r.user.userId = :userId " +
            "AND r.orderSt != org.myweb.uniplace.domain.commerce.domain.enums.RoomServiceOrderStatus.cancelled " +
@@ -25,6 +26,7 @@ public interface RoomServiceOrderRepository extends JpaRepository<RoomServiceOrd
 
     @Query(value = "SELECT r FROM RoomServiceOrder r " +
                    "JOIN FETCH r.user " +
+                   "JOIN FETCH r.parentOrder " +
                    "JOIN FETCH r.room",
            countQuery = "SELECT COUNT(r) FROM RoomServiceOrder r")
     Page<RoomServiceOrder> findAllWithDetails(Pageable pageable);

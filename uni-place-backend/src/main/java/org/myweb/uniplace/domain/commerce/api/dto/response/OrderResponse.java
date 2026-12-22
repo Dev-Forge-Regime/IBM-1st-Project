@@ -20,9 +20,15 @@ public class OrderResponse {
     private OrderStatus orderSt;
     private BigDecimal totalPrice;
     private Integer paymentId;
+    private String paymentSt;
     private LocalDateTime orderCreatedAt;
     private List<OrderItemResponse> orderItems;
     private List<RoomServiceOrderResponse> roomServiceOrders;
+
+    static String paymentStatus(Payment payment) {
+        if (payment == null) return null;
+        return payment.hasUnresolvedApproval() ? "pending" : payment.getPaymentSt();
+    }
 
     public static OrderResponse from(Order order) {
         return from(order, null);
@@ -34,7 +40,8 @@ public class OrderResponse {
                 .userId(order.getUser().getUserId())
                 .orderSt(order.getOrderSt())
                 .totalPrice(order.getTotalPrice())
-                .paymentId(order.getPaymentId())
+                .paymentId(payment == null ? null : order.getPaymentId())
+                .paymentSt(paymentStatus(payment))
                 .orderCreatedAt(order.getOrderCreatedAt())
                 .orderItems(order.getOrderItems().stream()
                         .map(OrderItemResponse::from)

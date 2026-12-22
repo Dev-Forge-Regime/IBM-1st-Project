@@ -5,7 +5,7 @@ import React, { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import { useOrder } from '../hooks/useOrders';
-import { checkoutStatus } from '../utils/checkout';
+import { checkoutStatus, ORDER_STATUS } from '../utils/checkout';
 import ConfirmModal from './components/ConfirmModal';
 import styles from './OrderDetail.module.css';
 import layoutStyles from '../../user/pages/MemberInfo.module.css';
@@ -13,18 +13,6 @@ import Modal from '../../../shared/components/Modal/Modal';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import TourReservationList from '../../reservation/pages/TourReservationList';
 
-const STATUS = {
-  payment_pending: {
-    text: '결제 확인 중',
-    color: '#7c5d18',
-    bg: 'rgba(197,138,58,0.1)',
-  },
-  ordered: { text: '결제 대기', color: '#c58a3a', bg: 'rgba(197,138,58,0.1)' },
-  paid: { text: '결제 완료', color: '#2e7d32', bg: 'rgba(46,125,50,0.1)' },
-  ended: { text: '완료', color: '#888', bg: 'rgba(0,0,0,0.06)' },
-  failed: { text: '결제 실패', color: '#c0392b' },
-  cancelled: { text: '취소됨', color: '#c0392b', bg: 'rgba(192,57,43,0.1)' },
-};
 const RS_STATUS = {
   requested: { text: '요청됨', color: '#c58a3a' },
   paid: { text: '결제 완료', color: '#2e7d32' },
@@ -40,13 +28,15 @@ function fmtDate(d) {
   return new Date(d).toLocaleString('ko-KR');
 }
 
-export default function OrderDetail({
-  inlineMode = false,
-  onNav,
-  orderId: propOrderId,
-}) {
-  const navigate = useNavigate();
+export default function OrderDetail({ orderId: propOrderId, ...props }) {
   const params = useParams();
+  const orderId = Number(propOrderId ?? params.orderId);
+  // A confirmation belongs to one order, including in the inline profile view.
+  return <OrderView key={orderId} orderId={orderId} {...props} />;
+}
+
+function OrderView({ inlineMode = false, onNav, orderId }) {
+  const navigate = useNavigate();
   const [tourCreateOpen, setTourCreateOpen] = useState(false);
   const [tourListOpen, setTourListOpen] = useState(false);
 
@@ -55,15 +45,13 @@ export default function OrderDetail({
     else navigate(path, state ? { state } : undefined);
   };
 
-  const orderId =
-    propOrderId ?? (params.orderId ? Number(params.orderId) : null);
   const { order, loading, error, cancelLoading, cancelError, cancel, refetch } =
     useOrder(orderId);
   const [showCancelModal, setShowCancelModal] = useState(false);
 
   const status = checkoutStatus(order);
   const st = order
-    ? (STATUS[status] ?? {
+    ? (ORDER_STATUS[status] ?? {
         text: order.orderSt,
         color: '#888',
         bg: '#eee',
@@ -80,14 +68,25 @@ export default function OrderDetail({
           ← 주문 목록
         </button>
         <h1 className={styles.title}>주문 상세</h1>
-        <div style={{ width: 88 }} />
+        <button
+          type="button"
+          className={styles.backBtn}
+          disabled={loading || cancelLoading || showCancelModal}
+          onClick={refetch}
+        >
+          주문 상태 새로고침
+        </button>
       </div>
       {loading && (
         <div className={styles.center}>
           <span className={styles.spin} />
         </div>
       )}
-      {error && <p className={styles.errMsg}>{error}</p>}
+      {error && (
+        <p role="alert" className={styles.errMsg}>
+          {error}
+        </p>
+      )}
       {cancelError && (
         <p role="alert" className={styles.errMsg}>
           {cancelError}
@@ -209,13 +208,8 @@ export default function OrderDetail({
           cancelLabel="돌아가기"
           danger={true}
           onConfirm={async () => {
-            try {
-              await cancel();
-            } catch {
-              refetch();
-            } finally {
-              setShowCancelModal(false);
-            }
+            await cancel();
+            setShowCancelModal(false);
           }}
           onCancel={() => setShowCancelModal(false)}
         />

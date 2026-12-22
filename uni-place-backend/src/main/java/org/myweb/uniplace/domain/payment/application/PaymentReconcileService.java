@@ -48,6 +48,10 @@ public class PaymentReconcileService {
 
     // Let the request that just reserved approval begin before a competing webhook polls it.
     private static final long APPROVAL_START_GRACE_SECONDS = 15;
+    private static final int BATCH_SIZE = 200;
+
+    private int lastCheckedId;
+    private int sweepEndId;
 
     private final TransactionTemplate transactions;
     private final PaymentRepository paymentRepository;
@@ -86,10 +90,7 @@ public class PaymentReconcileService {
             return;
         }
 
-        List<Integer> candidates = paymentRepository.findReconcileCandidateIds(
-            List.of(ST_PENDING, ST_READY), Limit.of(200)
-        );
-        for (Integer paymentId : candidates) {
+        for (Integer paymentId : nextBatch()) {
             try {
                 transactions.executeWithoutResult(status -> paymentRepository.findForUpdateById(paymentId)
                     .ifPresent(payment -> reconcileOne(payment, false)));
@@ -101,6 +102,23 @@ public class PaymentReconcileService {
                     null, paymentId, "/admin/payments/" + paymentId);
             }
         }
+    }
+
+    // A deferred approval still occupies a slot. Advance past it and bound the sweep
+    // so that new checkouts cannot indefinitely postpone revisiting earlier payments.
+    private synchronized List<Integer> nextBatch() {
+        if (lastCheckedId == 0) {
+            sweepEndId = paymentRepository.highestPaymentId();
+        }
+        List<Integer> ids = paymentRepository.findReconcileCandidateIds(
+            List.of(ST_PENDING, ST_READY), lastCheckedId, sweepEndId, Limit.of(BATCH_SIZE + 1)
+        );
+        if (ids.size() <= BATCH_SIZE) {
+            lastCheckedId = 0;
+            return ids;
+        }
+        lastCheckedId = ids.get(BATCH_SIZE - 1);
+        return ids.subList(0, BATCH_SIZE);
     }
 
     private void reconcileOne(Payment payment, boolean force) {

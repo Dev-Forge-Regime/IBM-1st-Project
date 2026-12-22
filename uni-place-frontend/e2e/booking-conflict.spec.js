@@ -1808,6 +1808,38 @@ test('recovers a lost checkout response and cancels the single unpaid order @con
   await expect(page.getByText('취소됨', { exact: true }).first()).toBeVisible();
 });
 
+test('checks a pending approval from order history without submitting or cancelling it @contracts', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  await login(page, 'booking-payment');
+  const writes = [];
+  page.on('request', request => {
+    if (request.method() !== 'GET' && /\/api\/(payments|orders)\b/.test(request.url())) {
+      writes.push(request.method() + ' ' + new URL(request.url()).pathname);
+    }
+  });
+  await page.goto(origin + '/commerce/orders?payment=pending');
+  const card = page.getByRole('button', { name: /주문 #976894/ });
+  await expect(card).toContainText('결제 확인 중');
+  const lookup = page.waitForResponse(response => response.url().endsWith('/api/orders/me'));
+  await page.getByRole('button', { name: /새로고침/ }).click();
+  expect((await lookup).status()).toBe(200);
+  await expect(card).toContainText('결제 확인 중');
+  await card.click();
+  await expect(page.getByText('결제 확인 중', { exact: true })).toBeVisible();
+  const cancel = page.getByRole('button', { name: '주문 취소' });
+  await expect(cancel).toHaveCount(0);
+  const refresh = page.getByRole('button', { name: '주문 상태 새로고침' });
+  await page.route('**/api/orders/976894', route => route.abort('failed'), { times: 1 });
+  await refresh.click();
+  await expect(page.getByRole('alert')).toContainText('네트워크');
+  await expect(cancel).toHaveCount(0);
+  await refresh.click();
+  await expect(page.getByText('결제 확인 중', { exact: true })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(cancel).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
 test('reviews the original rent type from an exact contract link @contracts', async ({ page }) => {
   await login(page, 'booking-admin');
   await page.goto(origin + '/admin/contracts?contractId=976801');

@@ -1,5 +1,7 @@
 package org.myweb.uniplace.domain.commerce.application;
 
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
@@ -14,21 +16,20 @@ class OrderPayments {
     private final PaymentRepository payments;
 
     Payment find(Order order) {
-        return find(order, Map.of());
+        return findAll(List.of(order)).get(order.getOrderId());
     }
 
-    Payment find(Order order, Map<Integer, Payment> loaded) {
-        String userId = order.getUser().getUserId();
-        Integer paymentId = order.getPaymentId();
-        if (paymentId == null) {
-            // Pending attempts and legacy orders may not have a direct link.
-            return payments.findOrderPayment(userId, order.getOrderId()).orElse(null);
+    Map<Integer, Payment> findAll(List<Order> orders) {
+        if (orders.isEmpty()) return Map.of();
+        Map<Integer, Order> byId = new HashMap<>();
+        for (Order order : orders) byId.put(order.getOrderId(), order);
+        Map<Integer, Payment> result = new HashMap<>();
+        for (Payment payment : payments.findOrderPayments(List.copyOf(byId.keySet()))) {
+            Order order = byId.get(payment.getTargetId());
+            if (order != null && Objects.equals(order.getUser().getUserId(), payment.getUserId())) {
+                result.putIfAbsent(order.getOrderId(), payment);
+            }
         }
-        Payment payment = loaded.get(paymentId);
-        if (payment == null) payment = payments.findById(paymentId).orElse(null);
-        if (payment == null || !Objects.equals(payment.getUserId(), userId)
-                || !"order".equalsIgnoreCase(payment.getTargetType())
-                || !Objects.equals(payment.getTargetId(), order.getOrderId())) return null;
-        return payment;
+        return result;
     }
 }

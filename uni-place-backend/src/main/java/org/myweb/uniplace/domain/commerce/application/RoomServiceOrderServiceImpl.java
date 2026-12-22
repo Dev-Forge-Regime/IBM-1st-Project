@@ -32,15 +32,12 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -138,9 +135,9 @@ public class RoomServiceOrderServiceImpl implements RoomServiceOrderService {
     @Transactional(readOnly = true)
     public List<RoomServiceOrderResponse> getMyOrders(String userId) {
         List<RoomServiceOrder> orders = roomServiceOrderRepository.findAllByUserIdWithRoom(userId);
-        Map<Integer, Payment> paymentById = loadPaymentById(orders);
+        var byOrder = paymentsForDeliveries(orders);
         return orders.stream()
-            .map(order -> toResponse(order, paymentById))
+            .map(order -> toResponse(order, byOrder))
             .collect(Collectors.toList());
     }
 
@@ -148,8 +145,8 @@ public class RoomServiceOrderServiceImpl implements RoomServiceOrderService {
     @Transactional(readOnly = true)
     public Page<RoomServiceOrderResponse> getAllOrders(Pageable pageable) {
         Page<RoomServiceOrder> page = roomServiceOrderRepository.findAllWithDetails(pageable);
-        Map<Integer, Payment> paymentById = loadPaymentById(page.getContent());
-        return page.map(order -> toResponse(order, paymentById));
+        var byOrder = paymentsForDeliveries(page.getContent());
+        return page.map(order -> toResponse(order, byOrder));
     }
 
     @Override
@@ -301,34 +298,17 @@ public class RoomServiceOrderServiceImpl implements RoomServiceOrderService {
     }
 
     private RoomServiceOrderResponse toResponse(RoomServiceOrder order) {
-        return toResponse(order, Collections.emptyMap());
+        return toResponse(order, paymentsForDeliveries(List.of(order)));
     }
 
-    private RoomServiceOrderResponse toResponse(RoomServiceOrder order, Map<Integer, Payment> paymentById) {
-        Payment payment = Objects.equals(order.getUser().getUserId(), order.getParentOrder().getUser().getUserId())
-            ? orderPayments.find(order.getParentOrder(), paymentById) : null;
+    private RoomServiceOrderResponse toResponse(RoomServiceOrder order, Map<Integer, Payment> byOrder) {
+        Order parent = order.getParentOrder();
+        Payment payment = Objects.equals(order.getUser().getUserId(), parent.getUser().getUserId())
+            ? byOrder.get(parent.getOrderId()) : null;
         return RoomServiceOrderResponse.from(order, payment);
     }
 
-    private Map<Integer, Payment> loadPaymentById(List<RoomServiceOrder> orders) {
-        if (orders == null || orders.isEmpty()) {
-            return Collections.emptyMap();
-        }
-
-        Set<Integer> paymentIds = orders.stream()
-            .map(RoomServiceOrder::getParentOrder)
-            .filter(Objects::nonNull)
-            .map(Order::getPaymentId)
-            .filter(Objects::nonNull)
-            .collect(Collectors.toSet());
-
-        if (paymentIds.isEmpty()) {
-            return Collections.emptyMap();
-        }
-
-        Map<Integer, Payment> paymentById = new HashMap<>();
-        paymentRepository.findAllById(paymentIds)
-            .forEach(payment -> paymentById.put(payment.getPaymentId(), payment));
-        return paymentById;
+    private Map<Integer, Payment> paymentsForDeliveries(List<RoomServiceOrder> orders) {
+        return orderPayments.findAll(orders.stream().map(RoomServiceOrder::getParentOrder).toList());
     }
 }

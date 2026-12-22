@@ -194,9 +194,10 @@ public class OrderServiceImpl implements OrderService {
     public List<OrderResponse> getMyOrders(String userId) {
         List<Order> orders = orderRepository.findAllByUserIdWithItems(userId);
         orderRepository.findAllByUserIdWithRoomServices(userId);
+        var byOrder = orderPayments.findAll(orders);
         return orders.stream()
-            .map(OrderResponse::from)
-            .collect(Collectors.toList());
+            .map(order -> OrderResponse.from(order, byOrder.get(order.getOrderId())))
+            .toList();
     }
 
     @Override
@@ -264,7 +265,8 @@ public class OrderServiceImpl implements OrderService {
         if (!orderIds.isEmpty()) {
             orderRepository.findAllWithRoomServicesByIds(orderIds);
         }
-        return orderPage.map(OrderResponse::from);
+        var byOrder = orderPayments.findAll(orderPage.getContent());
+        return orderPage.map(order -> OrderResponse.from(order, byOrder.get(order.getOrderId())));
     }
 
     private Contract resolveTenantContract(

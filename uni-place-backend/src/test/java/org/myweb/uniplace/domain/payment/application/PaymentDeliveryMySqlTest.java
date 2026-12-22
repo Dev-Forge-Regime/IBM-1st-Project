@@ -185,6 +185,46 @@ class PaymentDeliveryMySqlTest {
     }
 
     @Test
+    void aFullPageOfDeferredApprovalsDoesNotBlockTheNextPayment() throws Exception {
+        int first = 96999;
+        int next = 97950;
+        addApprovedAtProvider(first);
+        addApprovedAtProvider(next);
+        jdbc.update("update payment set approval_requested_at='2099-01-01 00:00:00' where payment_id=?", first);
+        // Keep the rest of the first page inside the approval grace period.
+        jdbc.update("""
+            insert into payment (payment_id,user_id,service_goods_id,target_type,target_id,total_price,
+                                 provider,merchant_uid,payment_st,approval_requested_at)
+            with recursive deferred(n) as (select 97000 union all select n+1 from deferred where n < 97198)
+            select n,'user1',1,'order',n,100,'TOSS',concat('deferred-',n),'pending','2099-01-01 00:00:00'
+            from deferred
+            """);
+        int incoming = jdbc.queryForObject("select max(payment_id) + 10000 from payment", Integer.class);
+        try {
+            reconcile.reconcilePendingPayments();
+            assertThat(state(next)).isEqualTo("ready");
+            jdbc.update("update payment set approval_requested_at=null where payment_id=?", first);
+            addApprovedAtProvider(incoming);
+
+            reconcile.reconcilePendingPayments();
+            assertThat(state(next)).isEqualTo("paid");
+            assertThat(state(first)).isEqualTo("ready");
+            assertThat(state(incoming)).isEqualTo("ready");
+            verify(toss, never()).getByOrderId(startsWith("deferred-"));
+        } finally {
+            jdbc.update("delete from payment where payment_id between 97000 and 97198 and merchant_uid like 'deferred-%'");
+        }
+
+        reconcile.reconcilePendingPayments();
+        for (int id : List.of(first, next, incoming)) {
+            assertThat(state(id)).isEqualTo("paid");
+            assertThat(orderState(id)).isEqualTo("paid");
+            assertThat(attempts(id, "approved")).isOne();
+            verify(toss).getByOrderId("merchant-" + id);
+        }
+    }
+
+    @Test
     void pollAndWebhookApplyOneVerifiedProviderResult() throws Exception {
         int id = 98003;
         addPayment(id);
@@ -914,6 +954,13 @@ class PaymentDeliveryMySqlTest {
         assertThat(jdbc.queryForObject("select stock from product_building_stock where prod_id=1 and building_id=1", Integer.class))
             .isEqualTo(5);
         verify(gateway).ready(any());
+    }
+
+    private void addApprovedAtProvider(int id) throws Exception {
+        addPayment(id);
+        when(toss.getByOrderId("merchant-" + id)).thenReturn(json.readTree("""
+            {"status":"DONE","orderId":"merchant-%d","paymentKey":"token-%d","totalAmount":100,"currency":"KRW"}
+            """.formatted(id, id)));
     }
 
     private void addPayment(int id) {

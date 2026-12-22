@@ -356,8 +356,12 @@ class RoomCheckoutMySqlTest {
     void paymentCannotBeUndoneByChangingTheDeliveryState(String payment) throws Exception {
         int order = create(), service = serviceId(order);
         attach(order, payment);
+        mvc.perform(get("/orders/me").header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].paymentSt").value(payment))
+            .andExpect(jsonPath("$.data[0].roomServiceOrders[0].paymentSt").value(payment));
         mvc.perform(get("/orders/{id}", order).header("Authorization", owner))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.data.roomServiceOrders[0].paymentSt").value(payment));
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.paymentSt").value(payment))
+            .andExpect(jsonPath("$.data.roomServiceOrders[0].paymentSt").value(payment));
         submit(request(KEY, 2, 7000)).andExpect(status().isOk())
             .andExpect(jsonPath("$.data.roomServiceOrders[0].paymentSt").value(payment));
         int expected = payment.equals("paid") ? 400 : 409;
@@ -367,6 +371,64 @@ class RoomCheckoutMySqlTest {
         mvc.perform(patch("/orders/{id}/cancel", order).header("Authorization", owner)).andExpect(status().is(expected));
         assertThat(stock()).isEqualTo(8);
         assertThat(state(order)).isEqualTo(payment.equals("paid") ? "paid/requested" : "ordered/requested");
+    }
+
+    @Test
+    void historyKeepsAnUnresolvedApprovalAheadOfNewerAttemptsUntilPaymentIsConfirmed() throws Exception {
+        int order = create();
+        attach(order, "pending");
+        jdbc.update("update payment set payment_st='ready' where payment_id=?", id);
+        jdbc.update("""
+            insert into payment(payment_id,user_id,service_goods_id,target_type,target_id,total_price,provider,merchant_uid,payment_st)
+            values (?,?,1,'order',?,7000,'KAKAO',?,'ready')
+            """, id + 1000000, user, order, "later-" + id);
+        mvc.perform(get("/orders/me").header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].paymentSt").value("pending"))
+            .andExpect(jsonPath("$.data[0].paymentId").doesNotExist())
+            .andExpect(jsonPath("$.data[0].roomServiceOrders[0].paymentProvider").value("TOSS"));
+        mvc.perform(get("/room-services/me").header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].paymentSt").value("pending"));
+        jdbc.update("update payment set payment_st='paid', captured_price=7000 where payment_id=?", id + 1000000);
+        mvc.perform(get("/orders/me").header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].paymentSt").value("paid"))
+            .andExpect(jsonPath("$.data[0].roomServiceOrders[0].paymentProvider").value("KAKAO"));
+        mvc.perform(get("/orders/{id}", order).header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.paymentSt").value("paid"));
+        assertThat(stock()).isEqualTo(8);
+    }
+
+    @Test
+    void historyReportsPendingEvenWhenALegacyOrderHasNoDeliveryRow() throws Exception {
+        int order = create();
+        attach(order, "pending");
+        jdbc.update("delete from room_service_order where parent_order_id=?", order);
+        mvc.perform(get("/orders/me").header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].paymentSt").value("pending"))
+            .andExpect(jsonPath("$.data[0].roomServiceOrders").isEmpty());
+        mvc.perform(get("/orders/{id}", order).header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.paymentSt").value("pending"));
+    }
+
+    @Test
+    void historyIgnoresOtherAccountsAndOtherTargetsEvenWithAnExplicitLink() throws Exception {
+        int order = create();
+        attach(order, "ready");
+        jdbc.update("update payment set user_id='user1' where payment_id=?", id);
+        mvc.perform(get("/orders/me").header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].paymentSt").doesNotExist())
+            .andExpect(jsonPath("$.data[0].roomServiceOrders[0].paymentProvider").doesNotExist());
+        jdbc.update("update orders set payment_id=? where order_id=?", id, order);
+        jdbc.update("update payment set user_id=?, target_type='monthly_charge' where payment_id=?", user, id);
+        mvc.perform(get("/orders/me").header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].paymentSt").doesNotExist())
+            .andExpect(jsonPath("$.data[0].paymentId").doesNotExist())
+            .andExpect(jsonPath("$.data[0].roomServiceOrders[0].paymentSt").doesNotExist());
+        mvc.perform(get("/orders/{id}", order).header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.paymentId").doesNotExist());
+        jdbc.update("update payment set target_type='order', payment_st='paid', captured_price=7000 where payment_id=?", id);
+        mvc.perform(get("/orders/me").header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].paymentId").value(id))
+            .andExpect(jsonPath("$.data[0].paymentSt").value("paid"));
     }
 
     @Test
