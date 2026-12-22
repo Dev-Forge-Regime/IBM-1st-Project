@@ -148,7 +148,8 @@ class AiSqlRewriterTest {
             String rewritten = userSql("SELECT p.total_price FROM contract c LEFT JOIN payment p ON 1=1");
             assertThat(rewritten)
                 .contains("FROM contract WHERE user_id = 'user-1') c")
-                .contains("(SELECT * FROM payment WHERE user_id = 'user-1') p");
+                .contains("captured_price", "FROM payment WHERE user_id = 'user-1') p")
+                .doesNotContain("merchant_uid", "provider_payment_id", "idempotency_key", "approval_lookup_ref");
         }
 
         @Test

@@ -398,13 +398,32 @@ class AiDataContractMySqlTest {
     }
 
     @Test
-    void historicalSupportAlertsDoNotExposeAuthorsOrMessageText() throws SQLException {
+    void chatbotReadsPaymentTotalsAndStatesWithoutGatewayCredentialsOrDiagnostics() throws SQLException {
+        for (Audience audience : List.of(Audience.USER, Audience.ADMIN)) {
+            assertThat(columns(audience, "SELECT * FROM payment"))
+                .contains("payment_id", "payment_st", "total_price", "captured_price", "paid_at", "provider")
+                .doesNotContain("provider_payment_id", "merchant_uid", "idempotency_key", "approval_lookup_ref");
+        }
+        assertThat(columns(Audience.ADMIN, "SELECT * FROM payment_intent"))
+            .containsExactlyInAnyOrder("payment_intent_id", "payment_id", "provider", "intent_st", "created_at", "updated_at");
+        assertThat(columns(Audience.ADMIN, "SELECT * FROM payment_refund"))
+            .contains("refund_price", "refund_st", "completed_at")
+            .doesNotContain("refund_reason", "request_fingerprint");
+        for (String table : List.of("payment_intent", "payment_refund")) {
+            assertThatThrownBy(() -> AiDataContract.readFor(table, Audience.USER, user))
+                .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void historicalPrivateAlertsDoNotExposeAuthorsOrMessageText() throws SQLException {
         for (Audience audience : Audience.values()) {
             assertThatThrownBy(() -> AiDataContract.readFor("complaint_notification_queue", audience, user))
                     .isInstanceOf(IllegalArgumentException.class);
         }
         try (Connection connection = connection(); Statement statement = connection.createStatement()) {
-            var codes = List.of("COMP_NEW", "COMP_URGENT", "COMP_REPLIED", "QNA_NEW", "QNA_ANSWERED");
+            var codes = List.of("COMP_NEW", "COMP_URGENT", "COMP_REPLIED", "QNA_NEW", "QNA_ANSWERED",
+                    "PAY_FAIL", "PAY_BATCH_FAIL");
             for (String code : codes) {
                 statement.executeUpdate("INSERT INTO notification (receiver_id, sender_id, code, message, target, target_id)"
                         + " SELECT user_id, user_id, '" + code + "', 'private sender', 'support', 930803 FROM users LIMIT 1");

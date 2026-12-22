@@ -123,7 +123,7 @@ public class TossGateway implements PaymentGateway {
 
         JsonNode status = client.getByOrderId(orderNo);
         if (!isApiSuccess(status)) {
-            throw new PaymentGatewayException("TOSS", "TOSS_STATUS_FAILED", "toss status failed", status == null ? null : status.toString());
+            throw new PaymentGatewayException("TOSS", "TOSS_STATUS_FAILED", "toss status failed", null);
         }
         String paymentKey = request.getProviderPaymentId();
         if (!hasText(paymentKey) || !paymentKey.equals(text(status, "paymentKey"))

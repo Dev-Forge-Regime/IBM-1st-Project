@@ -54,3 +54,14 @@ describe('errorMapper', () => {
     expect(guide.actions).toEqual([]);
   });
 });
+
+it.each([
+  { status: 502, errorCode: 'PAYMENT_502', message: '민감 정보' },
+  { response: { status: 502, data: { message: 'PG[TOSS/TEST] 민감 정보' } } },
+  'PG[NAVER/TEST] 민감 정보',
+])('hides old gateway diagnostics and never suggests a blind retry', (error) => {
+  expect(toKoreanMessage(error)).toContain('결제 내역');
+  const guide = toErrorGuide(error);
+  expect(guide.message).not.toMatch(/PG\[|민감 정보|다시 시도/);
+  expect(guide.actions.map((action) => action.id)).not.toContain('retry');
+});

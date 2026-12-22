@@ -1,7 +1,5 @@
 package org.myweb.uniplace.domain.payment.application.gateway.naver;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 
 import org.myweb.uniplace.domain.payment.application.gateway.exception.PaymentGatewayException;
@@ -39,6 +37,7 @@ public class NaverPayClient {
         requestFactory.setReadTimeout(60000);
 
         RestClient.Builder builder = RestClient.builder()
+            .defaultStatusHandler(HttpStatusCode::isError, PaymentGatewayException.httpError("NAVER"))
             .requestFactory(requestFactory)
             .baseUrl(buildBaseUrl(props))
             .defaultHeader("X-Naver-Client-Id", nvl(props.getClient_id()))
@@ -51,6 +50,7 @@ public class NaverPayClient {
         this.restClient = builder.build();
 
         RestClient.Builder cancelBuilder = RestClient.builder()
+            .defaultStatusHandler(HttpStatusCode::isError, PaymentGatewayException.httpError("NAVER"))
             .requestFactory(requestFactory)
             .baseUrl(buildCancelBaseUrl(props))
             .defaultHeader("X-Naver-Client-Id", nvl(props.getClient_id()))
@@ -70,20 +70,6 @@ public class NaverPayClient {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "NAVER",
-                        String.valueOf(res.getStatusCode().value()),
-                        "naver reserve http error",
-                        body
-                    );
-                })
                 .body(NaverReadyResponse.class);
             if (response == null) {
                 throw new PaymentGatewayException("NAVER", "naver reserve empty response", null);
@@ -111,20 +97,6 @@ public class NaverPayClient {
 
             NaverApproveResponse response = req.body(form)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (requestHeader, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "NAVER",
-                        String.valueOf(res.getStatusCode().value()),
-                        "naver approve http error",
-                        body
-                    );
-                })
                 .body(NaverApproveResponse.class);
             if (response == null) {
                 throw new PaymentGatewayException("NAVER", "naver approve empty response", null);
@@ -170,20 +142,6 @@ public class NaverPayClient {
 
             NaverCancelResponse response = req.body(form)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (requestHeader, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "NAVER",
-                        String.valueOf(res.getStatusCode().value()),
-                        "naver cancel http error",
-                        body
-                    );
-                })
                 .body(NaverCancelResponse.class);
             if (response == null) {
                 throw new PaymentGatewayException("NAVER", "naver cancel empty response", null);
@@ -206,20 +164,6 @@ public class NaverPayClient {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    String body = "";
-                    try {
-                        body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-                    } catch (IOException ignored) {
-                        body = "";
-                    }
-                    throw new PaymentGatewayException(
-                        "NAVER",
-                        String.valueOf(res.getStatusCode().value()),
-                        "naver history-by-payment-id http error",
-                        body
-                    );
-                })
                 .body(NaverHistoryResponse.class);
             if (response == null) {
                 throw new PaymentGatewayException("NAVER", "naver history-by-payment-id empty response", null);

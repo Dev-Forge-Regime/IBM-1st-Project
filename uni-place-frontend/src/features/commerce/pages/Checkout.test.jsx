@@ -14,6 +14,7 @@ import { commerceApi } from '../api/commerceApi';
 import Cart from './Cart';
 import Checkout from './Checkout';
 import OrderDetail from './OrderDetail';
+import OrderList from './OrderList';
 
 vi.mock('../../../app/layouts/components/Header', () => ({
   default: () => null,
@@ -46,6 +47,7 @@ vi.mock('../api/commerceApi', () => ({
     clearCart: vi.fn(),
     createOrder: vi.fn(),
     getOrder: vi.fn(),
+    getMyOrders: vi.fn(),
     cancelOrder: vi.fn(),
   },
 }));
@@ -518,3 +520,58 @@ test('the combined delivery description is limited to the server field length', 
   expect(screen.getByRole('alert')).toHaveTextContent('200자');
   expect(commerceApi.createOrder).not.toHaveBeenCalled();
 });
+
+test.each([
+  { errorCode: 'PAYMENT_502', message: '민감한 응답 내용' },
+  { message: 'PG[TOSS/TEST] 민감한 응답 내용' },
+])(
+  'a gateway error hides diagnostics and routes the user to the existing order',
+  async (data) => {
+    api.post.mockRejectedValueOnce({ response: { status: 502, data } });
+    mount();
+    await pay();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('결제 내역');
+    expect(alert).not.toHaveTextContent(/PG\[|민감한|다시 시도/);
+    expect(
+      screen.getByRole('button', { name: /결제 옵션 선택창/ })
+    ).toBeDisabled();
+    expect(screen.queryByText('새 주문 시작')).toBeNull();
+    fireEvent.click(screen.getByText('주문 상세 확인'));
+    expect(go).toHaveBeenCalledWith('/commerce/orders/77', undefined);
+    expect(api.post).toHaveBeenCalledOnce();
+    expect(commerceApi.clearCart).not.toHaveBeenCalled();
+    expect(commerceApi.cancelOrder).not.toHaveBeenCalled();
+  }
+);
+
+test('an unrelated preparation message remains visible', async () => {
+  api.post.mockRejectedValueOnce({
+    response: { status: 502, data: { message: '결제 준비 확인' } },
+  });
+  mount();
+  await pay();
+  expect(await screen.findByRole('alert')).toHaveTextContent('결제 준비 확인');
+});
+
+test.each([
+  ['success', '결제가 완료되었습니다. 주문 내역에서 확인하세요.'],
+  [
+    'pending',
+    '결제사에서 승인 여부를 확인 중입니다. 주문 내역을 새로고침해 주세요.',
+  ],
+])(
+  'the %s callback does not infer a provider or start a new payment',
+  async (outcome, message) => {
+    commerceApi.getMyOrders.mockResolvedValueOnce([]);
+    render(
+      <MemoryRouter initialEntries={['/commerce/orders?payment=' + outcome]}>
+        <OrderList inlineMode />
+      </MemoryRouter>
+    );
+    await screen.findByText('주문 내역이 없습니다');
+    expect(screen.getByText(message)).toBeVisible();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(commerceApi.cancelOrder).not.toHaveBeenCalled();
+  }
+);

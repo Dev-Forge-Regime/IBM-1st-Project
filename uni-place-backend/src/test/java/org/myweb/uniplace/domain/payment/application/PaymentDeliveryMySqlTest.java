@@ -40,6 +40,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -66,6 +67,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 @AutoConfigureMockMvc
 @Testcontainers(disabledWithoutDocker = true)
+@DirtiesContext
 class PaymentDeliveryMySqlTest {
     @Container
     static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4")
@@ -347,6 +349,9 @@ class PaymentDeliveryMySqlTest {
             """));
 
         payments.failFromCallback(replacement, "merchant-" + replacement, "DECLINED", "fixture");
+        verify(notifications).notifyUser(eq("user1"), eq("PAY_FAIL"),
+                argThat(message -> message.contains("결제") && !message.contains("fixture")),
+                isNull(), any(), eq(replacement), eq("/payments/" + replacement));
         assertThat(orderState(cancelled)).isEqualTo("ordered");
         payments.retry("user1", replacement);
 

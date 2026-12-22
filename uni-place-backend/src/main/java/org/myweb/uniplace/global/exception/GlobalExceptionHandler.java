@@ -38,23 +38,10 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(PaymentGatewayException.class)
     public ResponseEntity<ApiResponse<Void>> handlePaymentGateway(PaymentGatewayException e) {
-        log.error(
-            "[PAYMENT_GATEWAY] provider={} gatewayCode={} message={} rawBody={}",
-            e.getProvider(),
-            e.getGateway_error_code(),
-            safeMessage(e.getMessage()),
-            safeMessage(e.getRaw_body())
-        );
-
-        String detail = String.format(
-            "PG[%s/%s] %s",
-            safeMessage(e.getProvider()),
-            safeMessage(e.getGateway_error_code()),
-            safeMessage(e.getMessage())
-        );
-        return ResponseEntity
-            .status(ErrorCode.PAYMENT_GATEWAY_ERROR.getStatus())
-            .body(ApiResponse.error(ErrorCode.PAYMENT_GATEWAY_ERROR, detail));
+        log.error("[PAYMENT_GATEWAY] request_id={} provider={} gatewayCode={}",
+                MDC.get(RequestIdFilter.MDC_KEY), e.getProvider(), e.getGatewayErrorCode());
+        return ResponseEntity.status(ErrorCode.PAYMENT_GATEWAY_ERROR.getStatus())
+                .body(ApiResponse.error(ErrorCode.PAYMENT_GATEWAY_ERROR));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
