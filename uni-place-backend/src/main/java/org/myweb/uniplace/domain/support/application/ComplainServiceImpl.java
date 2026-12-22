@@ -1,7 +1,6 @@
 package org.myweb.uniplace.domain.support.application;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.myweb.uniplace.domain.support.api.dto.request.ComplainCreateRequest;
 import org.myweb.uniplace.domain.support.api.dto.request.ComplainReplyRequest;
 import org.myweb.uniplace.domain.support.api.dto.request.ComplainSearchRequest;
@@ -14,6 +13,7 @@ import org.myweb.uniplace.domain.notification.domain.enums.NotificationType;
 import org.myweb.uniplace.domain.notification.domain.enums.TargetType;
 import org.myweb.uniplace.domain.support.domain.entity.Complain;
 import org.myweb.uniplace.domain.support.domain.enums.ComplainImportance;
+import org.myweb.uniplace.domain.support.domain.enums.ComplainStatus;
 import org.myweb.uniplace.domain.support.repository.ComplainRepository;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.myweb.uniplace.global.exception.ErrorCode;
@@ -29,7 +29,6 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 @Transactional
@@ -118,8 +117,7 @@ public class ComplainServiceImpl implements ComplainService {
 
     @Override
     public ComplainResponse update(Integer compId, ComplainUpdateRequest request) {
-        Complain complain = complainRepository.lockForDelivery(compId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.COMPLAIN_NOT_FOUND));
+        Complain complain = lockComplaint(compId);
         boolean wasUrgent = ComplaintPriority.urgent(complain.getCompTitle(), complain.getCompCtnt());
         complain.update(bannedWordService.filter(request.getCompTitle()),
                 bannedWordService.filter(request.getCompCtnt()));
@@ -132,35 +130,46 @@ public class ComplainServiceImpl implements ComplainService {
 
     @Override
     public ComplainResponse updateStatus(Integer compId, ComplainUpdateRequest request) {
-        Complain complain = complainRepository.findById(compId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.COMPLAIN_NOT_FOUND));
-        complain.updateStatus(request.getCompSt());
+        if (request.getCompSt() == null) throw new BusinessException(ErrorCode.BAD_REQUEST);
+        Complain complain = lockComplaint(compId);
+        if (complain.getCompSt() != request.getCompSt()) {
+            checkStatus(complain, request.getExpectedCompSt());
+            complain.updateStatus(request.getCompSt());
+        }
         return ComplainResponse.from(complain, CurrentViewer.current(administrators).administrator());
     }
 
     @Override
     public ComplainResponse createReply(Integer compId, ComplainReplyRequest request) {
-        Complain complain = complainRepository.findById(compId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.COMPLAIN_NOT_FOUND));
-
-        // 답변 내용 + 상태 저장
-        complain.markReplied(request.getCompSt(), request.getReplyCtnt());
-
-        try {
-            notificationService.notifyUser(
-                    complain.getUserId(),
-                    NotificationType.COMP_REPLIED.name(),
-                    "접수하신 민원에 답변이 등록되었습니다.",
-                    null,
-                    TargetType.support,
-                    null,
-                    "/support/complain/" + compId
-            );
-        } catch (Exception e) {
-            log.warn("[COMP][NOTIFY] replied compId={} reason={}", compId, e.getMessage());
+        Complain complain = lockComplaint(compId);
+        String reply = request.getReplyCtnt().strip();
+        String current = complain.getReplyCtnt() == null ? "" : complain.getReplyCtnt();
+        // A lost response may be retried after a subsequent status change. Preserve that decision.
+        if ("Y".equals(complain.getReplyCk()) && reply.equals(current)) {
+            return ComplainResponse.from(complain, CurrentViewer.current(administrators).administrator());
+        }
+        checkStatus(complain, request.getExpectedCompSt());
+        if (request.getExpectedReplyCtnt() != null && !request.getExpectedReplyCtnt().equals(current)) {
+            throw new BusinessException(ErrorCode.COMPLAIN_CHANGED);
         }
 
+        // The reply, status and owner notification must commit together.
+        complain.markReplied(request.getCompSt(), reply);
+        notificationService.notifyUser(complain.getUserId(), NotificationType.COMP_REPLIED.name(),
+                "접수하신 민원에 답변이 등록되었습니다.", null, TargetType.support, compId,
+                "/support/complain/" + compId);
         return ComplainResponse.from(complain, CurrentViewer.current(administrators).administrator());
+    }
+
+    private Complain lockComplaint(Integer compId) {
+        return complainRepository.lockForDelivery(compId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.COMPLAIN_NOT_FOUND));
+    }
+
+    private static void checkStatus(Complain complaint, ComplainStatus expected) {
+        if (expected != null && complaint.getCompSt() != expected) {
+            throw new BusinessException(ErrorCode.COMPLAIN_CHANGED);
+        }
     }
 
     @Override
