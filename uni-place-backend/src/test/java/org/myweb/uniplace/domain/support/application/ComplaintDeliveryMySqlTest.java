@@ -12,6 +12,7 @@ import org.myweb.uniplace.domain.notification.application.NotificationService;
 import org.myweb.uniplace.global.exception.BusinessException;
 import org.springframework.data.domain.PageRequest;
 import org.myweb.uniplace.domain.support.api.dto.request.ComplainCreateRequest;
+import org.myweb.uniplace.domain.support.api.dto.request.ComplainReplyRequest;
 import org.myweb.uniplace.domain.support.api.dto.request.ComplainUpdateRequest;
 import org.myweb.uniplace.domain.support.domain.enums.ComplainImportance;
 import org.myweb.uniplace.domain.support.infrastructure.ComplainAiClient;
@@ -141,6 +142,104 @@ class ComplaintDeliveryMySqlTest {
         } finally {
             db.update("delete from users where user_id=?", receiver);
         }
+    }
+
+    @Test
+    void historicalQuestionAlertsRequireTheCurrentRoleAndKeepTheQuestionLink() {
+        String receiver = "formerQnaAdmin";
+        db.update("""
+            insert into users (user_id,user_nm,user_email,user_pwd,user_birth,user_tel,user_role,user_st,delete_yn)
+            values (?,?,?,'fixture','2000-01-01','000','admin','active','N')
+            """, receiver, receiver, receiver + "@example.invalid");
+        try {
+            db.update("""
+                insert into notification (receiver_id,code,message,sender_id,target,target_id,url_path)
+                values (?, 'QNA_NEW','qnaId=401, userId=user1','user1','support',null,null),
+                       (?, 'QNA_ANSWERED','qnaId=402, userId=user1','user1','support',null,'/support/qna/402')
+                """, receiver, receiver);
+            var page = PageRequest.of(0, 10);
+            var rows = notifications.my(receiver, page).getNotifications().content();
+            assertThat(rows).hasSize(2).allSatisfy(row -> {
+                assertThat(row.getMessage()).doesNotContain("user1", "userId", "qnaId");
+                assertThat(row.getSenderId()).isNull();
+            });
+            var question = rows.stream().filter(r -> r.getCode().equals("QNA_NEW")).findFirst().orElseThrow();
+            assertThat(question.getTargetId()).isEqualTo(401);
+            db.update("update users set user_role='tenant' where user_id=?", receiver);
+            var restricted = notifications.my(receiver, page);
+            assertThat(restricted.getUnreadCount()).isOne();
+            assertThat(restricted.getNotifications().content()).singleElement()
+                .satisfies(item -> assertThat(item.getUrlPath()).isEqualTo("/support/qna/402"));
+            assertThatThrownBy(() -> notifications.markRead(receiver, question.getNotificationId()))
+                    .isInstanceOf(BusinessException.class);
+            assertThat(notifications.markAllRead(receiver)).isOne();
+            assertThat(notifications.deleteRead(receiver)).isOne();
+            assertThat(notifications.myUnread(receiver, page).getNotifications().content()).isEmpty();
+            db.update("update users set user_role='admin' where user_id=?", receiver);
+            assertThat(notifications.my(receiver, page).getUnreadCount()).isOne();
+        } finally {
+            db.update("delete from users where user_id=?", receiver);
+        }
+    }
+
+    @Test
+    void simultaneousIdenticalAnswersStoreOneNotificationAndPreserveSubsequentEdits() throws Exception {
+        int id = submit("안전", "가스 냄새가 납니다");
+        expectDelivery(id, "high", "COMP_URGENT");
+        var reply = json.convertValue(java.util.Map.of("replyCtnt", "확인했습니다", "expectedReplyCtnt", "",
+                "expectedCompSt", "received"), ComplainReplyRequest.class);
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var replies = java.util.stream.IntStream.range(0, 2).mapToObj(i -> pool.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return complaints.createReply(id, reply);
+            })).toList();
+            start.countDown();
+            for (var response : replies) {
+                assertThat(response.get(10, TimeUnit.SECONDS).getReplyCtnt()).isEqualTo("확인했습니다");
+            }
+        }
+        assertThat(ownerNotices(id)).isOne();
+        var revision = json.convertValue(java.util.Map.of("replyCtnt", "조치했습니다", "expectedReplyCtnt", "확인했습니다"),
+                ComplainReplyRequest.class);
+        complaints.createReply(id, revision);
+        assertThatThrownBy(() -> complaints.createReply(id, reply))
+                .isInstanceOf(BusinessException.class);
+        assertThat(complaints.get(id).getReplyCtnt()).isEqualTo("조치했습니다");
+        assertThat(ownerNotices(id)).isEqualTo(2);
+    }
+
+    @Test
+    void failedReplyNotificationDoesNotLeaveAPartiallyResolvedComplaint() {
+        int id = submit("안전", "가스 냄새가 납니다");
+        expectDelivery(id, "high", "COMP_URGENT");
+        var reply = json.convertValue(java.util.Map.of("replyCtnt", "확인했습니다"), ComplainReplyRequest.class);
+        db.execute("""
+            create trigger reject_reply before insert on notification for each row
+            begin
+                if new.code = 'COMP_REPLIED' then
+                    signal sqlstate '45000' set message_text = 'reply insert failed';
+                end if;
+            end
+            """);
+        try {
+            assertThatThrownBy(() -> complaints.createReply(id, reply)).hasStackTraceContaining("reply insert failed");
+        } finally {
+            db.execute("drop trigger reject_reply");
+        }
+        assertThat(complaints.get(id).getReplyCtnt()).isNull();
+        assertThat(complaints.get(id).getReplyCk()).isEqualTo("N");
+        assertThat(complaints.get(id).getCompSt().name()).isEqualTo("received");
+        assertThat(ownerNotices(id)).isZero();
+        complaints.createReply(id, reply);
+        assertThat(ownerNotices(id)).isOne();
+    }
+
+    private int ownerNotices(int id) {
+        return db.queryForObject("""
+                select count(*) from notification where target='support' and code='COMP_REPLIED'
+                    and receiver_id='user1' and target_id=? and url_path=?
+                """, Integer.class, id, "/support/complain/" + id);
     }
 
     @Test

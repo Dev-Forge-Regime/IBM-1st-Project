@@ -398,20 +398,21 @@ class AiDataContractMySqlTest {
     }
 
     @Test
-    void historicalComplaintAlertsDoNotExposeAuthorsOrMessageText() throws SQLException {
+    void historicalSupportAlertsDoNotExposeAuthorsOrMessageText() throws SQLException {
         for (Audience audience : Audience.values()) {
             assertThatThrownBy(() -> AiDataContract.readFor("complaint_notification_queue", audience, user))
                     .isInstanceOf(IllegalArgumentException.class);
         }
         try (Connection connection = connection(); Statement statement = connection.createStatement()) {
-            for (String code : List.of("COMP_NEW", "COMP_URGENT")) {
+            var codes = List.of("COMP_NEW", "COMP_URGENT", "COMP_REPLIED", "QNA_NEW", "QNA_ANSWERED");
+            for (String code : codes) {
                 statement.executeUpdate("INSERT INTO notification (receiver_id, sender_id, code, message, target, target_id)"
                         + " SELECT user_id, user_id, '" + code + "', 'private sender', 'support', 930803 FROM users LIMIT 1");
             }
             var query = AiSqlRewriter.rewrite("SELECT sender_id, message FROM notification WHERE target_id = 930803",
                     Audience.ADMIN, user);
             try (ResultSet rows = statement.executeQuery(query)) {
-                for (int i = 0; i < 2; i++) {
+                for (int i = 0; i < codes.size(); i++) {
                     assertThat(rows.next()).isTrue();
                     assertThat(rows.getString("sender_id")).isNull();
                     assertThat(rows.getString("message")).isNull();
