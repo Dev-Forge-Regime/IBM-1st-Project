@@ -333,7 +333,10 @@ test.each([
       expect(req.body.get('fileParentId')).toBe('5');
       expect(req.body.get('files').name).toBe('selected.png');
     }
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:fixture-1');
+    // Navigation and preview cleanup can finish after the success message.
+    await waitFor(() =>
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:fixture-1')
+    );
   }
 );
 
