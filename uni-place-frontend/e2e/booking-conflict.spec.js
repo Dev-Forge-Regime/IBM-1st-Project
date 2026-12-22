@@ -1749,7 +1749,7 @@ test('recovers a lost checkout response and cancels the single unpaid order @con
   // Do not contact a payment provider from the browser test.
   await page.route('**/api/payments/prepare', route => {
     preparations.push(route.request().postDataJSON());
-    return route.fulfill({ status: 502, json: { success: false, message: '결제 준비 확인' } });
+    return route.fulfill({ status: 502, json: { message: 'Bad Gateway' } });
   });
   const checkout = async () => {
     await expect(page.locator('input[name=name]')).toHaveValue('booking-cart');
@@ -1767,7 +1767,9 @@ test('recovers a lost checkout response and cancels the single unpaid order @con
   expect(preparations).toHaveLength(0);
   await page.reload();
   await checkout();
-  await expect(page.getByRole('alert')).toContainText('결제 준비 확인');
+  await expect(page.getByRole('alert')).toContainText('결제 내역을 먼저 확인해 주세요');
+  await expect(page.getByRole('alert')).not.toContainText('Bad Gateway');
+  await expect(page.getByRole('button', { name: /결제하기/ })).toBeDisabled();
   expect(attempts).toHaveLength(2);
   expect(attempts[0].idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
   expect(attempts[0].expectedTotalPrice).toBe(7000);

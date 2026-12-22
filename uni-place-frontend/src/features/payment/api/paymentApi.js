@@ -3,11 +3,7 @@ import { isPaymentGatewayError, toKoreanMessage } from '../../../app/http/errorM
 
 function preparationError(response) {
   const payload = response?.data;
-  const uncertain =
-    !response ||
-    [408, 504].includes(response.status) ||
-    (response.status === 502 && !payload?.message && !payload?.error?.message) ||
-    isPaymentGatewayError(payload);
+  const uncertain = !response || [408, 502, 504].includes(response.status) || isPaymentGatewayError(payload);
   const errorCode = uncertain
     ? 'PAYMENT_502'
     : payload?.errorCode ?? payload?.code;
@@ -17,17 +13,17 @@ function preparationError(response) {
   return Object.assign(new Error(message), { status: response?.status, errorCode });
 }
 
+const PAYMENT_PROTOCOLS = new Set(['https:', 'http:', 'kakaotalk:', 'kakaopay:', 'naverpay:', 'supertoss:', 'app:']);
+
 export function paymentRedirectUrl(payment) {
   const urls = [payment?.redirectPcUrl, payment?.redirectMobileUrl, payment?.redirectAppUrl];
   for (const value of urls) {
     if (typeof value !== 'string') continue;
     const url = value.trim();
-    if (!url) continue;
+    if (!url.includes('://')) continue;
     try {
-      const target = /^[#/]/.test(url) ? new URL(url, window.location.href) : new URL(url);
-      if (['https:', 'http:', 'kakaotalk:', 'kakaopay:', 'naverpay:', 'supertoss:', 'app:'].includes(target.protocol)) {
-        return url;
-      }
+      const target = new URL(url);
+      if (target.hostname && PAYMENT_PROTOCOLS.has(target.protocol)) return url;
     } catch {
       // Try the next address supplied by the provider.
     }
