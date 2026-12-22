@@ -95,6 +95,7 @@ public enum ErrorCode {
     QNA_NOT_FOUND(HttpStatus.NOT_FOUND, "QNA_404", "QnA 게시글을 찾을 수 없습니다."),
     NOTICE_NOT_FOUND(HttpStatus.NOT_FOUND, "NOTICE_404", "공지사항을 찾을 수 없습니다."),
     FAQ_NOT_FOUND(HttpStatus.NOT_FOUND, "FAQ_404", "FAQ를 찾을 수 없습니다."),
+    COMPLAIN_CHANGED(HttpStatus.CONFLICT, "COMPLAIN_CHANGED", "민원 답변이나 처리상태가 변경되었습니다. 최신 내용을 확인해 주세요."),
     COMPLAIN_NOT_FOUND(HttpStatus.NOT_FOUND, "COMPLAIN_404", "민원을 찾을 수 없습니다."),
 
     // ===== Cart =====

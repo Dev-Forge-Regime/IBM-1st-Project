@@ -124,7 +124,7 @@ public class ComplainController {
     @PostMapping("/{compId}/reply")
     public ApiResponse<ComplainResponse> createReply(
             @PathVariable("compId") Integer compId,
-            @RequestBody ComplainReplyRequest request
+            @Valid @RequestBody ComplainReplyRequest request
     ) {
         return ApiResponse.ok(complainService.createReply(compId, request));
     }

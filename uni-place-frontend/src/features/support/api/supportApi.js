@@ -277,18 +277,22 @@ export const supportApi = {
       },
       auth: true,
     }),
-  updateComplainStatus: (compId, compSt) =>
+  updateComplainStatus: (compId, compSt, { expectedCompSt, signal } = {}) =>
     request(`/complains/${compId}/status`, {
       method: 'PATCH',
-      body: { compSt },
+      signal,
+      body: { compSt, expectedCompSt },
       auth: true,
     }),
   /** 관리자 답변 등록 - reply_ck='Y' + 상태 변경 + 답변 내용 저장 */
-  createComplainReply: (compId, body) =>
+  createComplainReply: (compId, body, signal) =>
     request(`/complains/${compId}/reply`, {
       method: 'POST',
+      signal,
       body: {
         compSt: body?.compSt ?? 'resolved',
+        expectedCompSt: body?.expectedCompSt,
+        expectedReplyCtnt: body?.expectedReplyCtnt,
         replyCtnt: body?.replyCtnt,
       },
       auth: true,

@@ -88,6 +88,9 @@ public final class AiDataContract {
             + " (SELECT contract_id FROM contract WHERE user_id = " + USER_ID + ")"
     );
 
+    private static final String SUPPORT_NOTICES =
+        "'COMP_NEW', 'COMP_URGENT', 'COMP_REPLIED', 'QNA_NEW', 'QNA_ANSWERED'";
+
     /** Tables administrators read without their secret columns (password hash, resident registration numbers). */
     static final Map<String, String> ADMIN_PROJECTIONS = Map.of(
         "orders", ORDER_COLUMNS,
@@ -101,8 +104,8 @@ public final class AiDataContract {
             + " building_lessor_addr, created_at, updated_at, delete_yn FROM building",
         "room_reservation", PUBLIC_PROJECTIONS.get("room_reservation"),
         "notification", "SELECT notification_id, receiver_id, code,"
-            + " CASE WHEN code IN ('BRD_REPLY', 'BRD_REREPLY', 'COMP_NEW', 'COMP_URGENT') THEN NULL ELSE sender_id END AS sender_id,"
-            + " CASE WHEN target = 'tour' OR code IN ('COMP_NEW', 'COMP_URGENT') THEN NULL ELSE message END AS message,"
+            + " CASE WHEN code IN ('BRD_REPLY', 'BRD_REREPLY', " + SUPPORT_NOTICES + ") THEN NULL ELSE sender_id END AS sender_id,"
+            + " CASE WHEN target = 'tour' OR code IN (" + SUPPORT_NOTICES + ") THEN NULL ELSE message END AS message,"
             + " created_at, is_read, is_read_at, target_id, target, url_path FROM notification"
     );
 
