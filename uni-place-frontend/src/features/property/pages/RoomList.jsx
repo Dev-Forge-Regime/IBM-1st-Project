@@ -11,6 +11,7 @@ import TourReservationList from '../../reservation/pages/TourReservationList';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import { toApiImageUrl } from '../../../shared/utils/imageUrl';
 import { getBranchLabel, formatBuildingDisplay } from '../../../shared/utils/branchLabel';
+import RoomComparison from './RoomComparison';
 import { formatRoomCosts } from '../utils/roomCosts';
 
 // ─── 방 쿼리 ──────────────────────────────────────────────────
@@ -253,8 +254,9 @@ function RoomCard({ room, onClick }) {
           </span>
         </div>
         <div className={styles.cardMeta}>
-          <span>👥 {room.roomCapacity}인</span>
-          <span>📅 최소 {room.rentMin}개월</span>
+          <span>관리비 {costs.managementFee}</span>
+          <span>{room.roomCapacity == null ? '정원 미정' : `${room.roomCapacity}인`}</span>
+          <span>{room.rentMin == null ? '기간 미정' : `최소 ${room.rentMin}개월`}</span>
           {room.sunDirection && (
             <span>🌤 {dirLabel[room.sunDirection] || room.sunDirection}</span>
           )}
@@ -896,6 +898,19 @@ const TAB_IMAGES = {
 
   const [query, dispatch] = useReducer(queryReducer, undefined, queryFromUrl);
   const [rooms, setRooms] = useState([]);
+  const [selected, setSelected] = useState([]);
+  const comparison = selected.map((saved) =>
+    rooms.find((room) => room.roomId === saved.roomId) ?? saved
+  );
+
+  function toggleRoom(room) {
+    setSelected((current) => {
+      if (current.some((item) => item.roomId === room.roomId)) {
+        return current.filter((item) => item.roomId !== room.roomId);
+      }
+      return current.length < 3 ? [...current, room] : current;
+    });
+  }
   const [roomPag, setRP] = useState({
     page: 1,
     totalPages: 1,
@@ -1222,6 +1237,7 @@ const TAB_IMAGES = {
                   </select>
                 </div>
               </div>
+              <RoomComparison rooms={comparison} onRemove={toggleRoom} onClear={() => setSelected([])} />
               {roomLoading && (
                 <div className={styles.loadingWrap}>
                   <div className={styles.spinner} />
@@ -1248,15 +1264,22 @@ const TAB_IMAGES = {
               )}
               {!roomLoading && rooms.length > 0 && (
                 <div className={styles.grid}>
-                  {rooms.map((r) => (
-                    <RoomCard
-                      key={r.roomId}
-                      room={r}
-                      onClick={(id) =>
-                        navigate(`/rooms/${id}`, { state: { fromList: true } })
-                      }
-                    />
-                  ))}
+                  {rooms.map((r) => {
+                    const chosen = selected.some((item) => item.roomId === r.roomId);
+                    return (
+                      <div className={styles.candidate} key={r.roomId}>
+                        <RoomCard room={r} onClick={(id) =>
+                          navigate(`/rooms/${id}`, { state: { fromList: true } })
+                        } />
+                        <button type="button" className={styles.choose} aria-pressed={chosen}
+                          aria-label={`${formatBuildingDisplay(r)} ${r.roomNo}호 비교`}
+                          disabled={!chosen && selected.length >= 3}
+                          onClick={() => toggleRoom(r)}>
+                          {chosen ? '✓ 비교 중' : '+ 비교 담기'}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
               {roomPag.totalPages > 1 && (

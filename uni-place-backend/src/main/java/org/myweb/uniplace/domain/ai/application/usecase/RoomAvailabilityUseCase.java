@@ -135,9 +135,9 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
         item.put("rental_costs",   room.getRentalCosts());
         item.put("room_capacity",  room.getRoomCapacity());
         item.put("room_type",      room.getRoomType() != null ? room.getRoomType().name() : null);
-        item.put("parking",        room.getParkingCapacity() != null && room.getParkingCapacity() > 0);
+        item.put("parking",        room.getParkingCapacity() == null ? null : room.getParkingCapacity() > 0);
         item.put("parking_capacity", room.getParkingCapacity());
-        item.put("pet_allowed_yn", room.getPetAllowedYn() != null ? room.getPetAllowedYn().name() : "N");
+        item.put("pet_allowed_yn", room.getPetAllowedYn() != null ? room.getPetAllowedYn().name() : null);
         item.put("floor",          room.getFloor());
         item.put("room_size",      room.getRoomSize());
         item.put("room_st",        "available");

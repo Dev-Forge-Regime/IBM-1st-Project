@@ -552,7 +552,7 @@ class AiWireContractTest {
         assertThat(recommendation.path("room_id").intValue()).isEqualTo(73);
         var serializedCosts = json.readTree(json.writeValueAsBytes(room.getRentalCosts()));
         assertThat(recommendation.path("rental_costs")).isEqualTo(serializedCosts);
-        assertThat(response.getMessage()).contains("총 44개", "월세 0원", "관리비 0원", "보증금 미정", "주차 가능");
+        assertThat(response.getMessage()).contains("총 44개", "월세 0원", "관리비 0원", "보증금 미정", "주차 가능", "반려동물 미정", "정원 미정");
         assertThat(json.valueToTree(response.getRentalCostsSource()).path("source").asText()).isEqualTo("rooms");
     }
 
