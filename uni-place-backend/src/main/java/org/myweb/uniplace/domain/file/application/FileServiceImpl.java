@@ -190,7 +190,10 @@ public class FileServiceImpl implements FileService {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
         if (FileRefType.CONTRACT.matches(normalized)) {
-            contractFiles.authorizeRead(parentId, principal, adminRoute);
+            var readable = contractFiles.readableAttachments(parentId, principal, adminRoute);
+            return getActiveFiles(normalized, parentId).stream()
+                    .filter(file -> readable.test(file.getFileId()))
+                    .map(FileResponse::withoutStorageLocation).toList();
         } else if (FileRefType.isSupportAttachment(normalized)) {
             supportAccess.authorizeAttachment(normalized, parentId, principal, adminRoute, false);
         } else if (FileRefType.INSPECTION.matches(normalized)) {
@@ -206,7 +209,8 @@ public class FileServiceImpl implements FileService {
     public FileResponse getFromApi(Integer fileId, AuthUser principal, boolean adminRoute) {
         FileResponse meta = adminRoute ? getFileForAdmin(fileId) : getFile(fileId);
         if (FileRefType.CONTRACT.matches(meta.getFileParentType())) {
-            contractFiles.authorizeRead(meta.getFileParentId(), principal, adminRoute);
+            var readable = contractFiles.readableAttachments(meta.getFileParentId(), principal, adminRoute);
+            if (!readable.test(fileId)) throw new BusinessException(ErrorCode.FILE_NOT_FOUND);
         } else if (FileRefType.isSupportAttachment(meta.getFileParentType())) {
             supportAccess.authorizeAttachment(meta.getFileParentType(), meta.getFileParentId(), principal, adminRoute, false);
         } else if (FileRefType.INSPECTION.matches(meta.getFileParentType())) {

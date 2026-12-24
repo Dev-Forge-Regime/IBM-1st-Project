@@ -7,9 +7,8 @@ import { contractApi } from '../api/contractApi';
 import { propertyApi } from '../../property/api/propertyApi';
 import { formatRoomCosts } from '../../property/utils/roomCosts';
 import { authApi } from '../../user/api/authApi';
-import { getOrCreateDeviceId } from '../../../app/http/tokenStore';
-import { api } from '../../../app/http/axiosInstance';
-import { downloadDocument } from '../../chat/api/downloadDocument';
+import { getOrCreateDeviceId, tokenStore } from '../../../app/http/tokenStore';
+import { contractPreview, downloadDocument } from '../../chat/api/downloadDocument';
 import { toApiImageUrl } from '../../file/api/fileApi';
 import styles from './MyContractView.module.css';
 
@@ -212,8 +211,24 @@ function ContractImageModal({ contract, onClose, noOverlay = false }) {
   useEffect(() => {
     const request = new AbortController();
     let objectUrl;
-    api.get(`${filePath}/view`, { responseType: 'blob', signal: request.signal })
-      .then(({ data }) => {
+    const access = tokenStore.getAccess();
+    function clearPreview() {
+      if (tokenStore.getAccess() === access) return;
+      request.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+      setPreview(null);
+      setPreviewError(true);
+    }
+    window.addEventListener('storage', clearPreview);
+    setPreview(null);
+    setPreviewError(false);
+    contractPreview(contract.contractPdfFileId, request.signal)
+      .then((data) => {
+        if (!data) {
+          clearPreview();
+          return;
+        }
         if (request.signal.aborted) return;
         if (data.type !== 'application/pdf' && !data.type.startsWith('image/')) {
           setPreviewError(true);
@@ -226,10 +241,11 @@ function ContractImageModal({ contract, onClose, noOverlay = false }) {
         if (!request.signal.aborted) setPreviewError(true);
       });
     return () => {
+      window.removeEventListener('storage', clearPreview);
       request.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [filePath]);
+  }, [contract.contractPdfFileId]);
 
   async function handleDownload() {
     setSaving(true);

@@ -33,6 +33,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.transaction.annotation.Transactional;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -54,6 +55,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 @AutoConfigureMockMvc
 @Testcontainers(disabledWithoutDocker = true)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @Transactional
 class ContractFileAccessMySqlTest {
     private static final String OWNER = "contract-fixture-owner";
@@ -224,6 +226,25 @@ class ContractFileAccessMySqlTest {
     }
 
     @Test
+    void detachedDocumentsDisappearFromListsAndExistingLinksEvenForAdministrators() throws Exception {
+        var attached = attachDocuments();
+        var old = attached.getFiles().getFirst();
+        var signature = attached.getFiles().getLast();
+        jdbc.update("update contract set contract_pdf_file_id=null where contract_id=?", CONTRACT_ID);
+        entityManager.clear();
+        String admin = bearer(ADMIN, "admin");
+        for (String actor : List.of(bearer(OWNER, "tenant"), admin)) {
+            mvc.perform(withContract(get("/files")).header("Authorization", actor))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+                    .andExpect(jsonPath("$.data[0].fileId").value(signature.getFileId()));
+            for (String path : List.of("/files/" + old.getFileId(), old.getViewUrl(), old.getDownloadUrl())) {
+                mvc.perform(get(path).header("Authorization", actor)).andExpect(status().isNotFound());
+            }
+        }
+        mvc.perform(get(old.getAdminDownloadUrl()).header("Authorization", admin)).andExpect(status().isNotFound());
+    }
+
+    @Test
     void administratorsCanReviewBothKindsOfMismatchBeforePaginationWithoutChangingTheLease() throws Exception {
         var document = attachDocuments().getFiles().getFirst();
         int firstRoom = jdbc.queryForObject("select room_id from contract where contract_id=?", Integer.class, CONTRACT_ID);
@@ -367,6 +388,7 @@ class ContractFileAccessMySqlTest {
         assertThat(inserted).isOne();
         var second = files.uploadFiles(FileUploadRequest.builder().fileParentType("CONTRACT").fileParentId(otherContract)
                 .files(List.of(fixture("other.pdf", "application/pdf", DOCUMENT))).build()).getFiles().getFirst();
+        jdbc.update("update contract set contract_pdf_file_id=? where contract_id=?", second.getFileId(), otherContract);
         String owner = bearer(OWNER, "tenant");
         String other = bearer(OTHER, "tenant");
         mvc.perform(get("/contracts/me").header("Authorization", owner).param("userId", OTHER))

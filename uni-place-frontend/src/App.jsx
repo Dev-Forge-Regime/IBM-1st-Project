@@ -151,7 +151,7 @@ function normalizeViewportScaleArtifacts() {
 export default function App() {
   const { user } = useAuth();
   const chatRole = (user?.userRole || user?.role || 'guest').toLowerCase();
-  const chatKey = JSON.stringify([user?.userId ?? user?.id ?? null, chatRole]);
+  const accountKey = JSON.stringify([user?.userId ?? user?.id ?? null, chatRole]);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -226,7 +226,7 @@ export default function App() {
         <Route path="/find-account" element={<FindAccount />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/oauth2/success" element={<OAuth2Success />} />
-        <Route path="/me" element={<MemberInfo />} />
+        <Route path="/me" element={<MemberInfo key={accountKey} />} />
 
         {/* ── Property ── */}
         <Route path="/rooms" element={<RoomList />} />
@@ -301,7 +301,7 @@ export default function App() {
         </Route>
 
         {/* ── 어드민 ── */}
-        <Route element={<RequireAuth />}>
+        <Route element={<RequireAuth key={accountKey} />}>
           <Route element={<RequireRole allow={['admin']} />}>
             <Route path="/admin" element={<AdminShell />}>
               <Route index element={<AdminInfo />} />
@@ -390,9 +390,9 @@ export default function App() {
 
       {/* 챗봇 — 어드민이면 AdminChatBot만, 일반 유저면 ChatBot만 */}
       {chatRole === 'admin' ? (
-        <AdminChatBot key={chatKey} user={user} />
+        <AdminChatBot key={accountKey} user={user} />
       ) : (
-        <ChatBot key={chatKey} user={user} />
+        <ChatBot key={accountKey} user={user} />
       )}
     </>
   );

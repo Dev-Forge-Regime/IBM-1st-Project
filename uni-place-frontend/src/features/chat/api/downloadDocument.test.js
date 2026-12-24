@@ -58,3 +58,11 @@ it('discards a completed download when the view closed while waiting', async () 
   expect(api.get).toHaveBeenLastCalledWith('/api/files/43/download', { responseType: 'blob', signal: request.signal });
   expect(click).not.toHaveBeenCalled();
 });
+
+it('allows encoded building names but rejects path separators and malformed escapes', () => {
+  const prefix = '/api/ai/payment/order-form/download/purchase_order_';
+  expect(isDocumentDownload(prefix + encodeURIComponent('본관') + '.xlsx')).toBe(true);
+  for (const name of ['%2f', '%5C', '%252f', '%zz']) {
+    expect(isDocumentDownload(prefix + name + '.xlsx')).toBe(false);
+  }
+});
