@@ -12,7 +12,7 @@ export function readBudget(params = new URLSearchParams()) {
   return Object.fromEntries(keys.map(key => [key, params.get(key) || undefined]));
 }
 
-// Only the six numeric filters belong in a recommendation request.
+// Keep budget-only requests limited to the six numeric filters.
 export function parseBudget(values) {
   const budget = {};
   for (const { label, min, max } of budgetFields) {

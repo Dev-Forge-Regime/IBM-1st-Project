@@ -14,6 +14,8 @@ import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import { useAuth } from '../../user/hooks/useAuth';
 import { comparisonKey, useRoomSelection } from '../hooks/useRoomSelection';
 import RoomBudget from './RoomBudget';
+import RoomQuickFilters from './RoomQuickFilters';
+import { roomPreferences } from '../utils/roomPreferences';
 import { parseBudget, readBudget } from '../utils/roomBudget';
 import RoomComparison, { CompareToggle } from './RoomComparison';
 import { rentTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
@@ -33,6 +35,9 @@ const INIT_QUERY = {
   sunDirection: undefined,
   petAllowedYn: undefined,
   ...readBudget(),
+  minParkingCapacity: undefined,
+  minRoomSize: undefined,
+  maxRoomSize: undefined,
   minRoomCapacity: undefined,
   maxRoomCapacity: undefined,
   buildingNm: undefined,
@@ -577,7 +582,7 @@ function FilterPanel({
               className={styles.filterInput}
               type="number"
               placeholder="예) 3"
-              min={1}
+              aria-label="층수"
               value={local.floor}
               onChange={(e) =>
                 setLocal((p) => ({ ...p, floor: e.target.value }))
@@ -610,6 +615,7 @@ function FilterPanel({
         <h3 className={styles.filterLabel}>입주 상태</h3>
         <select
           className={styles.filterSelect}
+          aria-label="입주 상태"
           value={query.roomSt || ''}
           onChange={sel('roomSt')}
         >
@@ -627,6 +633,7 @@ function FilterPanel({
         <h3 className={styles.filterLabel}>임대 유형</h3>
         <select
           className={styles.filterSelect}
+          aria-label="임대 유형"
           value={query.rentType || ''}
           onChange={sel('rentType')}
         >
@@ -645,6 +652,7 @@ function FilterPanel({
             type="number"
             placeholder="최소"
             min={1}
+            aria-label="최소 정원"
             value={local.minRoomCapacity}
             onChange={setL('minRoomCapacity')}
             onBlur={cNum('minRoomCapacity')}
@@ -656,6 +664,7 @@ function FilterPanel({
             type="number"
             placeholder="최대"
             min={1}
+            aria-label="최대 정원"
             value={local.maxRoomCapacity}
             onChange={setL('maxRoomCapacity')}
             onBlur={cNum('maxRoomCapacity')}
@@ -669,6 +678,7 @@ function FilterPanel({
         <h3 className={styles.filterLabel}>채광</h3>
         <select
           className={styles.filterSelect}
+          aria-label="채광"
           value={query.sunDirection || ''}
           onChange={sel('sunDirection')}
         >
@@ -685,6 +695,7 @@ function FilterPanel({
         <h3 className={styles.filterLabel}>반려동물</h3>
         <select
           className={styles.filterSelect}
+          aria-label="반려동물"
           value={query.petAllowedYn || ''}
           onChange={sel('petAllowedYn')}
         >
@@ -814,6 +825,9 @@ const TAB_IMAGES = {
       sunDirection: p('sunDirection'),
       petAllowedYn: p('petAllowedYn'),
       ...readBudget(searchParams),
+      minParkingCapacity: n('minParkingCapacity'),
+      minRoomSize: p('minRoomSize'),
+      maxRoomSize: p('maxRoomSize'),
       minRoomCapacity: n('minRoomCapacity'),
       maxRoomCapacity: n('maxRoomCapacity'),
       buildingNm: p('buildingNm'),
@@ -825,6 +839,8 @@ const TAB_IMAGES = {
   const [rooms, setRooms] = useState([]);
   const selection = useRoomSelection(user);
   const { budget, error: budgetError } = useMemo(() => parseBudget(query), [query]);
+  const preferences = useMemo(() => roomPreferences(query), [query]);
+  const setFilter = payload => dispatch({ type: 'SET_FILTER', payload });
   const [reload, setReload] = useState(0);
   const [showFilters, setShowFilters] = useState(false);
   const [roomPag, setRP] = useState({
@@ -913,11 +929,11 @@ const TAB_IMAGES = {
   }, []);
 
   useEffect(() => {
-    if (!budget) return;
+    if (!budget || preferences.error) return;
     const controller = new AbortController();
-    fetchRooms({ ...query, ...readBudget(), ...budget }, controller.signal);
+    fetchRooms({ ...query, ...readBudget(), ...budget, ...preferences.filters }, controller.signal);
     return () => controller.abort();
-  }, [fetchRooms, query, budget, reload]);
+  }, [fetchRooms, query, budget, preferences, reload]);
 
   // query 변경 시 URL searchParams 동기화 (방 탭일 때만)
   useEffect(() => {
@@ -1099,17 +1115,30 @@ const TAB_IMAGES = {
         <main className={styles.main}>
           {/* ════ 방 목록 ════ */}
           {activeTab === 'rooms' && (
+            <RoomQuickFilters key={JSON.stringify([query.minRoomSize, query.maxRoomSize])}
+              query={query} onChange={setFilter} />
+          )}
+          {activeTab === 'rooms' && preferences.error && (
+            <div className={styles.errorBox} role="alert">
+              <p>{preferences.error}</p>
+              <button type="button" onClick={() => setFilter({ ...INIT_QUERY, buildingId: undefined, ...budget })}>
+                상세 필터 초기화
+              </button>
+            </div>
+          )}
+          {activeTab === 'rooms' && (
             <RoomBudget
               key={JSON.stringify(budget ?? budgetError)}
               values={query}
+              preferences={preferences}
               budget={budget}
               error={budgetError}
               signedIn={Boolean(user)}
               selection={selection}
-              onChange={next => dispatch({ type: 'SET_FILTER', payload: { ...readBudget(), ...next } })}
+              onChange={next => setFilter({ ...readBudget(), ...next })}
             />
           )}
-          {activeTab === 'rooms' && !budgetError && (
+          {activeTab === 'rooms' && !budgetError && !preferences.error && (
             <>
               <div className={styles.sortRow}>
                 <span className={styles.resultCount}>

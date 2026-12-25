@@ -54,7 +54,11 @@ import org.myweb.uniplace.domain.payment.domain.entity.Payment;
 import org.myweb.uniplace.domain.payment.repository.PaymentRepository;
 import org.myweb.uniplace.domain.payment.repository.ServiceGoodsRepository;
 import org.myweb.uniplace.domain.property.api.dto.response.RoomSummaryResponse;
+import org.myweb.uniplace.domain.property.domain.enums.PetAllowedYn;
+import org.myweb.uniplace.domain.property.domain.enums.RentType;
+import org.myweb.uniplace.domain.property.domain.enums.RoomStatus;
 import org.myweb.uniplace.domain.property.domain.enums.RoomType;
+import org.myweb.uniplace.domain.property.domain.enums.SunDirection;
 import org.myweb.uniplace.domain.property.application.BuildingService;
 import org.myweb.uniplace.domain.property.application.RoomService;
 import org.myweb.uniplace.domain.property.domain.entity.Building;
@@ -537,7 +541,7 @@ class AiWireContractTest {
 
     @Test
     void springRoomCostsKeepZeroAndNullThroughFastApi() throws Exception {
-        var room = RoomSummaryResponse.builder().roomId(73).roomType(RoomType.one_room).roomNo(302).buildingNm("테스트 건물")
+        var room = RoomSummaryResponse.builder().roomId(73).roomSt(RoomStatus.available).roomType(RoomType.one_room).roomNo(302).buildingNm("테스트 건물")
                 .rentPrice(BigDecimal.ZERO).manageFee(BigDecimal.ZERO).deposit(null)
                 .parkingCapacity(2).floor(3).roomSize(new BigDecimal("22.20")).build();
         var rooms = mock(RoomService.class);
@@ -570,9 +574,9 @@ class AiWireContractTest {
         var rooms = mock(RoomService.class);
         var buildings = mock(BuildingService.class);
         when(buildings.searchPageWithFilters(any(), any(), any(), any())).thenReturn(Page.empty());
-        var match = RoomSummaryResponse.builder().roomId(71).rentPrice(new BigDecimal("600000"))
+        var match = RoomSummaryResponse.builder().roomId(71).roomSt(RoomStatus.available).rentPrice(new BigDecimal("600000"))
                 .manageFee(BigDecimal.ZERO).deposit(new BigDecimal("100000")).build();
-        var unknown = RoomSummaryResponse.builder().roomId(72).rentPrice(BigDecimal.ZERO)
+        var unknown = RoomSummaryResponse.builder().roomId(72).roomSt(RoomStatus.available).rentPrice(BigDecimal.ZERO)
                 .manageFee(null).deposit(new BigDecimal("50000")).build();
         when(rooms.searchPage(any(), any())).thenAnswer(invocation -> {
             org.myweb.uniplace.domain.property.api.dto.request.RoomSearchRequest query = invocation.getArgument(0);
@@ -593,6 +597,40 @@ class AiWireContractTest {
             assertThat(recommendations.size()).isOne();
             assertThat(recommendations.get(0).path("room_id").intValue()).isEqualTo(71);
             assertThat(result.getAnswer()).contains("총 1개", "관리비 0원", "보증금 50,000원 이상 100,000원 이하");
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
+    void chatRoomPreferencesRejectChangedOrUnavailableCandidates() throws Exception {
+        var body = json.readValue("""
+            {"intent":"ROOM_AVAILABILITY_SEARCH","slots":{
+              "buildingId":7,"room_no":305,"rentType":"stay","sun_direction":"s","petAllowedYn":"Y",
+              "minRoomCapacity":2,"max_room_capacity":2,"minRoomSize":23.5,"maxRoomSize":24,
+              "roomType":"two_room","minParkingCapacity":1,"maxRentPrice":600000}}
+            """, AiAgentChatbotRequest.class);
+        var rooms = mock(RoomService.class);
+        var buildings = mock(BuildingService.class);
+        when(buildings.searchPageWithFilters(any(), any(), any(), any())).thenReturn(Page.empty());
+        var candidate = RoomSummaryResponse.builder().roomId(101).buildingId(7).roomNo(305)
+                .buildingNm("테스트 지점").roomSt(RoomStatus.available).rentPrice(new BigDecimal("600000"))
+                .rentType(RentType.stay).sunDirection(SunDirection.s).roomType(RoomType.two_room)
+                .petAllowedYn(PetAllowedYn.Y).roomSize(new BigDecimal("23.50")).roomCapacity(2).parkingCapacity(1);
+        when(rooms.searchPage(any(), any())).thenReturn(new PageImpl<>(List.of(
+                candidate.build(), candidate.roomId(102).buildingId(8).build(),
+                candidate.roomId(103).buildingId(7).roomSt(RoomStatus.contracted).build(),
+                candidate.roomId(104).roomSt(null).build(),
+                candidate.roomId(105).roomSt(RoomStatus.available).sunDirection(SunDirection.n).build())));
+        var useCase = new RoomAvailabilityUseCase(gateway, rooms, buildings);
+        var controller = new AiController(useCase::execute, json, null, client, null);
+        try {
+            authenticate(USER, "tenant");
+            var result = controller.agentChatbot(body).getData();
+            var recommendations = json.valueToTree(result.getMetadata()).path("recommendations");
+            assertThat(recommendations.size()).isOne();
+            assertThat(recommendations.get(0).path("room_id").intValue()).isEqualTo(101);
+            assertThat(result.getAnswer()).contains("총 1개", "305호", "남향", "단기", "23.5㎡");
         } finally {
             SecurityContextHolder.clearContext();
         }

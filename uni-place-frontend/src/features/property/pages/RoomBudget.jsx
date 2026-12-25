@@ -4,6 +4,8 @@ import { formatMoney } from '../../../shared/utils/formatMoney';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import { propertyApi } from '../api/propertyApi';
 import { budgetFields, budgetIssues, parseBudget } from '../utils/roomBudget';
+import { matchesPreferences } from '../utils/roomPreferences';
+import { roomTypeLabel, withUnit } from '../utils/roomLabels';
 import { formatRoomCosts } from '../utils/roomCosts';
 import { comparisonLimit, validRoomId } from '../hooks/useRoomSelection';
 import { CompareToggle } from './RoomComparison';
@@ -16,23 +18,28 @@ function rangeText(low, high) {
   return `${formatMoney(low)} ~ ${formatMoney(high)}`;
 }
 
-async function fetchSuggestions(budget, signal) {
-  const data = await propertyApi.recommendByBudget(budget, signal);
+async function fetchSuggestions(budget, filters, signal) {
+  const data = await propertyApi.recommendByBudget({ ...budget, ...filters }, signal);
   const options = data?.metadata?.recommendations;
   if (!Array.isArray(options)) throw new Error('추천 결과를 확인할 수 없습니다.');
-  const ids = [...new Set(options.map(item => item?.room_id).filter(validRoomId))].slice(0, comparisonLimit);
-  // Recheck current public details before presenting any room as available and within budget.
-  const results = await Promise.allSettled(ids.map(id => propertyApi.getRoomDetail(id, signal)));
+  const ids = [...new Set(options.map(item => item?.room_id).filter(validRoomId))].slice(0, 5);
   const rooms = [];
-  results.forEach(({ value }, index) => {
-    if (value?.roomId !== ids[index] || value.roomSt !== 'available' || budgetIssues(value, budget).length) return;
-    const { roomId, buildingNm, buildingAddr, roomNo } = value;
-    rooms.push({ roomId, buildingNm, buildingAddr, roomNo, costs: formatRoomCosts(value) });
-  });
+  // Keep the original ranking and only look up reserves when a candidate has changed.
+  while (ids.length && rooms.length < comparisonLimit) {
+    signal.throwIfAborted();
+    const batch = ids.splice(0, comparisonLimit - rooms.length);
+    const results = await Promise.allSettled(batch.map(id => propertyApi.getRoomDetail(id, signal)));
+    results.forEach(({ value }, index) => {
+      if (value?.roomId !== batch[index] || !matchesPreferences(value, filters) || budgetIssues(value, budget).length) return;
+      const { roomId, buildingNm, buildingAddr, roomNo, roomType, roomSize, floor } = value;
+      rooms.push({ roomId, buildingNm, buildingAddr, roomNo, roomType, roomSize, floor, costs: formatRoomCosts(value) });
+    });
+  }
   return { rooms, skipped: rooms.length < Math.min(comparisonLimit, options.length) };
 }
 
-function Suggestions({ budget, selection }) {
+function Suggestions({ budget, selection, preferences, unavailable }) {
+  const [includeFilters, setIncludeFilters] = useState(false);
   const { search } = useLocation();
   const request = useRef(null);
   const [result, setResult] = useState(null);
@@ -44,7 +51,7 @@ function Suggestions({ budget, selection }) {
     request.current = controller;
     setResult({ loading: true });
     try {
-      const next = await fetchSuggestions(budget, controller.signal);
+      const next = await fetchSuggestions(budget, includeFilters ? preferences.filters : {}, controller.signal);
       if (!controller.signal.aborted) setResult(next);
     } catch {
       if (!controller.signal.aborted) setResult({ error: true });
@@ -53,16 +60,29 @@ function Suggestions({ budget, selection }) {
 
   return (
     <div className={styles.suggestions}>
+      {preferences.summary && !unavailable && (
+        <label className={styles.include}>
+          <input type="checkbox" checked={includeFilters} onChange={event => {
+            request.current?.abort();
+            setResult(null);
+            setIncludeFilters(event.target.checked);
+          }} />
+          <strong>검색 조건도 적용</strong>
+          <span>{preferences.summary}</span>
+        </label>
+      )}
       <div className={styles.actions}>
         <button type="button" onClick={recommend} disabled={result?.loading}>
-          {result?.loading ? '추천 확인 중…' : result ? '다시 추천받기' : 'AI 예산 추천'}
+          {result?.loading ? '추천 확인 중…' : result ? '다시 추천받기' : includeFilters ? 'AI 맞춤 추천' : 'AI 예산 추천'}
         </button>
-        <span>전체 지점에서 예산 조건만 적용해 입주 가능한 방을 최대 3개 찾습니다.</span>
+        <span>{includeFilters
+          ? '예산과 선택한 검색 조건에 맞는 입주 가능 방을 최대 3개 찾습니다.'
+          : '전체 지점에서 예산 조건만 적용해 입주 가능한 방을 최대 3개 찾습니다.'}</span>
       </div>
       <div role="status">
         {result?.error && <p>추천을 불러오지 못했습니다. 다시 시도해 주세요.</p>}
-        {result?.skipped && <p>입주 상태나 금액이 바뀌었거나 확인할 수 없는 방은 제외했습니다.</p>}
-        {result?.rooms?.length === 0 && !result.skipped && <p>예산에 맞는 입주 가능 방이 없습니다.</p>}
+        {result?.skipped && <p>조건이 바뀌었거나 최신 정보를 확인할 수 없는 방은 제외했습니다.</p>}
+        {result?.rooms?.length === 0 && !result.skipped && <p>조건에 맞는 입주 가능 방이 없습니다.</p>}
       </div>
       {result?.rooms?.length > 0 && (
         <ul className={styles.cards} aria-label="예산에 맞는 추천 방">
@@ -71,6 +91,7 @@ function Suggestions({ budget, selection }) {
               <Link to={`/rooms/${room.roomId}`} state={{ fromList: true, search }}>
                 {formatBuildingDisplay(room)} {room.roomNo}호
               </Link>
+              <span>{roomTypeLabel[room.roomType] ?? '유형 미정'} · {withUnit(room.roomSize, '㎡')} · {withUnit(room.floor, '층')}</span>
               <strong>월세 {room.costs.rent}</strong>
               <span>관리비 {room.costs.managementFee}</span>
               <span>보증금 {room.costs.deposit}</span>
@@ -83,7 +104,7 @@ function Suggestions({ budget, selection }) {
   );
 }
 
-export default function RoomBudget({ values, budget, error, onChange, selection, signedIn }) {
+export default function RoomBudget({ values, budget, error, onChange, selection, signedIn, preferences }) {
   const [editing, setEditing] = useState(Boolean(error));
   const [warning, setWarning] = useState(error);
   const active = budgetFields.filter(({ min, max }) => budget?.[min] != null || budget?.[max] != null);
@@ -133,7 +154,11 @@ export default function RoomBudget({ values, budget, error, onChange, selection,
         </form>
       )}
       {warning && <p role="alert">{warning}</p>}
-      {!editing && signedIn && active.length > 0 && <Suggestions budget={budget} selection={selection} />}
+      {!editing && signedIn && active.length > 0 && !preferences.error && (
+        <Suggestions key={JSON.stringify([values.roomSt, preferences.filters])}
+          budget={budget} selection={selection} preferences={preferences}
+          unavailable={values.roomSt != null && values.roomSt !== 'available'} />
+      )}
     </section>
   );
 }

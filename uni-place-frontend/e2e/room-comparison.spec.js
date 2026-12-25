@@ -157,3 +157,65 @@ test('signed-in recommendations use only budget fields and recheck live availabi
   await expect(choose(page, 101)).toHaveAttribute('aria-pressed', 'true');
   expect(requests).toHaveLength(2);
 });
+
+test('mobile search combines quick filters, validates area and keeps them across detail navigation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 840 });
+  await mockRooms(page);
+  await page.goto(`${origin}/rooms?maxRentPrice=600000&page=2`);
+  const quick = page.getByRole('region', { name: '자주 쓰는 검색 조건' });
+  for (const name of ['입주 가능', '반려동물 허용', '주차 가능']) {
+    await quick.getByRole('button', { name }).click();
+  }
+  await quick.getByRole('button', { name: '면적' }).click();
+  await quick.getByLabel('최소 면적').fill('25');
+  await quick.getByLabel('최대 면적').fill('24');
+  await quick.getByRole('button', { name: '면적 적용' }).click();
+  await expect(quick.getByRole('alert')).toHaveText('최소 면적이 최대 면적보다 큽니다.');
+  await quick.getByLabel('최소 면적').fill('22.75');
+  const request = page.waitForRequest(r => r.url().includes('/api/rooms?') && r.url().includes('minRoomSize=22.75'));
+  await quick.getByRole('button', { name: '면적 적용' }).click();
+  expect(Object.fromEntries(new URL((await request).url()).searchParams)).toMatchObject({
+    page: '1', maxRentPrice: '600000', roomSt: 'available', petAllowedYn: 'Y',
+    minParkingCapacity: '1', minRoomSize: '22.75', maxRoomSize: '24',
+  });
+  await page.getByText('101호 · 1층', { exact: true }).click();
+  await page.getByRole('navigation', { name: '현재 위치' }).getByRole('button', { name: '방 찾기' }).click();
+  await expect(quick.getByRole('button', { name: '주차 가능' })).toHaveAttribute('aria-pressed', 'true');
+  await quick.getByRole('button', { name: /면적 22.75~24㎡/ }).click();
+  await quick.getByRole('button', { name: '면적 초기화' }).click();
+  await expect(page).not.toHaveURL(/RoomSize/);
+  await expect(page).toHaveURL(/minParkingCapacity=1/);
+  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('opted-in matching rechecks filters on detail, fills gaps in rank order and clears outdated results', async ({ page }) => {
+  const rooms = await mockRooms(page);
+  for (const room of rooms) Object.assign(room, { buildingId: 7, petAllowedYn: 'Y', parkingCapacity: 2 });
+  rooms[0].parkingCapacity = 0;
+  await page.addInitScript(() => localStorage.setItem('access_token', 'fixture'));
+  await page.route(`${origin}/api/users/me`, route => route.fulfill({
+    json: { success: true, data: { userId: 'tenant', userRole: 'tenant' } },
+  }));
+  const requests = [];
+  await page.route(`${origin}/api/ai/chat/agent-chatbot`, route => {
+    requests.push(route.request().postDataJSON());
+    const recommendations = [1, 4, 2, 3].map(room_id => ({ room_id }));
+    return route.fulfill({ json: { success: true, data: { metadata: { recommendations } } } });
+  });
+  await page.goto(`${origin}/rooms?buildingId=7&roomType=one_room&minRoomSize=24&maxRentPrice=600000&petAllowedYn=Y&minParkingCapacity=1&sort=deposit`);
+  const optIn = page.getByRole('checkbox', { name: /검색 조건도 적용/ });
+  await expect(optIn).not.toBeChecked();
+  await optIn.check();
+  await page.getByRole('button', { name: 'AI 맞춤 추천' }).click();
+  const list = page.getByRole('list', { name: '예산에 맞는 추천 방' });
+  await expect(list.getByRole('link')).toHaveText(['가람 104호', '가람 102호', '가람 103호']);
+  expect(requests).toEqual([{ intent: 'ROOM_AVAILABILITY_SEARCH', slots: {
+    buildingId: 7, roomType: 'one_room', minRoomSize: 24, maxRentPrice: 600000, petAllowedYn: 'Y', minParkingCapacity: 1,
+  } }]);
+  await list.getByRole('button', { name: '가람 104호 비교' }).click();
+  await page.getByRole('button', { name: '주차 가능' }).click();
+  await expect(list).toHaveCount(0);
+  await expect(optIn).not.toBeChecked();
+  await expect(choose(page, 104)).toHaveAttribute('aria-pressed', 'true');
+  expect(requests).toHaveLength(1);
+});

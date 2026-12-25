@@ -133,6 +133,39 @@ class ContractRenewalCandidatesMySqlTest {
     }
 
     @Test
+    void chatFiltersFindAnEligibleRoomBeyondTheFirstThirtyCandidates() {
+        jdbc.update("""
+            INSERT INTO building (building_id, building_nm, building_addr, delete_yn, parking_capacity)
+            VALUES (?, 'Preference fixture', 'fixture', 'N', 1)
+            """, BUILDING);
+        for (int id = 731001; id <= 731032; id++) {
+            room(id, BUILDING, 500000, "available", "N");
+        }
+        jdbc.update("""
+            UPDATE rooms SET sun_direction = 's', room_capacity = 2, rent_type = 'stay',
+                             pet_allowed_yn = 'Y', room_size = 22.75
+             WHERE room_id IN (731031, 731032)
+            """);
+        jdbc.update("UPDATE rooms SET room_capacity = 3 WHERE room_id = 731032");
+        var buildings = mock(BuildingService.class);
+        when(buildings.searchPageWithFilters(any(), any(), any(), any())).thenReturn(Page.empty());
+        var useCase = new RoomAvailabilityUseCase(request -> AiGatewayResponse.builder()
+            .metadata(request.getSlots()).build(), new RoomServiceImpl(rooms, null, mock(FileService.class)), buildings);
+        var filters = Map.of("buildingId", BUILDING, "maxRentPrice", 500000, "sun_direction", "s",
+                "minRoomCapacity", 2, "maxRoomCapacity", 2, "rentType", "stay", "petAllowedYn", "Y",
+                "minRoomSize", "22.75", "maxRoomSize", "22.75", "minParkingCapacity", 1);
+        var response = useCase.execute(AiGatewayRequest.builder().intent(AiIntent.ROOM_AVAILABILITY_SEARCH)
+                .slots(Map.of("slots", filters)).build());
+
+        @SuppressWarnings("unchecked")
+        var candidates = (java.util.List<Map<String, Object>>) response.getMetadata().get("items");
+        assertThat(response.getMetadata()).containsEntry("matched_room_count", 1L);
+        assertThat(candidates).singleElement().satisfies(room -> assertThat(room)
+                .containsEntry("room_id", 731031).containsEntry("building_id", BUILDING)
+                .containsEntry("rent_type", "stay").containsEntry("sun_direction", "s"));
+    }
+
+    @Test
     void availabilitySearchAppliesParkingAndBudgetBeforeSelectingTheFirstPage() {
         jdbc.update("""
             INSERT INTO building (building_id, building_nm, building_addr, delete_yn, parking_capacity) VALUES
