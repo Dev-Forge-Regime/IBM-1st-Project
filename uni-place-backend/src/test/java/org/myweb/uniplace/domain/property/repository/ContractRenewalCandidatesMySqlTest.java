@@ -8,6 +8,8 @@ import org.myweb.uniplace.domain.ai.application.gateway.dto.AiGatewayResponse;
 import org.myweb.uniplace.domain.ai.application.usecase.RoomAvailabilityUseCase;
 import org.myweb.uniplace.domain.ai.domain.AiIntent;
 import org.myweb.uniplace.domain.file.application.FileService;
+import org.myweb.uniplace.domain.property.api.dto.request.RoomSearchRequest;
+import org.myweb.uniplace.domain.property.api.dto.response.RoomSummaryResponse;
 import org.myweb.uniplace.domain.property.application.BuildingService;
 import org.myweb.uniplace.domain.property.application.RoomServiceImpl;
 import org.myweb.uniplace.domain.property.domain.entity.Room;
@@ -16,6 +18,7 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -83,6 +86,50 @@ class ContractRenewalCandidatesMySqlTest {
             INSERT INTO rooms (room_id, building_id, room_no, floor, room_size, rent_price, room_st, delete_yn)
             VALUES (?, ?, ?, 2, 23, ?, ?, ?)
             """, roomId, building, roomId - 731000, rent, status, deleted);
+    }
+
+    @Test
+    void costFiltersRequireKnownAmountsOnlyForTheRequestedFieldsBeforePagination() {
+        jdbc.update("""
+            INSERT INTO building (building_id, building_nm, building_addr, delete_yn)
+            VALUES (?, 'Cost fixture', 'fixture', 'N')
+            """, BUILDING);
+        jdbc.update("""
+            INSERT INTO rooms (building_id, room_no, floor, room_size, rent_price, deposit, manage_fee) VALUES
+                (?, 1, 2, 23, 500000, NULL, NULL),
+                (?, 2, 2, 23, 500000, 0, NULL),
+                (?, 3, 2, 23, 500000, NULL, 0),
+                (?, 4, 2, 23, 500000, 0, 0),
+                (?, 5, 2, 23, 500000, 2147483648, 50000),
+                (?, 6, 2, 23, 500000, 2147483649, 50001)
+            """, BUILDING, BUILDING, BUILDING, BUILDING, BUILDING, BUILDING);
+
+        var service = new RoomServiceImpl(rooms, null, mock(FileService.class));
+        var sort = Sort.by("roomNo");
+        var all = PageRequest.of(0, 10, sort);
+        var query = RoomSearchRequest.builder().buildingId(BUILDING).build();
+        assertThat(service.searchPage(query, all)).extracting(RoomSummaryResponse::getRoomNo)
+                .containsExactly(1, 2, 3, 4, 5, 6);
+        query.setMaxDeposit(BigDecimal.ZERO);
+        assertThat(service.searchPage(query, all))
+                .extracting(RoomSummaryResponse::getRoomNo).containsExactly(2, 4);
+        query.setMaxDeposit(null);
+        query.setMaxManageFee(BigDecimal.ZERO);
+        assertThat(service.searchPage(query, all))
+                .extracting(RoomSummaryResponse::getRoomNo).containsExactly(3, 4);
+
+        var bounded = RoomSearchRequest.builder().buildingId(BUILDING)
+                .minDeposit(BigDecimal.ZERO).minManageFee(BigDecimal.ZERO).build();
+        assertThat(service.searchPage(bounded, all))
+                .extracting(RoomSummaryResponse::getRoomNo).containsExactly(4, 5, 6);
+        bounded.setMaxDeposit(BigDecimal.valueOf(2_147_483_648L));
+        bounded.setMaxManageFee(BigDecimal.valueOf(50_000));
+        var first = service.searchPage(bounded, PageRequest.of(0, 1, sort));
+        assertThat(first.getTotalElements()).isEqualTo(2);
+        assertThat(first.getTotalPages()).isEqualTo(2);
+        assertThat(first).extracting(RoomSummaryResponse::getRoomNo).containsExactly(4);
+        assertThat(service.searchPage(bounded, PageRequest.of(1, 1, sort)))
+                .extracting(RoomSummaryResponse::getRoomNo).containsExactly(5);
     }
 
     @Test

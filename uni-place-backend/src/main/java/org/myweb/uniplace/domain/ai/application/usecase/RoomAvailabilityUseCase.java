@@ -22,6 +22,8 @@ import org.myweb.uniplace.domain.property.application.RoomService;
 import org.myweb.uniplace.domain.property.domain.enums.PetAllowedYn;
 import org.myweb.uniplace.domain.property.domain.enums.RoomStatus;
 import org.myweb.uniplace.domain.property.domain.enums.RoomType;
+import org.myweb.uniplace.global.exception.BusinessException;
+import org.myweb.uniplace.global.exception.ErrorCode;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -43,6 +45,10 @@ import org.springframework.transaction.annotation.Transactional;
 public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
 
     private static final Set<String> PARKING_OPTIONS = Set.of("parking", "park", "주차", "주차 가능", "주차가능");
+    private static final Set<String> SEARCH_FIELDS = Set.of(
+            "buildingNm", "buildingAddr", "roomType", "roomCapacity", "minParkingCapacity",
+            "minRoomSize", "maxRoomSize", "floor", "petAllowedYn", "option", "rentPrice",
+            "minRentPrice", "maxRentPrice", "minDeposit", "maxDeposit", "minManageFee", "maxManageFee");
 
     private final RoomService roomService;
     private final BuildingService buildingService;
@@ -60,6 +66,19 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
     public AiGatewayResponse execute(AiGatewayRequest request) {
         Map<String, Object> slots = new HashMap<>();
         if (request.getSlots() != null) slots.putAll(request.getSlots());
+        // Chat wraps search filters in slots. Only the server supplies candidates, counts and identity.
+        if (slots.remove("slots") instanceof Map<?, ?> filters) {
+            for (String field : SEARCH_FIELDS) {
+                String snake = field.replaceAll("([A-Z])", "_$1").toLowerCase(Locale.ROOT);
+                if (slots.containsKey(field) || slots.containsKey(snake)) continue;
+                Object value = filters.containsKey(snake) ? filters.get(snake) : filters.get(field);
+                if (value == null) continue;
+                if (!(value instanceof Number || value instanceof String)) {
+                    throw new BusinessException(ErrorCode.BAD_REQUEST);
+                }
+                slots.put(field, value);
+            }
+        }
 
         // ── DB 전체 건물명 목록 조회 → LLM 건물명 매칭용 ────────────
         List<String> allBuildingNames = buildingService
@@ -107,6 +126,10 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
                 .buildingAddr(stringSlot(slots, "building_addr", "buildingAddr"))
                 .maxRentPrice(maxRent)
                 .minRentPrice(decimalSlot(slots, "min_rent_price", "minRentPrice"))
+                .minDeposit(decimalSlot(slots, "min_deposit", "minDeposit"))
+                .maxDeposit(decimalSlot(slots, "max_deposit", "maxDeposit"))
+                .minManageFee(decimalSlot(slots, "min_manage_fee", "minManageFee"))
+                .maxManageFee(decimalSlot(slots, "max_manage_fee", "maxManageFee"))
                 .minRoomCapacity(intSlot(slots, "room_capacity", "roomCapacity"))
                 .minRoomSize(decimalSlot(slots, "min_room_size", "minRoomSize"))
                 .maxRoomSize(decimalSlot(slots, "max_room_size", "maxRoomSize"))
@@ -196,9 +219,14 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
             String value = stringSlot(slots, key);
             if (value == null) continue;
             try {
-                return new BigDecimal(value);
-            } catch (NumberFormatException ignored) {
-                return null;
+                BigDecimal amount = new BigDecimal(value);
+                // Match FastAPI's exponent bound before binding a decimal in the database.
+                if (amount.scale() < -100 || amount.scale() > 100) {
+                    throw new BusinessException(ErrorCode.BAD_REQUEST);
+                }
+                return amount;
+            } catch (NumberFormatException invalid) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST);
             }
         }
         return null;

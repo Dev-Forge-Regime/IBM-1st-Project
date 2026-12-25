@@ -7,12 +7,12 @@ export function comparisonKey(user) {
   return id == null ? 'room-comparison:guest' : `room-comparison:member:${id}`;
 }
 
-const validId = id => Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647;
+export const validRoomId = id => Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647;
 
 function readIds(key) {
   try {
     const ids = JSON.parse(sessionStorage.getItem(key));
-    if (Array.isArray(ids)) return [...new Set(ids.filter(validId))].slice(0, comparisonLimit);
+    if (Array.isArray(ids)) return [...new Set(ids.filter(validRoomId))].slice(0, comparisonLimit);
   } catch {
     // Tabs without storage still support comparing rooms in memory.
   }
@@ -34,7 +34,7 @@ export function useRoomSelection(user) {
   }, [ids, key]);
 
   function toggle(id) {
-    if (!validId(id)) return;
+    if (!validRoomId(id)) return;
     setIds(current => {
       if (current.includes(id)) return current.filter(item => item !== id);
       return current.length < comparisonLimit ? [...current, id] : current;

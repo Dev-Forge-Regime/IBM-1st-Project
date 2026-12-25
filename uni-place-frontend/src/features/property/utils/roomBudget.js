@@ -1,0 +1,51 @@
+import { roomCosts } from './roomCosts';
+
+export const budgetFields = [
+  { label: '월세', cost: 'rent', min: 'minRentPrice', max: 'maxRentPrice' },
+  { label: '관리비', cost: 'managementFee', min: 'minManageFee', max: 'maxManageFee' },
+  { label: '보증금', cost: 'refundableDeposit', min: 'minDeposit', max: 'maxDeposit' },
+];
+
+const keys = budgetFields.flatMap(({ min, max }) => [min, max]);
+
+export function readBudget(params = new URLSearchParams()) {
+  return Object.fromEntries(keys.map(key => [key, params.get(key) || undefined]));
+}
+
+// Only the six numeric filters belong in a recommendation request.
+export function parseBudget(values) {
+  const budget = {};
+  for (const { label, min, max } of budgetFields) {
+    for (const key of [min, max]) {
+      const raw = String(values[key] ?? '').trim();
+      if (!raw) continue;
+      if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(raw)) {
+        return { error: `${label}에 0원 이상의 금액을 입력해 주세요. 소수점 두 자리까지 가능합니다.` };
+      }
+      const value = Number(raw.replaceAll(',', ''));
+      if (value >= 1e12) return { error: `${label} 금액은 1조 원 미만으로 입력해 주세요.` };
+      budget[key] = value;
+    }
+    if (budget[min] > budget[max]) return { error: `${label} 최솟값이 최댓값보다 큽니다.` };
+  }
+  return { budget };
+}
+
+export function budgetIssues(room, budget) {
+  const costs = roomCosts(room);
+  const issues = [];
+  for (const { label, cost, min, max } of budgetFields) {
+    if (budget[min] == null && budget[max] == null) continue;
+    const value = costs[cost];
+    const amount = typeof value === 'number' || typeof value === 'string' ? String(value) : '';
+    if (costs.currency !== 'KRW' || costs.unit !== 'major' ||
+        !/^\d+(?:\.\d+)?$/.test(amount) || !Number.isFinite(Number(amount))) {
+      issues.push(`${label} 확인 필요`);
+    } else if (value > budget[max]) {
+      issues.push(`${label} 초과`);
+    } else if (value < budget[min]) {
+      issues.push(`${label} 미달`);
+    }
+  }
+  return issues;
+}

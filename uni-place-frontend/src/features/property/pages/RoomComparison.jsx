@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import { propertyApi } from '../api/propertyApi';
 import { comparisonLimit } from '../hooks/useRoomSelection';
+import { budgetIssues } from '../utils/roomBudget';
 import { formatRoomCosts } from '../utils/roomCosts';
 import { rentTypeLabel, roomTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
 import styles from './RoomList.module.css';
@@ -40,18 +41,19 @@ export function CompareToggle({ room, selection }) {
 }
 
 // Read each room again when opening the table. Keep only the public comparison fields.
-async function loadColumn(id, signal) {
+async function loadColumn(id, signal, budget) {
   try {
     const room = await propertyApi.getRoomDetail(id, signal);
     if (room?.roomId !== id) return { id, error: '정보 확인 실패' };
     const costs = formatRoomCosts(room);
-    return { id, name: roomName(room), values: rows.map(([, read]) => read(room, costs)) };
+    const issues = budget && Object.keys(budget).length ? budgetIssues(room, budget) : null;
+    return { id, name: roomName(room), issues, values: rows.map(([, read]) => read(room, costs)) };
   } catch (error) {
     return { id, error: [403, 404, 410].includes(error.status) ? '조회 불가' : '불러오기 실패' };
   }
 }
 
-function ComparisonDialog({ selection, onClose }) {
+function ComparisonDialog({ selection, onClose, budget }) {
   const dialog = useRef(null);
   const [differences, setDifferences] = useState(false);
   const [columns, setColumns] = useState({});
@@ -66,12 +68,12 @@ function ComparisonDialog({ selection, onClose }) {
   useEffect(() => {
     const request = new AbortController();
     for (const id of requested) {
-      loadColumn(id, request.signal).then(column => {
+      loadColumn(id, request.signal, budget).then(column => {
         if (!request.signal.aborted) setColumns(current => ({ ...current, [id]: column }));
       });
     }
     return () => request.abort();
-  }, [requested]);
+  }, [requested, budget]);
 
   const ready = ids.filter(id => columns[id]?.values);
   const loading = ids.some(id => !columns[id]);
@@ -108,6 +110,11 @@ function ComparisonDialog({ selection, onClose }) {
                   {column?.values
                     ? <Link to={`/rooms/${id}`} target="_blank" rel="noopener noreferrer">{name}</Link>
                     : <span>{name} · {column?.error ?? '확인 중'}</span>}
+                  {column?.issues && (
+                    <span className={column.issues.length ? styles.budgetWarning : styles.budgetMatch}>
+                      {column.issues.join(' · ') || '예산 범위 내'}
+                    </span>
+                  )}
                   <button type="button" aria-label={`${name} 제외`} onClick={() => toggle(id)}>제외</button>
                 </th>
               );
@@ -134,14 +141,14 @@ function ComparisonDialog({ selection, onClose }) {
   );
 }
 
-export default function RoomComparison({ selection }) {
+export default function RoomComparison({ selection, budget }) {
   const [open, setOpen] = useState(false);
   return (
     <div className={styles.compareBar}>
       <strong aria-live="polite">비교 {selection.ids.length} / {comparisonLimit}</strong>
       <button type="button" onClick={selection.clear}>전체 해제</button>
       <button type="button" onClick={() => setOpen(true)}>비교표 보기</button>
-      {open && <ComparisonDialog selection={selection} onClose={() => setOpen(false)} />}
+      {open && <ComparisonDialog budget={budget} selection={selection} onClose={() => setOpen(false)} />}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 // features/property/pages/RoomDetail.jsx
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
@@ -19,6 +19,7 @@ import { useReviewRooms } from '../../review/hooks/useReviewRooms';
 import RoomComparison, { CompareToggle } from './RoomComparison';
 import { comparisonKey, useRoomSelection } from '../hooks/useRoomSelection';
 import { rentTypeLabel, roomTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
+import { parseBudget, readBudget } from '../utils/roomBudget';
 import { formatRoomCosts } from '../utils/roomCosts';
 
 function StarRating({ value = 0, size = 'md' }) {
@@ -181,10 +182,9 @@ function RoomPage({ roomId, user }) {
   const navigate = useNavigate();
   const { state } = useLocation();
   const selection = useRoomSelection(user);
-  const backToList = () => navigate({
-    pathname: '/rooms',
-    search: state?.fromList && typeof state.search === 'string' ? state.search : '',
-  });
+  const search = state?.fromList && typeof state.search === 'string' ? state.search : '';
+  const { budget } = useMemo(() => parseBudget(readBudget(new URLSearchParams(search))), [search]);
+  const backToList = () => navigate({ pathname: '/rooms', search });
   const isAdmin = String(user?.userRole ?? '').toLowerCase() === 'admin';
 
   const [room, setRoom] = useState(null);
@@ -372,7 +372,7 @@ function RoomPage({ roomId, user }) {
       </nav>
 
       <div className={styles.container}>
-        {selection.ids.length > 0 && <RoomComparison selection={selection} />}
+        {selection.ids.length > 0 && <RoomComparison selection={selection} budget={budget} />}
         {/* ── 상단: 이미지 + 기본정보 ── */}
         <div className={styles.topGrid}>
           <div className={styles.galleryCol}>

@@ -869,3 +869,31 @@
   .comparison th button { padding: 6px 8px; }
   .differences { font-size: 13px; margin-right: 0; }
 }
+
+.roomFilters { position: sticky; top: 24px; }
+.filterToggle { display: none; }
+.budgetMatch, .budgetWarning {
+  margin-top: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 185px;
+  margin-left: auto;
+  line-height: 1.45;
+}
+.budgetMatch { color: #286344; }
+.budgetWarning { color: #983d14; }
+@media (max-width: 900px) {
+  .roomFilters { position: static; }
+  .filterToggle {
+    display: block;
+    width: 100%;
+    border: 1px solid #dbceb7;
+    background: white;
+    color: #65451f;
+    padding: 12px;
+    font-weight: 600;
+    border-radius: 10px;
+    cursor: pointer;
+  }
+  .filterToggle[aria-expanded="false"] + div { display: none; }
+}

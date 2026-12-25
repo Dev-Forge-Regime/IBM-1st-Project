@@ -10,9 +10,11 @@ import Modal from '../../../shared/components/Modal/Modal';
 import TourReservationList from '../../reservation/pages/TourReservationList';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import { toApiImageUrl } from '../../../shared/utils/imageUrl';
-import { getBranchLabel, formatBuildingDisplay } from '../../../shared/utils/branchLabel';
+import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import { useAuth } from '../../user/hooks/useAuth';
 import { comparisonKey, useRoomSelection } from '../hooks/useRoomSelection';
+import RoomBudget from './RoomBudget';
+import { parseBudget, readBudget } from '../utils/roomBudget';
 import RoomComparison, { CompareToggle } from './RoomComparison';
 import { rentTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
 import { formatRoomCosts } from '../utils/roomCosts';
@@ -30,10 +32,7 @@ const INIT_QUERY = {
   floor: undefined,
   sunDirection: undefined,
   petAllowedYn: undefined,
-  minRentPrice: undefined,
-  maxRentPrice: undefined,
-  minDeposit: undefined,
-  maxDeposit: undefined,
+  ...readBudget(),
   minRoomCapacity: undefined,
   maxRoomCapacity: undefined,
   buildingNm: undefined,
@@ -42,8 +41,6 @@ function queryReducer(state, action) {
   switch (action.type) {
     case 'SET_FILTER':
       return { ...state, ...action.payload, page: 1 };
-    case 'SET_STATE': // page 리셋 없이 state만 변경 (UI 동기화용)
-      return { ...state, ...action.payload };
     case 'SET_PAGE':
       return { ...state, page: action.payload };
     case 'SET_SORT':
@@ -318,8 +315,6 @@ function SpaceCard({ space, onClick }) {
   );
 }
 
-// getBranchLabel / formatBuildingDisplay → shared/utils/branchLabel.js 에서 import
-
 // ─── 방 필터 패널 ─────────────────────────────────────────────
 function FilterPanel({
   query,
@@ -328,12 +323,11 @@ function FilterPanel({
   buildingLoading,
   roomNoCandidates = [],
 }) {
+  // Resolve a label for links containing only a building ID without changing the search.
+  const buildingName = query.buildingNm ?? (query.buildingId == null ? '' :
+    buildings.find(item => item.buildingId === query.buildingId)?.buildingNm ?? '');
   const [local, setLocal] = useState({
     buildingNm: '',
-    minRentPrice: '',
-    maxRentPrice: '',
-    minDeposit: '',
-    maxDeposit: '',
     minRoomCapacity: '',
     maxRoomCapacity: '',
     roomNo: '',
@@ -343,22 +337,14 @@ function FilterPanel({
 
   useEffect(() => {
     setLocal({
-      buildingNm: query.buildingNm ?? '',
-      minRentPrice: query.minRentPrice ?? '',
-      maxRentPrice: query.maxRentPrice ?? '',
-      minDeposit: query.minDeposit ?? '',
-      maxDeposit: query.maxDeposit ?? '',
+      buildingNm: buildingName,
       minRoomCapacity: query.minRoomCapacity ?? '',
       maxRoomCapacity: query.maxRoomCapacity ?? '',
       roomNo: query.roomNo ?? '',
       floor: query.floor ?? '',
     });
   }, [
-    query.buildingNm,
-    query.minRentPrice,
-    query.maxRentPrice,
-    query.minDeposit,
-    query.maxDeposit,
+    buildingName,
     query.minRoomCapacity,
     query.maxRoomCapacity,
     query.roomNo,
@@ -509,7 +495,7 @@ function FilterPanel({
             <select
               className={styles.filterSelect}
               style={{ display: 'none' }}
-              value={query.buildingNm || ''}
+              value={buildingName}
               onChange={(e) => {
                 dispatch({
                   type: 'SET_FILTER',
@@ -650,65 +636,7 @@ function FilterPanel({
         </select>
       </section>
 
-      {/* ── 6. 월세 범위 ── */}
-      <section className={styles.filterSection}>
-        <h3 className={styles.filterLabel}>월세 범위 (원)</h3>
-        <p className={styles.filterHint}>
-          입력 후 Enter 또는 다른 곳 클릭 시 적용
-        </p>
-        <div className={styles.rangeRow}>
-          <input
-            className={styles.filterInput}
-            type="number"
-            placeholder="최소"
-            value={local.minRentPrice}
-            onChange={setL('minRentPrice')}
-            onBlur={cNum('minRentPrice')}
-            onKeyDown={kNum('minRentPrice')}
-          />
-          <span className={styles.rangeSep}>~</span>
-          <input
-            className={styles.filterInput}
-            type="number"
-            placeholder="최대"
-            value={local.maxRentPrice}
-            onChange={setL('maxRentPrice')}
-            onBlur={cNum('maxRentPrice')}
-            onKeyDown={kNum('maxRentPrice')}
-          />
-        </div>
-      </section>
-
-      {/* ── 7. 보증금 범위 ── */}
-      <section className={styles.filterSection}>
-        <h3 className={styles.filterLabel}>보증금 범위 (원)</h3>
-        <p className={styles.filterHint}>
-          입력 후 Enter 또는 다른 곳 클릭 시 적용
-        </p>
-        <div className={styles.rangeRow}>
-          <input
-            className={styles.filterInput}
-            type="number"
-            placeholder="최소"
-            value={local.minDeposit}
-            onChange={setL('minDeposit')}
-            onBlur={cNum('minDeposit')}
-            onKeyDown={kNum('minDeposit')}
-          />
-          <span className={styles.rangeSep}>~</span>
-          <input
-            className={styles.filterInput}
-            type="number"
-            placeholder="최대"
-            value={local.maxDeposit}
-            onChange={setL('maxDeposit')}
-            onBlur={cNum('maxDeposit')}
-            onKeyDown={kNum('maxDeposit')}
-          />
-        </div>
-      </section>
-
-      {/* ── 8. 수용 인원 ── */}
+      {/* ── 6. 수용 인원 ── */}
       <section className={styles.filterSection}>
         <h3 className={styles.filterLabel}>수용 인원</h3>
         <div className={styles.rangeRow}>
@@ -885,10 +813,7 @@ const TAB_IMAGES = {
       floor: n('floor'),
       sunDirection: p('sunDirection'),
       petAllowedYn: p('petAllowedYn'),
-      minRentPrice: n('minRentPrice'),
-      maxRentPrice: n('maxRentPrice'),
-      minDeposit: n('minDeposit'),
-      maxDeposit: n('maxDeposit'),
+      ...readBudget(searchParams),
       minRoomCapacity: n('minRoomCapacity'),
       maxRoomCapacity: n('maxRoomCapacity'),
       buildingNm: p('buildingNm'),
@@ -899,6 +824,9 @@ const TAB_IMAGES = {
   const [query, dispatch] = useReducer(queryReducer, undefined, queryFromUrl);
   const [rooms, setRooms] = useState([]);
   const selection = useRoomSelection(user);
+  const { budget, error: budgetError } = useMemo(() => parseBudget(query), [query]);
+  const [reload, setReload] = useState(0);
+  const [showFilters, setShowFilters] = useState(false);
   const [roomPag, setRP] = useState({
     page: 1,
     totalPages: 1,
@@ -937,19 +865,20 @@ const TAB_IMAGES = {
   }, []);
 
   /* ── 방 fetch ── */
-  const fetchRooms = useCallback(async (q) => {
+  const fetchRooms = useCallback(async (q, signal) => {
     setRL(true);
     setRE(null);
     try {
       // _rating은 클라이언트 정렬이므로 API에는 기본값으로 전달
       const apiQ = q.sort === '_rating' ? { ...q, sort: 'roomId' } : q;
-      const data = await propertyApi.getRoomsAll(apiQ);
+      const data = await propertyApi.getRoomsAll(apiQ, signal);
+      if (signal.aborted) return;
       const content = data?.content ?? [];
       const enriched = await Promise.all(
         content.map(async (room) => {
           try {
             const res = await fetch(
-              `/api/reviews/rooms/${room.roomId}/summary`
+              `/api/reviews/rooms/${room.roomId}/summary`, { signal }
             );
             const json = await res.json();
             return {
@@ -962,6 +891,7 @@ const TAB_IMAGES = {
           }
         })
       );
+      if (signal.aborted) return;
       const sorted =
         q.sort === '_rating'
           ? [...enriched].sort((a, b) => (b._rating ?? 0) - (a._rating ?? 0))
@@ -973,15 +903,21 @@ const TAB_IMAGES = {
         totalElements: data?.totalElements ?? 0,
       });
     } catch (err) {
+      if (signal.aborted) return;
+      setRooms([]);
+      setRP({ page: 1, totalPages: 1, totalElements: 0 });
       setRE(err?.message || '방 목록을 불러올 수 없습니다.');
     } finally {
-      setRL(false);
+      if (!signal.aborted) setRL(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchRooms(query);
-  }, [fetchRooms, query]);
+    if (!budget) return;
+    const controller = new AbortController();
+    fetchRooms({ ...query, ...readBudget(), ...budget }, controller.signal);
+    return () => controller.abort();
+  }, [fetchRooms, query, budget, reload]);
 
   // query 변경 시 URL searchParams 동기화 (방 탭일 때만)
   useEffect(() => {
@@ -1059,27 +995,6 @@ const TAB_IMAGES = {
           const loaded = d?.content ?? [];
           setBldgs(loaded);
           setBldgLoaded(true);
-
-          // URL에 buildingId가 있고 buildingNm이 아직 없으면 sync
-          // query.buildingId는 queryFromUrl()에서 이미 설정됨 → API 필터 이미 적용 중
-          // buildingNm만 추가로 채워서 필터 select UI에 선택값 표시
-          const urlBuildingId = searchParams.get('buildingId');
-          if (urlBuildingId && !searchParams.get('buildingNm')) {
-            const found = loaded.find(
-              (b) => String(b.buildingId) === String(urlBuildingId)
-            );
-            if (found) {
-              // SET_STATE: page 리셋·재조회 없이 buildingNm만 query에 보완
-              // (buildingId로 첫 fetch는 queryFromUrl에서 이미 완료)
-              dispatch({
-                type: 'SET_STATE',
-                payload: {
-                  buildingNm: found.buildingNm,
-                  buildingId: Number(urlBuildingId),
-                },
-              });
-            }
-          }
         })
         .catch(() => {})
         .finally(() => setBL(false));
@@ -1148,13 +1063,21 @@ const TAB_IMAGES = {
       <div className={styles.layout}>
         {/* 필터 패널 */}
         {activeTab === 'rooms' ? (
-          <FilterPanel
-            query={query}
-            dispatch={dispatch}
-            buildings={buildings}
-            buildingLoading={bldgLoading}
-            roomNoCandidates={roomNoCandidates}
-          />
+          <div className={styles.roomFilters}>
+            <button type="button" className={styles.filterToggle} aria-expanded={showFilters}
+              aria-controls="room-filters" onClick={() => setShowFilters(!showFilters)}>
+              {showFilters ? '상세 필터 접기' : '상세 필터 열기'}
+            </button>
+            <div id="room-filters">
+              <FilterPanel
+                query={query}
+                dispatch={dispatch}
+                buildings={buildings}
+                buildingLoading={bldgLoading}
+                roomNoCandidates={roomNoCandidates}
+              />
+            </div>
+          </div>
         ) : activeTab === 'spaces' ? (
           <SpaceFilterPanel
             query={spaceQ}
@@ -1176,6 +1099,17 @@ const TAB_IMAGES = {
         <main className={styles.main}>
           {/* ════ 방 목록 ════ */}
           {activeTab === 'rooms' && (
+            <RoomBudget
+              key={JSON.stringify(budget ?? budgetError)}
+              values={query}
+              budget={budget}
+              error={budgetError}
+              signedIn={Boolean(user)}
+              selection={selection}
+              onChange={next => dispatch({ type: 'SET_FILTER', payload: { ...readBudget(), ...next } })}
+            />
+          )}
+          {activeTab === 'rooms' && !budgetError && (
             <>
               <div className={styles.sortRow}>
                 <span className={styles.resultCount}>
@@ -1225,7 +1159,7 @@ const TAB_IMAGES = {
                   </select>
                 </div>
               </div>
-              {selection.ids.length > 0 && <RoomComparison selection={selection} />}
+              {selection.ids.length > 0 && <RoomComparison selection={selection} budget={budget} />}
               {roomLoading && (
                 <div className={styles.loadingWrap}>
                   <div className={styles.spinner} />
@@ -1235,7 +1169,7 @@ const TAB_IMAGES = {
               {roomError && !roomLoading && (
                 <div className={styles.errorBox}>
                   <p>⚠️ {roomError}</p>
-                  <button onClick={() => fetchRooms(query)}>다시 시도</button>
+                  <button onClick={() => setReload(current => current + 1)}>다시 시도</button>
                 </div>
               )}
               {!roomLoading && !roomError && rooms.length === 0 && (
