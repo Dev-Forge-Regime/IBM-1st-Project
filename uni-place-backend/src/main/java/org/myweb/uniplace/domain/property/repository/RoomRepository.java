@@ -66,15 +66,15 @@ public interface RoomRepository extends JpaRepository<Room, Integer> {
 
            and (:roomType is null or r.roomType = :roomType)
            and (:petAllowedYn is null or r.petAllowedYn = :petAllowedYn)
-           
-           and (:minDeposit is null or r.deposit is null or r.deposit >= :minDeposit)
-           and (:maxDeposit is null or r.deposit is null or r.deposit <= :maxDeposit)
+
+           and (:minDeposit is null or r.deposit >= :minDeposit)
+           and (:maxDeposit is null or r.deposit <= :maxDeposit)
 
            and (:minRentPrice is null or r.rentPrice >= :minRentPrice)
            and (:maxRentPrice is null or r.rentPrice <= :maxRentPrice)
 
-           and (:minManageFee is null or r.manageFee is null or r.manageFee >= :minManageFee)
-           and (:maxManageFee is null or r.manageFee is null or r.manageFee <= :maxManageFee)
+           and (:minManageFee is null or r.manageFee >= :minManageFee)
+           and (:maxManageFee is null or r.manageFee <= :maxManageFee)
 
            and (:rentType is null or r.rentType = :rentType)
            and (:roomSt is null or r.roomSt = :roomSt)

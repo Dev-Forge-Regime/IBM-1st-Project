@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest';
+import { budgetIssues, parseBudget, readBudget } from './roomBudget';
+
+describe('room budgets', () => {
+  it('retains zero and parses only the requested price fields', () => {
+    const params = new URLSearchParams('maxManageFee=0&minRentPrice=50,000.25&maxDeposit=9000000&floor=7&items=99');
+    expect(parseBudget(readBudget(params))).toEqual({
+      budget: { maxManageFee: 0, minRentPrice: 50000.25, maxDeposit: 9000000 },
+    });
+    expect(parseBudget({ maxDeposit: '', floor: 2 })).toEqual({ budget: {} });
+  });
+
+  it.each(['-1', '1,2', '1e6', 'NaN', 'Infinity', '0.001', '1000000000000'])(
+    'rejects an invalid or unsupported amount %s', amount => {
+      expect(parseBudget({ maxRentPrice: amount }).error).toContain('월세');
+    }
+  );
+
+  it('rejects inverted ranges and includes both endpoints', () => {
+    expect(parseBudget({ minDeposit: 10, maxDeposit: 0 }).error).toContain('보증금');
+    expect(budgetIssues({ deposit: 0, manageFee: 25.3 }, {
+      minDeposit: 0, maxDeposit: 0, minManageFee: 25, maxManageFee: 25.3,
+    })).toEqual([]);
+    expect(budgetIssues({ rentPrice: 999, manageFee: 27 }, {
+      minRentPrice: 1000, maxManageFee: 25,
+    })).toEqual(['월세 미달', '관리비 초과']);
+  });
+
+  it('requires a known amount in won only for the selected components', () => {
+    expect(budgetIssues({ currency: 'USD', rentPrice: 500 }, { maxRentPrice: 500000 })).toEqual(['월세 확인 필요']);
+    for (const override of [{ currency: 'USD' }, { unit: 'minor' }, { managementFee: null },
+      { managementFee: false }, { managementFee: ['0'] }, { managementFee: '' }]) {
+      const room = { manageFee: 0, rentalCosts: { currency: 'KRW', unit: 'major', managementFee: 0, ...override } };
+      expect(budgetIssues(room, { maxManageFee: 0 })).toEqual(['관리비 확인 필요']);
+      expect(budgetIssues(room, {})).toEqual([]);
+    }
+  });
+});

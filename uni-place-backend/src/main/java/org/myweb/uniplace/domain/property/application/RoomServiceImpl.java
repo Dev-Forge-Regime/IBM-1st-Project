@@ -54,7 +54,7 @@ public class RoomServiceImpl implements RoomService {
         Room room = roomRepository.findById(roomId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
 
-        if (room.isDeleted()) {
+        if (room.isDeleted() || room.getBuilding() == null || room.getBuilding().isDeleted()) {
             throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
         }
 
