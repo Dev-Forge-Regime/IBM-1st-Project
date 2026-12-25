@@ -11,7 +11,10 @@ import TourReservationList from '../../reservation/pages/TourReservationList';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import { toApiImageUrl } from '../../../shared/utils/imageUrl';
 import { getBranchLabel, formatBuildingDisplay } from '../../../shared/utils/branchLabel';
-import RoomComparison from './RoomComparison';
+import { useAuth } from '../../user/hooks/useAuth';
+import { comparisonKey, useRoomSelection } from '../hooks/useRoomSelection';
+import RoomComparison, { CompareToggle } from './RoomComparison';
+import { rentTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
 import { formatRoomCosts } from '../utils/roomCosts';
 
 // ─── 방 쿼리 ──────────────────────────────────────────────────
@@ -194,14 +197,6 @@ function StarRating({ value = 0, count = 0 }) {
 // ─── 방 카드 ─────────────────────────────────────────────────
 function RoomCard({ room, onClick }) {
   const costs = formatRoomCosts(room);
-  const rentLabel = { monthly_rent: '월세', stay: '단기' };
-  const stLabel = {
-    available: '입주가능',
-    reserved: '예약중',
-    contracted: '계약중',
-    repair: '수리중',
-    cleaning: '청소중',
-  };
   const stClass = {
     available: styles.statusAvailable,
     reserved: styles.statusOccupied,
@@ -209,7 +204,6 @@ function RoomCard({ room, onClick }) {
     repair: styles.statusMaintenance,
     cleaning: styles.statusMaintenance,
   };
-  const dirLabel = { s: '남향', n: '북향', e: '동향', w: '서향' };
   return (
     <article
       className={styles.card}
@@ -230,19 +224,19 @@ function RoomCard({ room, onClick }) {
           </div>
         )}
         <span className={`${styles.statusBadge} ${stClass[room.roomSt] || ''}`}>
-          {stLabel[room.roomSt] || room.roomSt}
+          {statusLabel[room.roomSt] || room.roomSt}
         </span>
       </div>
       <div className={styles.cardBody}>
         <div className={styles.cardTop}>
           <p className={styles.buildingName}>{formatBuildingDisplay(room)}</p>
           <span className={styles.roomNo}>
-            {room.roomNo}호 · {room.floor}층
+            {room.roomNo}호 · {withUnit(room.floor, '층')}
           </span>
         </div>
         <h3 className={styles.cardTitle}>
-          {rentLabel[room.rentType] || room.rentType} ·{' '}
-          {room.roomSize ? `${room.roomSize}㎡` : '면적 미정'}
+          {rentTypeLabel[room.rentType] || room.rentType} ·{' '}
+          {room.roomSize == null ? '면적 미정' : withUnit(room.roomSize, '㎡')}
         </h3>
         <div className={styles.priceRow}>
           <span className={styles.priceDeposit}>
@@ -258,7 +252,7 @@ function RoomCard({ room, onClick }) {
           <span>{room.roomCapacity == null ? '정원 미정' : `${room.roomCapacity}인`}</span>
           <span>{room.rentMin == null ? '기간 미정' : `최소 ${room.rentMin}개월`}</span>
           {room.sunDirection && (
-            <span>🌤 {dirLabel[room.sunDirection] || room.sunDirection}</span>
+            <span>🌤 {sunLabel[room.sunDirection] || room.sunDirection}</span>
           )}
         </div>
         <div className={styles.cardRating}>
@@ -835,6 +829,12 @@ function SpaceFilterPanel({ query, dispatch, buildings, buildingLoading }) {
 
 // ─── 메인 페이지 ─────────────────────────────────────────────
 export default function RoomList() {
+  const { user, loading } = useAuth();
+  if (loading) return null;
+  return <RoomSearch key={comparisonKey(user)} user={user} />;
+}
+
+function RoomSearch({ user }) {
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -898,19 +898,7 @@ const TAB_IMAGES = {
 
   const [query, dispatch] = useReducer(queryReducer, undefined, queryFromUrl);
   const [rooms, setRooms] = useState([]);
-  const [selected, setSelected] = useState([]);
-  const comparison = selected.map((saved) =>
-    rooms.find((room) => room.roomId === saved.roomId) ?? saved
-  );
-
-  function toggleRoom(room) {
-    setSelected((current) => {
-      if (current.some((item) => item.roomId === room.roomId)) {
-        return current.filter((item) => item.roomId !== room.roomId);
-      }
-      return current.length < 3 ? [...current, room] : current;
-    });
-  }
+  const selection = useRoomSelection(user);
   const [roomPag, setRP] = useState({
     page: 1,
     totalPages: 1,
@@ -1237,7 +1225,7 @@ const TAB_IMAGES = {
                   </select>
                 </div>
               </div>
-              <RoomComparison rooms={comparison} onRemove={toggleRoom} onClear={() => setSelected([])} />
+              {selection.ids.length > 0 && <RoomComparison selection={selection} />}
               {roomLoading && (
                 <div className={styles.loadingWrap}>
                   <div className={styles.spinner} />
@@ -1264,22 +1252,14 @@ const TAB_IMAGES = {
               )}
               {!roomLoading && rooms.length > 0 && (
                 <div className={styles.grid}>
-                  {rooms.map((r) => {
-                    const chosen = selected.some((item) => item.roomId === r.roomId);
-                    return (
-                      <div className={styles.candidate} key={r.roomId}>
-                        <RoomCard room={r} onClick={(id) =>
-                          navigate(`/rooms/${id}`, { state: { fromList: true } })
-                        } />
-                        <button type="button" className={styles.choose} aria-pressed={chosen}
-                          aria-label={`${formatBuildingDisplay(r)} ${r.roomNo}호 비교`}
-                          disabled={!chosen && selected.length >= 3}
-                          onClick={() => toggleRoom(r)}>
-                          {chosen ? '✓ 비교 중' : '+ 비교 담기'}
-                        </button>
-                      </div>
-                    );
-                  })}
+                  {rooms.map(room => (
+                    <div className={styles.candidate} key={room.roomId}>
+                      <RoomCard room={room} onClick={id =>
+                        navigate(`/rooms/${id}`, { state: { fromList: true, search: location.search } })
+                      } />
+                      <CompareToggle room={room} selection={selection} />
+                    </div>
+                  ))}
                 </div>
               )}
               {roomPag.totalPages > 1 && (

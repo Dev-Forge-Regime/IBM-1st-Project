@@ -1,56 +1,147 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
+import { propertyApi } from '../api/propertyApi';
+import { comparisonLimit } from '../hooks/useRoomSelection';
 import { formatRoomCosts } from '../utils/roomCosts';
+import { rentTypeLabel, roomTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
 import styles from './RoomList.module.css';
 
-const withUnit = (value, unit) => value == null ? '미정' : `${value}${unit}`;
 const rows = [
+  ['입주 상태', room => statusLabel[room.roomSt] ?? '미정'],
+  ['임대 유형', room => rentTypeLabel[room.rentType] ?? '미정'],
   ['월세', (_, costs) => costs.rent],
   ['관리비', (_, costs) => costs.managementFee],
   ['보증금', (_, costs) => costs.deposit],
+  ['방 유형', room => roomTypeLabel[room.roomType] ?? '미정'],
   ['면적', room => withUnit(room.roomSize, '㎡')],
+  ['층수', room => withUnit(room.floor, '층')],
+  ['채광', room => sunLabel[room.sunDirection] ?? '미정'],
   ['최소 거주', room => withUnit(room.rentMin, '개월')],
   ['정원', room => withUnit(room.roomCapacity, '인')],
   ['반려동물', room => ({ Y: '가능', N: '불가' })[room.petAllowedYn] ?? '미정'],
   ['건물 주차', room => withUnit(room.parkingCapacity, '대')],
 ];
 
-export default function RoomComparison({ rooms, onRemove, onClear }) {
+function roomName(room) {
+  return `${formatBuildingDisplay(room)} ${withUnit(room.roomNo, '호')}`.trim();
+}
+
+export function CompareToggle({ room, selection }) {
+  const chosen = selection.ids.includes(room.roomId);
+  const full = !chosen && selection.ids.length >= comparisonLimit;
+  return (
+    <button type="button" className={styles.choose} aria-pressed={chosen}
+      aria-label={`${roomName(room)} 비교`} disabled={full}
+      onClick={() => selection.toggle(room.roomId)}>
+      {chosen ? '✓ 비교 중' : full ? `최대 ${comparisonLimit}개까지 비교 가능` : '+ 비교 담기'}
+    </button>
+  );
+}
+
+// Read each room again when opening the table. Keep only the public comparison fields.
+async function loadColumn(id, signal) {
+  try {
+    const room = await propertyApi.getRoomDetail(id, signal);
+    if (room?.roomId !== id) return { id, error: '정보 확인 실패' };
+    const costs = formatRoomCosts(room);
+    return { id, name: roomName(room), values: rows.map(([, read]) => read(room, costs)) };
+  } catch (error) {
+    return { id, error: [403, 404, 410].includes(error.status) ? '조회 불가' : '불러오기 실패' };
+  }
+}
+
+function ComparisonDialog({ selection, onClose }) {
   const dialog = useRef(null);
-  if (!rooms.length) return null;
-  const columns = rooms.map(room => ({
-    room, costs: formatRoomCosts(room), name: `${formatBuildingDisplay(room)} ${room.roomNo}호`,
-  }));
+  const [differences, setDifferences] = useState(false);
+  const [columns, setColumns] = useState({});
+  // Removing a room must not refresh the other columns.
+  const [requested, setRequested] = useState(selection.ids);
+  const { ids, toggle } = selection;
+
+  useEffect(() => {
+    dialog.current.showModal();
+  }, []);
+
+  useEffect(() => {
+    const request = new AbortController();
+    for (const id of requested) {
+      loadColumn(id, request.signal).then(column => {
+        if (!request.signal.aborted) setColumns(current => ({ ...current, [id]: column }));
+      });
+    }
+    return () => request.abort();
+  }, [requested]);
+
+  const ready = ids.filter(id => columns[id]?.values);
+  const loading = ids.some(id => !columns[id]);
+  const canCompare = !loading && ready.length >= 2;
+  const visibleRows = rows.map(([label], index) => ({
+    label, index, different: new Set(ready.map(id => columns[id].values[index])).size > 1,
+  })).filter(row => !differences || !canCompare || row.different);
+
+  return (
+    <dialog ref={dialog} className={styles.comparison} aria-label="방 비교" onClose={onClose}>
+      <header>
+        <strong>방 비교 {ids.length}개</strong>
+        <label className={styles.differences}>
+          <input type="checkbox" checked={canCompare && differences} disabled={!canCompare}
+            onChange={event => setDifferences(event.target.checked)} />
+          차이점만 보기
+        </label>
+        <button type="button" onClick={() => dialog.current.close()}>닫기</button>
+      </header>
+      {ids.some(id => columns[id]?.error) && (
+        <div role="alert" className={styles.compareError}>
+          불러오지 못한 방은 차이점 계산에서 제외됩니다.
+          <button type="button" onClick={() => { setColumns({}); setRequested([...ids]); }}>다시 시도</button>
+        </div>
+      )}
+      <div className={styles.tableScroll} tabIndex={0} aria-busy={loading} role="region" aria-label="방별 비교 항목">
+        <table aria-label="비용과 입주 조건">
+          <thead><tr><th scope="col">항목</th>
+            {ids.map((id, index) => {
+              const column = columns[id];
+              const name = column?.name ?? `${index + 1}번째 방`;
+              return (
+                <th key={id} scope="col">
+                  {column?.values
+                    ? <Link to={`/rooms/${id}`} target="_blank" rel="noopener noreferrer">{name}</Link>
+                    : <span>{name} · {column?.error ?? '확인 중'}</span>}
+                  <button type="button" aria-label={`${name} 제외`} onClick={() => toggle(id)}>제외</button>
+                </th>
+              );
+            })}
+          </tr></thead>
+          <tbody>
+            {visibleRows.map(({ label, index, different }) => (
+              <tr key={label} className={different ? styles.differentRow : undefined}>
+                <th scope="row">{label}</th>
+                {ids.map(id => <td key={id}>{columns[id]?.values?.[index] ?? '—'}</td>)}
+              </tr>
+            ))}
+            {!visibleRows.length && (
+              <tr><td className={styles.sameValues} colSpan={ids.length + 1}>확인한 방의 비교 항목이 모두 같습니다.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <p>
+        {ids.length > 1 && <span className={styles.scrollHint}>옆으로 밀어 다른 방을 확인하세요. </span>}
+        방 이름을 누르면 상세 정보가 새 탭에서 열립니다.
+      </p>
+    </dialog>
+  );
+}
+
+export default function RoomComparison({ selection }) {
+  const [open, setOpen] = useState(false);
   return (
     <div className={styles.compareBar}>
-      <strong aria-live="polite">비교 {rooms.length} / 3</strong>
-      <button type="button" onClick={onClear}>전체 해제</button>
-      <button type="button" onClick={() => dialog.current.showModal()}>비교표 보기</button>
-      <dialog ref={dialog} className={styles.comparison} aria-label="방 비교">
-        <header>
-          <strong>방 비교</strong>
-          <button type="button" onClick={() => dialog.current.close()}>닫기</button>
-        </header>
-        <div className={styles.tableScroll}>
-          <table aria-label="비용과 입주 조건">
-            <thead><tr><th scope="col">항목</th>
-              {columns.map(({ room, name }) => (
-                <th key={room.roomId} scope="col">
-                  <Link to={`/rooms/${room.roomId}`} target="_blank" rel="noopener noreferrer">{name}</Link>
-                  <button type="button" aria-label={`${name} 제외`} onClick={() => onRemove(room)}>제외</button>
-                </th>
-              ))}
-            </tr></thead>
-            <tbody>{rows.map(([label, read]) => (
-              <tr key={label}><th scope="row">{label}</th>
-                {columns.map(({ room, costs }) => <td key={room.roomId}>{read(room, costs)}</td>)}
-              </tr>
-            ))}</tbody>
-          </table>
-        </div>
-        <p>선택 시점의 정보입니다. 방 이름을 누르면 최신 상세 정보가 새 탭에서 열립니다.</p>
-      </dialog>
+      <strong aria-live="polite">비교 {selection.ids.length} / {comparisonLimit}</strong>
+      <button type="button" onClick={selection.clear}>전체 해제</button>
+      <button type="button" onClick={() => setOpen(true)}>비교표 보기</button>
+      {open && <ComparisonDialog selection={selection} onClose={() => setOpen(false)} />}
     </div>
   );
 }

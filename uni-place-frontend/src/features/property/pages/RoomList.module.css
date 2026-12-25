@@ -779,7 +779,8 @@
   padding: 9px 12px;
   border-radius: 8px;
 }
-.choose { margin: 4px 16px 16px; }
+.choose { display: block; width: 100%; margin-bottom: 16px; }
+.candidate .choose { width: auto; margin: 4px 16px 16px; }
 .choose[aria-pressed="true"], .compareBar > button:last-of-type {
   color: white;
   background: #62461e;
@@ -816,7 +817,27 @@
 }
 .comparison::backdrop { background: rgb(34 26 18 / 48%); }
 .comparison header strong { font-size: 21px; }
-.tableScroll { overflow-x: auto; margin: 16px 0; }
+.differences {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.differences input { width: 16px; height: 16px; accent-color: #62461e; }
+.differences:has(:disabled) { color: #756f68; cursor: default; }
+.compareError {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  color: #863b13;
+  font-size: 13px;
+}
+.compareError button { flex-shrink: 0; }
+.tableScroll { overflow: auto; max-height: 57dvh; margin: 16px 0; }
 .comparison table { width: 100%; border-spacing: 0; font-size: 14px; }
 .comparison th, .comparison td {
   padding: 12px;
@@ -826,6 +847,25 @@
   font-variant-numeric: tabular-nums;
 }
 .comparison th:first-child { position: sticky; left: 0; background: #faf7f1; text-align: left; }
-.comparison a { display: block; color: #654112; text-decoration: underline; }
+.comparison thead th { position: sticky; top: 0; z-index: 1; background: white; vertical-align: bottom; }
+.comparison thead th:first-child { z-index: 2; }
+.comparison .differentRow th { box-shadow: inset 3px 0 #ad782f; }
+.differentRow td { background: #fffaf1; font-weight: 600; }
+.comparison td.sameValues { text-align: center; white-space: normal; padding: 40px 14px; }
+.comparison thead span { display: block; font-size: 13px; }
+.comparison a { display: block; white-space: normal; min-width: 108px; overflow-wrap: anywhere; color: #654112; text-decoration: underline; }
 .comparison th button { padding: 4px 8px; margin-top: 8px; }
+.scrollHint { display: none; }
 .comparison p { font-size: 13px; color: #695f51; line-height: 1.6; }
+
+@media (max-width: 600px) {
+  .layout { grid-template-columns: minmax(0, 1fr); padding: 20px 14px; }
+  .sortRow { flex-wrap: wrap; gap: 8px; }
+  .compareBar { padding: 8px; }
+  .compareBar button { padding: 9px; }
+  .comparison header strong { font-size: 16px; }
+  .scrollHint { display: inline; }
+  .comparison th, .comparison td { padding: 10px 8px; font-size: 13px; }
+  .comparison th button { padding: 6px 8px; }
+  .differences { font-size: 13px; margin-right: 0; }
+}
