@@ -111,10 +111,10 @@ export const propertyApi = {
   /**
    * 빌딩별 공용공간 목록 조회 (페이지)
    */
-  getSpaces: (buildingId, params = {}) => {
+  getSpaces: (buildingId, params = {}, signal) => {
     const defaults = { page: 1, size: 10, sort: 'spaceId', direct: 'DESC' };
     const query = buildQuery({ ...defaults, ...params });
-    return request(`/buildings/${buildingId}/spaces${query}`);
+    return request(`/buildings/${buildingId}/spaces${query}`, { signal });
   },
 
   // ===== RoomController (/rooms) =====
@@ -163,5 +163,5 @@ export const propertyApi = {
   /**
    * 공용공간 상세 조회
    */
-  getSpaceDetail: (spaceId) => request(`/spaces/${spaceId}`),
+  getSpaceDetail: (spaceId, signal) => request(`/spaces/${spaceId}`, { signal }),
 };

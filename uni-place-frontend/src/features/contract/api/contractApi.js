@@ -82,7 +82,7 @@ async function multipartRequest(path, formData) {
 
 export const contractApi = {
   /** GET /contracts/me — 내 계약 목록 */
-  myContracts: () => request('/contracts/me'),
+  myContracts: (signal) => request('/contracts/me', { signal }),
 
   renewalRecommendations: (roomId, signal) => request('/ai/contract/recommend', {
     method: 'POST', body: { roomId }, signal,

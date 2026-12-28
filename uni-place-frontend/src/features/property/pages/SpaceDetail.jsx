@@ -1,5 +1,5 @@
 // features/property/pages/SpaceDetail.jsx
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
@@ -12,8 +12,15 @@ import ImageGallery from '../../file/components/ImageGallery';
 
 export default function SpaceDetail() {
   const { spaceId } = useParams();
+  return <SpaceDetailPage key={spaceId} spaceId={Number(spaceId)} />;
+}
+
+function SpaceDetailPage({ spaceId }) {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
+  const [checking, setChecking] = useState(false);
+  const contractCheck = useRef(null);
+  const accountId = user?.userId ?? user?.id;
   const [findMenuOpen, setFindMenuOpen] = useState(false);
   const [permError, setPermError] = useState('');
 
@@ -25,30 +32,47 @@ export default function SpaceDetail() {
   const [otherSpaces, setOtherSpaces] = useState([]);
 
   useEffect(() => {
-    if (!spaceId) return;
-    setLoading(true);
-    propertyApi
-      .getSpaceDetail(Number(spaceId))
-      .then((data) => setSpace(data))
-      .catch((err) =>
-        setError(err?.message || '공용공간 정보를 불러올 수 없습니다.')
-      )
-      .finally(() => setLoading(false));
+    if (!Number.isSafeInteger(spaceId) || spaceId <= 0) {
+      setLoading(false);
+      return;
+    }
+    const request = new AbortController();
+    propertyApi.getSpaceDetail(spaceId, request.signal)
+      .then(data => {
+        if (!request.signal.aborted && data?.spaceId === spaceId) setSpace(data);
+      })
+      .catch(err => {
+        if (!request.signal.aborted) setError(err?.message || '공용공간 정보를 불러올 수 없습니다.');
+      })
+      .finally(() => {
+        if (!request.signal.aborted) setLoading(false);
+      });
+    return () => request.abort();
   }, [spaceId]);
 
-  // 같은 건물 공용공간 조회
   useEffect(() => {
     if (!space?.buildingId) return;
-    propertyApi
-      .getSpaces(space.buildingId, { page: 1, size: 6 })
-      .then((data) => {
-        const others = (data?.content ?? []).filter(
-          (s) => s.spaceId !== Number(spaceId)
-        );
+    const request = new AbortController();
+    propertyApi.getSpaces(space.buildingId, { page: 1, size: 6 }, request.signal)
+      .then(data => {
+        if (request.signal.aborted) return;
+        const others = (data?.content ?? []).filter(s => s.spaceId !== spaceId);
         setOtherSpaces(others.slice(0, 4));
       })
-      .catch(() => setOtherSpaces([]));
+      .catch(() => {
+        if (!request.signal.aborted) setOtherSpaces([]);
+      });
+    return () => request.abort();
   }, [space?.buildingId, spaceId]);
+
+  useLayoutEffect(() => {
+    setChecking(false);
+    setPermError('');
+    return () => {
+      contractCheck.current?.abort();
+      contractCheck.current = null;
+    };
+  }, [accountId, user?.userRole]);
 
   useEffect(() => {
     if (!findMenuOpen) return;
@@ -59,6 +83,7 @@ export default function SpaceDetail() {
 
   // 공용공간 예약 버튼 → 로그인 필요 + TENANT 권한 필요
   const handleReservation = async () => {
+    if (contractCheck.current || authLoading) return;
     setPermError('');
     if (!user) {
       navigate('/login', { state: { from: `/spaces/${spaceId}` } });
@@ -69,8 +94,12 @@ export default function SpaceDetail() {
       return;
     }
     // 같은 건물 active 계약 여부 확인
+    const request = new AbortController();
+    contractCheck.current = request;
+    setChecking(true);
     try {
-      const contracts = await contractApi.myContracts();
+      const contracts = await contractApi.myContracts(request.signal);
+      if (request.signal.aborted) return;
       const hasActiveHere = (contracts ?? []).some(
         (c) =>
           String(c.contractStatus ?? '').toLowerCase() === 'active' &&
@@ -82,13 +111,15 @@ export default function SpaceDetail() {
         );
         return;
       }
+      navigate(`/me?tab=space&sub=create&spaceId=${spaceId}&buildingId=${space.buildingId}`);
     } catch {
-      setPermError('계약 정보를 확인할 수 없습니다. 다시 시도해주세요.');
-      return;
+      if (!request.signal.aborted) setPermError('계약 정보를 확인할 수 없습니다. 다시 시도해주세요.');
+    } finally {
+      if (contractCheck.current === request) {
+        contractCheck.current = null;
+        setChecking(false);
+      }
     }
-    navigate(
-      `/me?tab=space&sub=create&spaceId=${spaceId}&buildingId=${space?.buildingId}`
-    );
   };
 
   if (loading) {
@@ -323,8 +354,10 @@ export default function SpaceDetail() {
               className={styles.reservationBtn}
               onClick={handleReservation}
               type="button"
+              disabled={authLoading || checking}
+              aria-busy={checking}
             >
-              📅 공용공간 예약하기
+              {checking ? '계약 확인 중…' : '📅 공용공간 예약하기'}
             </button>
             <p className={styles.reservationHint}>
               {!user
@@ -333,6 +366,7 @@ export default function SpaceDetail() {
             </p>
             {permError && (
               <div
+                role="alert"
                 style={{
                   background: '#fff5f5',
                   border: '1px solid #feb2b2',
