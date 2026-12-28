@@ -15,12 +15,9 @@ import { toKoreanMessage } from '../../../app/http/errorMapper';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import useSpaceReservationSubmission from '../hooks/useSpaceReservationSubmission';
 import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
+import { slotMinute, slotTimestamp } from '../utils/slotTime';
 
 const SPACES_PER_PAGE = 50;
-
-function slotMinute(value) {
-  return typeof value === 'string' ? value.replace(' ', 'T').slice(0, 16) : '';
-}
 
 /**
  * inlineMode=true  → Header/Footer/topBar 없이 컨텐츠만 렌더 (마이페이지 탭 용)
@@ -29,7 +26,19 @@ function slotMinute(value) {
  */
 export default function SpaceReservationCreate(props) {
   const auth = useAuth();
-  return <SpaceReservationForm key={auth.user?.userId ?? ''} {...props} auth={auth} />;
+  const [params] = useSearchParams();
+  const searchParams = props.inlineMode ? null : params;
+  const initSpaceId = Number(props.initSpaceId ?? searchParams?.get('spaceId')) || null;
+  const initBuildingId = Number(props.initBuildingId ?? searchParams?.get('buildingId')) || null;
+  const initStartAt = props.initStartAt ?? searchParams?.get('startAt');
+  const initEndAt = props.initEndAt ?? searchParams?.get('endAt');
+  const linkKey = JSON.stringify([
+    auth.user?.userId, initBuildingId, initSpaceId, initStartAt, initEndAt, props.initDate, props.initPeople,
+  ]);
+
+  return <SpaceReservationForm key={linkKey} {...props} auth={auth}
+    initBuildingId={initBuildingId} initSpaceId={initSpaceId}
+    initStartAt={initStartAt} initEndAt={initEndAt} />;
 }
 
 function SpaceReservationForm({
@@ -38,28 +47,12 @@ function SpaceReservationForm({
   onSuccess,
   initDate,
   initPeople = 1,
-  initSpaceId: propSpaceId,
-  initBuildingId: propBuildingId,
-  initStartAt: propStartAt, // AI 추천: 자동 선택할 시작 시간 (ISO string)
-  initEndAt: propEndAt, // AI 추천: 자동 선택할 종료 시간 (ISO string)
+  initSpaceId,
+  initBuildingId,
+  initStartAt,
+  initEndAt,
 }) {
   const nav = useNavigate();
-  const [searchParams] = useSearchParams();
-
-  // URL 파라미터 (독립 페이지용) 또는 props (인라인용)
-  const initSpaceId =
-    propSpaceId ??
-    (searchParams.get('spaceId') ? Number(searchParams.get('spaceId')) : null);
-  const initBuildingId =
-    propBuildingId ??
-    (searchParams.get('buildingId')
-      ? Number(searchParams.get('buildingId'))
-      : null);
-  // AI 추천 시간: prop 또는 URL 파라미터
-  const initStartAt = propStartAt ?? searchParams.get('startAt') ?? null;
-  const initEndAt = propEndAt ?? searchParams.get('endAt') ?? null;
-  // AI 추천 시간에서 날짜 추출
-  const initDateFromAi = initStartAt ? initStartAt.slice(0, 10) : null;
 
   // 로그인 필수 (독립 페이지일 때만 리다이렉트)
   useEffect(() => {
@@ -79,7 +72,8 @@ function SpaceReservationForm({
   ) ?? null;
 
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
-  const [date, setDate] = useState(initDateFromAi ?? initDate ?? today);
+  const initialDate = (slotMinute(initStartAt) || slotMinute(initEndAt)).slice(0, 10) || initDate || today;
+  const [date, setDate] = useState(initialDate);
   const [spacesPage, setSpacesPage] = useState(null);
   const [spaceListPage, setSpaceListPage] = useState(1);
   const [spaceTotalPages, setSpaceTotalPages] = useState(0);
@@ -220,13 +214,11 @@ function SpaceReservationForm({
   const validPeople = Number.isInteger(people) && people > 0 && !exceedsCapacity;
 
   const matchingRecommendationDate = Boolean(!spaceKeyword && spaceListPage === 1 && initStartAt && initEndAt &&
-    spacesPage && date === initDateFromAi && (!initBuildingId || Number(buildingId) === initBuildingId));
-  const suggestedSpace = initSpaceId
-    ? spaces.find(space => space.spaceId === initSpaceId)
-    : currentSpace;
+    spacesPage && date === initialDate && (!initBuildingId || Number(buildingId) === initBuildingId));
+  const suggestedSpace = spaces.find(space => space.spaceId === initSpaceId);
   const suggestedSlot = matchingRecommendationDate && suggestedSpace?.availableSlots?.find(slot =>
     slotStartTime(slot) > slotClock &&
-    slotMinute(slot.startAt) === slotMinute(initStartAt) && slotMinute(slot.endAt) === slotMinute(initEndAt));
+    slotStartTime(slot) === slotTimestamp(initStartAt) && slotTimestamp(slot.endAt) === slotTimestamp(initEndAt));
   const recommendationUnavailable = matchingRecommendationDate && !suggestedSlot && !selectedSlot;
 
   useEffect(() => {
@@ -261,10 +253,10 @@ function SpaceReservationForm({
       const results = result?.metadata?.recommendations;
       const now = Date.now();
       const match = Array.isArray(results) && availableSlots.find(slot => slotStartTime(slot) > now && results.some(result =>
-        Number(result.space_id) === Number(spaceId) &&
+        Number(result?.space_id) === Number(spaceId) &&
         Number(result.building_id) === Number(buildingId) &&
-        slotMinute(result.start_at) === slotMinute(slot.startAt) &&
-        slotMinute(result.end_at) === slotMinute(slot.endAt)
+        slotTimestamp(result.start_at) === slotStartTime(slot) &&
+        slotTimestamp(result.end_at) === slotTimestamp(slot.endAt)
       ));
       setRecommendation(match || null);
       if (!match) setRecommendationMessage('추천 시간이 없습니다. 시간표에서 직접 선택할 수 있습니다.');
@@ -548,7 +540,7 @@ function SpaceReservationForm({
           <span id={timeLabelId} className={styles.label}>예약 가능 시간</span>
           {suggestedSlot && selectedSlot === suggestedSlot && (
             <p className={styles.autoSelectedBadge}>
-              🤖 AI 추천 시간 자동 선택: {initStartAt.slice(11, 16)} ~ {initEndAt.slice(11, 16)}
+              🤖 AI 추천 시간 자동 선택: {slotMinute(selectedSlot.startAt).slice(11)} ~ {slotMinute(selectedSlot.endAt).slice(11)}
             </p>
           )}
           {recommendationUnavailable && (
@@ -603,8 +595,8 @@ function SpaceReservationForm({
             <span>{date}</span>
             <span>시간</span>
             <span>
-              {selectedSlot.startAt?.slice(11, 16)} ~{' '}
-              {selectedSlot.endAt?.slice(11, 16)}
+              {slotMinute(selectedSlot.startAt).slice(11)} ~{' '}
+              {slotMinute(selectedSlot.endAt).slice(11)}
             </span>
             <span>인원</span>
             <span>{srNoPeople}명</span>

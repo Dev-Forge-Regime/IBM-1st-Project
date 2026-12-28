@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
+import { slotTimestamp } from '../utils/slotTime';
 
 export function slotStartTime(slot) {
-  if (typeof slot?.startAt !== 'string' || !slot.startAt) return NaN;
-  const start = slot.startAt.replace(' ', 'T');
-  return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(start) ? start : start + '+09:00');
+  return slotTimestamp(slot?.startAt);
 }
 
 export default function useReservationSlotClock(slots) {
