@@ -12,6 +12,7 @@ import BuildingSlotButtons from '../components/BuildingSlotButtons';
 import TimeSlotButtons from '../components/TimeSlotButtons';
 import styles from './SpaceReservationCreate.module.css';
 import { toKoreanMessage } from '../../../app/http/errorMapper';
+import { currentSeoulDate } from '../../../shared/utils/seoulMonth';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import useSpaceReservationSubmission from '../hooks/useSpaceReservationSubmission';
 import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
@@ -66,12 +67,15 @@ function SpaceReservationForm({
   const [buildings, setBuildings] = useState([]);
   const [bLoading, setBLoading] = useState(false);
   const [bError, setBError] = useState('');
-  const [pickedBuildingId, setPickedBuildingId] = useState(null);
+  const [preferred, setPreferred] = useState({
+    buildingId: initBuildingId, spaceId: initSpaceId, startAt: initStartAt, endAt: initEndAt,
+  });
+  const [pickedBuildingId, setPickedBuildingId] = useState(initBuildingId);
   const selectedBuilding = buildings.find(
-    (building) => building.buildingId === Number(pickedBuildingId ?? initBuildingId)
+    (building) => building.buildingId === Number(pickedBuildingId)
   ) ?? null;
 
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
+  const today = currentSeoulDate();
   const initialDate = (slotMinute(initStartAt) || slotMinute(initEndAt)).slice(0, 10) || initDate || today;
   const [date, setDate] = useState(initialDate);
   const [spacesPage, setSpacesPage] = useState(null);
@@ -139,6 +143,8 @@ function SpaceReservationForm({
   }, [loadBuildings, signedIn]);
 
   const buildingId = selectedBuilding?.buildingId;
+  const targetSpaceId = !spaceKeyword && spaceListPage === 1 &&
+    (!preferred?.buildingId || preferred.buildingId === buildingId) ? preferred?.spaceId : null;
   useEffect(() => {
     let ignore = false;
     setSelectedSlot(null);
@@ -155,21 +161,23 @@ function SpaceReservationForm({
         ...params, spaceName: spaceKeyword, page: spaceListPage,
         size: SPACES_PER_PAGE, sort: 'spaceId', direct: 'DESC',
       });
-      const content = page?.content ?? [];
-      const suggestedInBuilding = !spaceKeyword && spaceListPage === 1 && initSpaceId &&
-        (!initBuildingId || initBuildingId === params.buildingId);
-      if (ignore || !suggestedInBuilding || content.some(space => space.spaceId === initSpaceId)) {
-        return page;
+      const content = (page?.content ?? []).filter(space =>
+        space.buildingId == null || space.buildingId === buildingId);
+      if (ignore || !targetSpaceId || content.some(space => space.spaceId === targetSpaceId)) {
+        return { ...page, content };
       }
 
       try {
-        const suggested = await reservationApi.reservableSpace({ ...params, spaceId: initSpaceId });
+        const suggested = await reservationApi.reservableSpace({ ...params, spaceId: targetSpaceId });
+        if (suggested?.spaceId !== targetSpaceId || suggested.buildingId !== buildingId) {
+          return { ...page, content };
+        }
         return { ...page, content: [...content, suggested] };
       } catch (error) {
         if (!ignore && error?.status !== 404) {
-          setSpacesError(toKoreanMessage(error, '추천 공간 조회 실패'));
+          setSpacesError(toKoreanMessage(error, '공용공간 조회 실패'));
         }
-        return page;
+        return { ...page, content };
       }
     };
     loadSpaces().then(page => {
@@ -187,16 +195,19 @@ function SpaceReservationForm({
       if (!ignore) setSpacesLoading(false);
     });
     return () => { ignore = true; };
-  }, [buildingId, date, availabilityVersion, initBuildingId, initSpaceId, spaceListPage, spaceKeyword]);
+  }, [buildingId, date, availabilityVersion, targetSpaceId, spaceListPage, spaceKeyword]);
 
+  const missingTarget = Boolean(targetSpaceId && spacesPage &&
+    !spaces.some(space => space.spaceId === targetSpaceId));
   useEffect(() => {
-    if (!spaces.length) return;
-    setSpaceId(current => spaces.some(space => String(space.spaceId) === current)
-      ? current
-      : String(spaces[0].spaceId));
-  }, [spaces]);
+    if (!spacesPage) return;
+    setSpaceId(current => {
+      if (spaces.some(space => String(space.spaceId) === current)) return current;
+      if (missingTarget || !spaces.length) return '';
+      return String(targetSpaceId ?? spaces[0].spaceId);
+    });
+  }, [spaces, spacesPage, targetSpaceId, missingTarget]);
 
-  // currentSpace를 AI 추천 시간 useEffect보다 먼저 선언 (참조 오류 방지)
   const currentSpace = useMemo(
     () => spaces.find((s) => String(s.spaceId) === String(spaceId)),
     [spaces, spaceId]
@@ -213,12 +224,13 @@ function SpaceReservationForm({
   const exceedsCapacity = capacity != null && people > capacity;
   const validPeople = Number.isInteger(people) && people > 0 && !exceedsCapacity;
 
-  const matchingRecommendationDate = Boolean(!spaceKeyword && spaceListPage === 1 && initStartAt && initEndAt &&
-    spacesPage && date === initialDate && (!initBuildingId || Number(buildingId) === initBuildingId));
-  const suggestedSpace = spaces.find(space => space.spaceId === initSpaceId);
+  const matchingRecommendationDate = Boolean(!spaceKeyword && spaceListPage === 1 &&
+    preferred?.startAt && preferred.endAt && spacesPage && date === initialDate &&
+    (!preferred.buildingId || buildingId === preferred.buildingId));
+  const suggestedSpace = spaces.find(space => space.spaceId === targetSpaceId);
   const suggestedSlot = matchingRecommendationDate && suggestedSpace?.availableSlots?.find(slot =>
     slotStartTime(slot) > slotClock &&
-    slotStartTime(slot) === slotTimestamp(initStartAt) && slotTimestamp(slot.endAt) === slotTimestamp(initEndAt));
+    slotStartTime(slot) === slotTimestamp(preferred.startAt) && slotTimestamp(slot.endAt) === slotTimestamp(preferred.endAt));
   const recommendationUnavailable = matchingRecommendationDate && !suggestedSlot && !selectedSlot;
 
   useEffect(() => {
@@ -347,9 +359,30 @@ function SpaceReservationForm({
 
   const selectDate = (nextDate) => {
     if (date === nextDate) return;
-    changeSpacePage(1);
+    // The selected space may be outside the first page of the new timetable.
+    if (currentSpace && !spaceKeyword) {
+      setPreferred({ buildingId, spaceId: currentSpace.spaceId });
+    }
+    changeSpacePage(spaceKeyword ? spaceListPage : 1);
     setSpaceTotalPages(0);
     setDate(nextDate);
+  };
+
+  const resetForm = () => {
+    if (submitLoading) return;
+    setPreferred(null);
+    setPickedBuildingId(null);
+    setSpaceId('');
+    setSpaceSearch('');
+    setSpaceKeyword('');
+    setSpaceListPage(1);
+    setSpaceTotalPages(0);
+    setSpacesPage(null);
+    setSelectedSlot(null);
+    setSrNoPeople('1');
+    setDate(currentSeoulDate());
+    if (!pending) submission.clearError();
+    document.getElementById(buildingHeadingId)?.focus();
   };
 
   // ── 폼 내용 (공통) ──────────────────────────────────────────
@@ -383,7 +416,7 @@ function SpaceReservationForm({
       )}
       <section className={styles.section}>
         <div className={styles.sectionHead}>
-          <h2 id={buildingHeadingId} className={styles.sectionTitle}>건물 선택</h2>
+          <h2 id={buildingHeadingId} tabIndex={-1} className={styles.sectionTitle}>건물 선택</h2>
           <button
             className={styles.refreshBtn}
             type="button"
@@ -394,6 +427,11 @@ function SpaceReservationForm({
           </button>
         </div>
         {bError && <p role="alert" className={styles.errMsg}>{bError}</p>}
+        {!bLoading && buildings.length > 0 && initBuildingId && pickedBuildingId === initBuildingId && !selectedBuilding && (
+          <p role="status" className={styles.mutedMsg}>
+            이전 건물의 활성 계약이 없습니다. 예약할 건물을 다시 선택해 주세요.
+          </p>
+        )}
         {!bLoading && buildings.length === 0 && !bError && (
           <p className={styles.errMsg}>
             ⚠ 현재 계약 중인 건물이 없습니다. 공용공간 예약은 활성 계약이 있는
@@ -493,13 +531,16 @@ function SpaceReservationForm({
         {spacesError && <p role="alert" className={styles.errMsg}>{spacesError}</p>}
         <div className={styles.formGroup}>
           <label className={styles.label} htmlFor={spaceSelectId}>공용공간 선택</label>
-          {!spaceKeyword && currentSpace &&
-            initSpaceId &&
-            String(currentSpace.spaceId) === String(initSpaceId) && (
-              <p className={styles.autoSelectedBadge}>
-                🛋️ 자동 선택: {currentSpace.spaceNm}
-              </p>
-            )}
+          {missingTarget && !spacesError && !currentSpace && (
+            <p role="status" className={styles.mutedMsg}>
+              이전 공간을 찾을 수 없습니다. 다른 공간을 선택해 주세요.
+            </p>
+          )}
+          {targetSpaceId && currentSpace?.spaceId === targetSpaceId && (
+            <p className={styles.autoSelectedBadge}>
+              🛋️ 자동 선택: {currentSpace.spaceNm}
+            </p>
+          )}
           <select
             id={spaceSelectId}
             className={styles.select}
@@ -611,7 +652,8 @@ function SpaceReservationForm({
         <button
           type="button"
           className={styles.cancelBtn}
-          onClick={() => (inlineMode ? null : nav(-1))}
+          onClick={inlineMode ? resetForm : () => nav(-1)}
+          disabled={inlineMode && submitLoading}
         >
           {inlineMode ? '초기화' : '취소'}
         </button>
@@ -675,7 +717,7 @@ function SpaceReservationForm({
         <button
           className={styles.listLink}
           type="button"
-          onClick={() => nav('/me?tab=space')}
+          onClick={() => nav('/me?tab=space&sub=list')}
         >
           내 예약 목록
         </button>

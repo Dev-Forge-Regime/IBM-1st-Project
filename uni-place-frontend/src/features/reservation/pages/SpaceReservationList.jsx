@@ -32,7 +32,7 @@ function restoreFocusOnRemoval(button) {
   };
 }
 
-function SpaceCard({ item, calendar, onSave, checkingId, onCancel, cancellingIds, cardRef }) {
+function SpaceCard({ item, calendar, onSave, checkingId, onRebook, onCancel, cancellingIds, cardRef }) {
   const id = item.reservationId ?? item.id;
   const cancelling = cancellingIds.includes(id);
   const detailsId = useId();
@@ -44,6 +44,9 @@ function SpaceCard({ item, calendar, onSave, checkingId, onCancel, cancellingIds
   const status = item.srSt ?? item.status;
   const spaceName = item.spaceNm ?? `공용공간 #${item.spaceId ?? '-'}`;
   const description = `${detailsId} ${numberId}`;
+  const { buildingId, spaceId } = item;
+  const people = item.srNoPeople ?? item.noPeople;
+  const canRebook = [buildingId, spaceId, people].every(value => Number.isSafeInteger(value) && value > 0);
 
   return (
     <div className={styles.card} role="group" aria-labelledby={description} tabIndex={-1} ref={cardRef}>
@@ -56,7 +59,7 @@ function SpaceCard({ item, calendar, onSave, checkingId, onCancel, cancellingIds
       </div>
       <div className={styles.cardBody}>
         <span className={styles.metaItem}>
-          👥 {item.srNoPeople ?? item.noPeople ?? '-'}명
+          👥 {people ?? '-'}명
         </span>
         {item.buildingNm && (
           <span className={styles.metaItem}>🏢 {item.buildingNm}</span>
@@ -79,6 +82,17 @@ function SpaceCard({ item, calendar, onSave, checkingId, onCancel, cancellingIds
               {checkingId === id ? '예약 확인 중…' : '캘린더에 저장'}
             </button>
           )}
+          {canRebook && (
+            <button
+              className={styles.rebookBtn}
+              type="button"
+              aria-describedby={description}
+              onClick={() => onRebook({ buildingId, spaceId, people })}
+              disabled={cancellingIds.length > 0 || checkingId != null}
+            >
+              다시 예약
+            </button>
+          )}
           {status !== 'cancelled' && status !== 'ended' && (
             <button
               className={styles.cancelBtn}
@@ -98,7 +112,7 @@ function SpaceCard({ item, calendar, onSave, checkingId, onCancel, cancellingIds
 
 /**
  * inlineMode=true  → Header/Footer/topBar 없이 컨텐츠만 (마이페이지 탭 용)
- * onGoCreate       → inlineMode에서 "예약 생성" 버튼 클릭 시 콜백
+ * onGoCreate       → 예약 모달 열기. 다시 예약할 때는 건물, 공간, 인원만 전달한다.
  */
 export default function SpaceReservationList({
   inlineMode = false,
@@ -189,6 +203,11 @@ export default function SpaceReservationList({
     }
   };
 
+  const goCreate = (spaceRebooking) => {
+    if (inlineMode && onGoCreate) return onGoCreate(spaceRebooking);
+    nav('/me?tab=space&sub=create', { state: spaceRebooking ? { spaceRebooking } : null });
+  };
+
   const listContent = (
     <>
       {/* 상단: 필터 + 액션 같은 행 */}
@@ -225,9 +244,7 @@ export default function SpaceReservationList({
           <button
             className={styles.createLink}
             type="button"
-            onClick={() =>
-              inlineMode && onGoCreate ? onGoCreate() : nav('/me?tab=space')
-            }
+            onClick={() => goCreate()}
           >
             + 예약 생성
           </button>
@@ -253,9 +270,7 @@ export default function SpaceReservationList({
           <button
             className={styles.goCreateBtn}
             type="button"
-            onClick={() =>
-              inlineMode && onGoCreate ? onGoCreate() : nav('/me?tab=space')
-            }
+            onClick={() => goCreate()}
           >
             공용공간 예약하기
           </button>
@@ -289,6 +304,7 @@ export default function SpaceReservationList({
               item={it}
               calendar={calendar}
               onSave={saveCalendar}
+              onRebook={goCreate}
               checkingId={calendarCheck?.id}
               onCancel={onCancel}
               cancellingIds={cancellingIds}
@@ -349,7 +365,7 @@ export default function SpaceReservationList({
           <button
             className={styles.createLink}
             type="button"
-            onClick={() => nav('/me?tab=space')}
+            onClick={() => goCreate()}
           >
             + 예약 생성
           </button>

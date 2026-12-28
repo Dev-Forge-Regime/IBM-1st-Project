@@ -894,7 +894,8 @@ export default function ChatBot({ user }) {
       >
         <SpaceReservationList
           inlineMode
-          onGoCreate={function () {
+          onGoCreate={function (rebooking) {
+            setSpaceInit(rebooking || null);
             setSpaceListModalOpen(false);
             setSpaceModalOpen(true);
           }}

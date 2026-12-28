@@ -2,7 +2,7 @@
 // 마이페이지 메인 — VIVADE-style Edition
 // Home / Support 디자인 언어 통일: 직사각형, 크림·골드 팔레트, 스크롤 애니메이션
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import styles from './MemberInfo.module.css';
 import FaceLoginModal from '../components/FaceLoginModal';
@@ -1012,13 +1012,30 @@ function RoomServiceTab() {
 }
 
 // ── 공용 시설 탭 ──────────────────────────────────────────────
-function SpaceTab({
-  spaceSubTab,
-  setSpaceSubTab,
-  setSearchParams,
-  aiSpaceInit,
-  clearAiSpaceInit,
-}) {
+function SpaceCreateTab({ onSuccess }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [rebooking] = useState(location.state?.spaceRebooking);
+
+  // Consume the prefill once so browser history cannot undo a form reset.
+  useEffect(() => {
+    if (location.state?.spaceRebooking) {
+      navigate(location.pathname + location.search + location.hash, { replace: true });
+    }
+  }, [location, navigate]);
+
+  return (
+    <SpaceReservationCreate
+      inlineMode
+      initSpaceId={rebooking?.spaceId}
+      initBuildingId={rebooking?.buildingId}
+      initPeople={rebooking?.people}
+      onSuccess={onSuccess}
+    />
+  );
+}
+
+function SpaceTab({ spaceSubTab, setSpaceSubTab, setSearchParams }) {
   return (
     <div>
       <div className={styles.sectionHead} style={{ marginBottom: 20 }}>
@@ -1044,34 +1061,21 @@ function SpaceTab({
           onClick={() => {
             setSpaceSubTab('list');
             setSearchParams({ tab: TAB.SPACE, sub: 'list' });
-            if (clearAiSpaceInit) clearAiSpaceInit();
           }}
         >
           내 예약 조회
         </button>
       </div>
       {spaceSubTab === 'create' && (
-        <SpaceReservationCreate
-          inlineMode
-          initSpaceId={aiSpaceInit?.spaceId ?? null}
-          initBuildingId={aiSpaceInit?.buildingId ?? null}
-          initStartAt={aiSpaceInit?.startAt ?? null}
-          initEndAt={aiSpaceInit?.endAt ?? null}
+        <SpaceCreateTab
           onSuccess={() => {
             setSpaceSubTab('list');
             setSearchParams({ tab: TAB.SPACE, sub: 'list' });
-            if (clearAiSpaceInit) clearAiSpaceInit();
           }}
         />
       )}
       {spaceSubTab === 'list' && (
-        <SpaceReservationList
-          inlineMode
-          onGoCreate={() => {
-            setSpaceSubTab('create');
-            setSearchParams({ tab: TAB.SPACE, sub: 'create' });
-          }}
-        />
+        <SpaceReservationList inlineMode />
       )}
     </div>
   );
@@ -1331,8 +1335,6 @@ export default function MemberInfo() {
               spaceSubTab={spaceSubTab}
               setSpaceSubTab={setSpaceSubTab}
               setSearchParams={setSearchParams}
-              aiSpaceInit={null}
-              clearAiSpaceInit={null}
             />
           )}
 

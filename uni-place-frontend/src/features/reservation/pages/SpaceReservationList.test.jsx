@@ -414,3 +414,25 @@ it('keeps other exports paused until a cancellation finishes refreshing the list
   await screen.findByText('취소됨');
   expect(screen.getByRole('button', { name: '캘린더에 저장' })).toBeEnabled();
 });
+
+it('reuses only the building, space and party size, even for older and cancelled entries', async () => {
+  const create = vi.fn();
+  reservationApi.mySpaceReservations.mockResolvedValue(page([
+    { ...upcoming, buildingId: 2, spaceId: 81, srNoPeople: 3, userId: 'tenant', idempotencyKey: 'old' },
+    { ...entry(73, '회의실', 'cancelled'), buildingId: 1, spaceId: 3, srNoPeople: 2 },
+    { id: 74, spaceNm: '휴게실', status: 'ended', buildingId: 2, spaceId: 4, noPeople: 1 },
+    { ...entry(75, '누락', 'confirmed'), spaceId: 1, srNoPeople: 2 },
+    { ...entry(76, '손상', 'ended'), buildingId: 1, spaceId: 0, srNoPeople: 2 },
+  ]));
+  render(<MemoryRouter><SpaceReservationList inlineMode onGoCreate={create} /></MemoryRouter>);
+  const buttons = await screen.findAllByRole('button', { name: '다시 예약' });
+  expect(buttons).toHaveLength(3);
+  expect(buttons[1]).toHaveAccessibleDescription(/회의실.*취소됨.*#73/);
+  buttons.forEach(button => fireEvent.click(button));
+  expect(create.mock.calls).toEqual([
+    [{ buildingId: 2, spaceId: 81, people: 3 }],
+    [{ buildingId: 1, spaceId: 3, people: 2 }],
+    [{ buildingId: 2, spaceId: 4, people: 1 }],
+  ]);
+  expect(reservationApi.cancelSpaceReservation).not.toHaveBeenCalled();
+});

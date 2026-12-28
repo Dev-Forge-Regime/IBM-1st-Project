@@ -237,6 +237,7 @@
   font-size: 11px;
   color: #c5b99a;
 }
+.rebookBtn,
 .calendarBtn,
 .cancelBtn {
   background: none;
@@ -249,6 +250,14 @@
   cursor: pointer;
   transition: all 0.15s;
 }
+.rebookBtn {
+  background: #74501f;
+  color: white;
+  border-color: #74501f;
+}
+.rebookBtn:hover:not(:disabled) {
+  background: #59401d;
+}
 .calendarBtn {
   color: #74501f;
   border-color: #c9ac85;
@@ -258,6 +267,7 @@
   border-color: #74501f;
 }
 .calendarBtn[aria-disabled="true"],
+.rebookBtn:disabled,
 .calendarBtn:disabled,
 .cancelBtn:disabled {
   cursor: wait;
@@ -402,6 +412,7 @@
   .cardBody {
     gap: 8px;
   }
+  .rebookBtn,
   .calendarBtn,
   .cancelBtn {
     min-height: 44px;

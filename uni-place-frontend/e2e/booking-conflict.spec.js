@@ -1058,6 +1058,95 @@ test('exports current private calendar events for individual and grouped space b
   expect(downloads).toHaveLength(3);
 });
 
+test('rebooks a cancelled space beyond the first page only after a new slot and explicit submission', async ({ page }) => {
+  const token = await login(page, 'booking-deep');
+  const headers = { Authorization: 'Bearer ' + token };
+  const api = origin + '/api/space-reservations';
+  const previousDay = seoulDayAfter(17);
+  const nextDay = shiftDate(previousDay, 1);
+  const details = { buildingId: 2, spaceId: 6000, srNoPeople: 7 };
+  const previousKey = 'e'.repeat(32);
+  const created = await page.request.post(api, {
+    headers,
+    data: { ...details, idempotencyKey: previousKey,
+      srStartAt: previousDay + 'T08:00', srEndAt: previousDay + 'T10:00' },
+  });
+  expect(created.status()).toBe(200);
+  const original = (await created.json()).data;
+  const cancelled = await page.request.put(api + '/cancel/' + original.reservationId, { headers });
+  expect(cancelled.status()).toBe(200);
+  expect((await cancelled.json()).data.srSt).toBe('cancelled');
+
+  const submissions = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url() === api) submissions.push(request.postDataJSON());
+  });
+  await page.goto(origin + '/me?tab=space&sub=list');
+  const card = id => page.getByRole('group', { name: new RegExp('예약 #' + id + '(?![0-9])') });
+  const oldCard = card(original.reservationId);
+  const rebook = oldCard.getByRole('button', { name: '다시 예약', exact: true });
+  const building = page.getByRole('group', { name: '건물 선택' }).getByRole('button', { name: original.buildingNm });
+  const date = page.getByLabel('날짜', { exact: true });
+  const people = page.getByRole('spinbutton', { name: /이용 인원/ });
+  const space = page.getByLabel('공용공간 선택');
+  const slot = page.getByRole('button', { name: '14:00~16:00', exact: true })
+    .and(page.locator('button[title^="' + nextDay + 'T14:00"]'));
+  await expect(oldCard.getByText('취소됨', { exact: true })).toBeVisible();
+  await rebook.click();
+  await expect(building).toHaveAttribute('aria-pressed', 'true');
+  await expect(space).toHaveValue('6000');
+  await expect(people).toHaveValue('7');
+  await expect(date).toHaveValue(seoulDayAfter(0));
+  await expect(confirm(page)).toBeDisabled();
+  await expect(page.getByText(/AI 추천 시간 자동 선택/)).toHaveCount(0);
+  await page.getByRole('button', { name: '다음 공간 목록' }).click();
+  await space.selectOption('6001');
+  await date.fill(nextDay);
+  await slot.click();
+  await expect(space).toHaveValue('6001');
+  await expect(confirm(page)).toBeEnabled();
+  await page.getByRole('button', { name: '초기화', exact: true }).click();
+  await expect(building).toHaveAttribute('aria-pressed', 'false');
+  await expect(space).toHaveValue('');
+  await expect(people).toHaveValue('1');
+  await expect(date).toHaveValue(seoulDayAfter(0));
+  await expect(confirm(page)).toBeDisabled();
+
+  await page.reload();
+  await expect(building).toHaveAttribute('aria-pressed', 'false');
+  await expect(space).toHaveValue('');
+  await expect(people).toHaveValue('1');
+  await expect(confirm(page)).toBeDisabled();
+  expect(submissions).toHaveLength(0);
+
+  await page.getByRole('button', { name: '내 예약 조회', exact: true }).click();
+  await rebook.click();
+  await expect(space).toHaveValue('6000');
+  await date.fill(nextDay);
+  await expect(slot).toHaveAttribute('aria-pressed', 'false');
+  await expect(confirm(page)).toBeDisabled();
+  await slot.click();
+  await expect(confirm(page)).toBeEnabled();
+  expect(submissions).toHaveLength(0);
+  const response = await submit(page);
+  expect(response.status()).toBe(200);
+  const current = (await response.json()).data;
+  expect(current).toMatchObject({ ...details, srSt: 'requested' });
+  expect(current.reservationId).not.toBe(original.reservationId);
+  expect(current.srStartAt.slice(0, 16)).toBe(nextDay + 'T14:00');
+  expect(current.srEndAt.slice(0, 16)).toBe(nextDay + 'T16:00');
+  await expect(card(current.reservationId).getByText('대기', { exact: true })).toBeVisible();
+  await expect(oldCard.getByText('취소됨', { exact: true })).toBeVisible();
+  expect(submissions).toHaveLength(1);
+  expect(submissions[0].idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
+  expect(submissions[0].idempotencyKey).not.toBe(previousKey);
+  const previous = await page.request.get(api + '/requests/' + previousKey, { headers });
+  expect(previous.status()).toBe(200);
+  expect((await previous.json()).data).toMatchObject({
+    ...details, reservationId: original.reservationId, srSt: 'cancelled', srStartAt: original.srStartAt, srEndAt: original.srEndAt,
+  });
+});
+
 test('filters the full reservation history by status before paginating', async ({ page, request }) => {
   const token = await login(page, 'booking-filter');
   const filterApi = origin + '/api/space-reservations/me';
