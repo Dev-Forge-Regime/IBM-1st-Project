@@ -356,3 +356,40 @@ it('lets an explicit export supersede an older tab refresh', async () => {
   expect(screen.getByRole('group', { name: /확정.*#71/ })).toBeVisible();
   expect(download).toHaveBeenCalledTimes(1);
 });
+
+it('saves only the visible upcoming reservations in one file after a single refresh', async () => {
+  const download = vi.spyOn(calendarFiles, 'downloadSpaceCalendar').mockImplementation(() => {});
+  const next = { ...confirmed, reservationId: 83, srStartAt: '2099-02-08T08:00', srEndAt: '2099-02-08T10:00' };
+  const other = { ...upcoming, reservationId: 84 };
+  reservationApi.mySpaceReservations
+    .mockResolvedValueOnce(page([
+      next, { ...other, srSt: 'cancelled' }, upcoming,
+      { ...confirmed, reservationId: 85, srStartAt: '2020-01-01T08:00', srEndAt: '2020-01-01T10:00' },
+    ], 3))
+    .mockResolvedValueOnce(page([other, confirmed, next], 3));
+  openList();
+  const save = await screen.findByRole('button', { name: '이 페이지 예약 2건 저장' });
+  await act(async () => fireEvent.click(save));
+  expect(reservationApi.mySpaceReservations).toHaveBeenCalledTimes(2);
+  expect(download).toHaveBeenCalledExactlyOnceWith([
+    expect.objectContaining({ id: 71, tentative: false }),
+    expect.objectContaining({ id: 83, tentative: false }),
+  ], expect.any(Number));
+});
+
+it('does not silently export an incomplete batch after another reservation is cancelled', async () => {
+  const download = vi.spyOn(calendarFiles, 'downloadSpaceCalendar').mockImplementation(() => {});
+  const other = { ...upcoming, reservationId: 84 };
+  reservationApi.mySpaceReservations
+    .mockResolvedValueOnce(page([confirmed, other]))
+    .mockResolvedValueOnce(page([confirmed, { ...other, srSt: 'cancelled' }]));
+  openList();
+  const save = await screen.findByRole('button', { name: '이 페이지 예약 2건 저장' });
+  save.focus();
+  await act(async () => fireEvent.click(save));
+  expect(download).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert')).toHaveTextContent(/저장하지 않았습니다/);
+  expect(save).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '캘린더에 저장' })).toBeVisible();
+  expect(document.activeElement).not.toBe(document.body);
+});

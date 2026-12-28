@@ -54,3 +54,18 @@ it('preserves stored seconds without accepting partial minutes in timetable link
   expect(slotTimestamp(srStartAt)).toBeNaN();
   expect(slotTimestamp('2099-01-05T08:00:00.000001')).toBeNaN();
 });
+
+it('wraps each upcoming reservation in its own private event within one calendar', () => {
+  const first = spaceCalendarEvent(item, now);
+  const second = spaceCalendarEvent({ ...item, reservationId: 803, srSt: 'confirmed', spaceNm: '음악실' }, now);
+  const text = spaceCalendarText([first, second], now);
+  const lines = text.split('\r\n');
+  expect(lines.filter(line => line === 'BEGIN:VCALENDAR')).toHaveLength(1);
+  expect(lines.filter(line => line === 'END:VCALENDAR')).toHaveLength(1);
+  expect(lines.filter(line => line === 'BEGIN:VEVENT')).toHaveLength(2);
+  expect(lines.filter(line => line === 'END:VEVENT')).toHaveLength(2);
+  expect(lines.filter(line => line === 'CLASS:PRIVATE')).toHaveLength(2);
+  expect(lines.filter(line => line.startsWith('UID:'))).toEqual(['UID:uniplace-space-802', 'UID:uniplace-space-803']);
+  expect(lines.filter(line => line.startsWith('STATUS:'))).toEqual(['STATUS:TENTATIVE', 'STATUS:CONFIRMED']);
+  expect(text).not.toMatch(/비공개이름|tenant-test|ATTENDEE|ORGANIZER/);
+});

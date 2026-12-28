@@ -953,7 +953,7 @@ test.describe('narrow mobile booking', () => {
   });
 });
 
-test('exports one private calendar event for a pending or confirmed space reservation', async ({ page, request }) => {
+test('exports current private calendar events for individual and grouped space bookings', async ({ page, request }) => {
   const token = await login(page, 'booking-deep');
   const date = seoulDayAfter(14);
   const createPending = async day => {
@@ -1023,6 +1023,23 @@ test('exports one private calendar event for a pending or confirmed space reserv
   await expect(card.getByText('확정', { exact: true })).toBeVisible();
   expect(downloads).toHaveLength(2);
 
+  const visibleCount = await page.getByRole('button', { name: '캘린더에 저장', exact: true }).count();
+  expect(visibleCount).toBeGreaterThanOrEqual(2);
+  const batch = page.getByRole('button', { name: '이 페이지 예약 ' + visibleCount + '건 저장' });
+  const [all] = await Promise.all([page.waitForEvent('download'), batch.click()]);
+  expect(all.suggestedFilename()).toBe('uniplace-spaces.ics');
+  const chunks = [];
+  for await (const chunk of await all.createReadStream()) chunks.push(chunk);
+  const contents = Buffer.concat(chunks).toString('utf8');
+  expect(contents.match(/BEGIN:VCALENDAR/g)).toHaveLength(1);
+  expect(contents.match(/BEGIN:VEVENT/g)).toHaveLength(visibleCount);
+  expect(contents.match(/CLASS:PRIVATE/g)).toHaveLength(visibleCount);
+  const ids = contents.split('\r\n').filter(line => line.startsWith('UID:'));
+  expect(new Set(ids).size).toBe(visibleCount);
+  expect(ids).toEqual(expect.arrayContaining([uid, 'UID:uniplace-space-' + otherId]));
+  expect(contents).not.toMatch(/booking-deep|example\.invalid|01000000006|ATTENDEE|ORGANIZER/i);
+  expect(downloads).toHaveLength(3);
+
   const otherSave = otherCard.getByRole('button', { name: '캘린더에 저장', exact: true });
   await expect(otherSave).toBeVisible();
   const cancelled = await request.put(adminPath + otherId + '/cancel', { headers: adminHeaders });
@@ -1032,13 +1049,13 @@ test('exports one private calendar event for a pending or confirmed space reserv
   await otherSave.click();
   await expect(otherCard.getByText('취소됨', { exact: true })).toBeVisible();
   await expect(otherSave).toHaveCount(0);
-  expect(downloads).toHaveLength(2);
+  expect(downloads).toHaveLength(3);
 
   page.on('dialog', dialog => dialog.accept());
   await card.getByRole('button', { name: '예약 취소', exact: true }).click();
   await expect(card.getByText('취소됨', { exact: true })).toBeVisible();
   await expect(save).toHaveCount(0);
-  expect(downloads).toHaveLength(2);
+  expect(downloads).toHaveLength(3);
 });
 
 test('filters the full reservation history by status before paginating', async ({ page, request }) => {
