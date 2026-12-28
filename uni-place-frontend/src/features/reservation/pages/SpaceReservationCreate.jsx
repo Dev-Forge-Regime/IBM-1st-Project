@@ -17,6 +17,7 @@ import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import useSpaceReservationSubmission from '../hooks/useSpaceReservationSubmission';
 import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
 import { slotMinute, slotTimestamp } from '../utils/slotTime';
+import { bookingBuildings, isContractDay } from '../utils/spaceContracts';
 
 const SPACES_PER_PAGE = 50;
 
@@ -31,14 +32,16 @@ export default function SpaceReservationCreate(props) {
   const searchParams = props.inlineMode ? null : params;
   const initSpaceId = Number(props.initSpaceId ?? searchParams?.get('spaceId')) || null;
   const initBuildingId = Number(props.initBuildingId ?? searchParams?.get('buildingId')) || null;
+  const requestedDate = props.initDate ?? searchParams?.get('date');
+  const initDate = isContractDay(requestedDate) ? requestedDate : null;
   const initStartAt = props.initStartAt ?? searchParams?.get('startAt');
   const initEndAt = props.initEndAt ?? searchParams?.get('endAt');
   const linkKey = JSON.stringify([
-    auth.user?.userId, initBuildingId, initSpaceId, initStartAt, initEndAt, props.initDate, props.initPeople,
+    auth.user?.userId, initBuildingId, initSpaceId, initStartAt, initEndAt, initDate, props.initPeople,
   ]);
 
   return <SpaceReservationForm key={linkKey} {...props} auth={auth}
-    initBuildingId={initBuildingId} initSpaceId={initSpaceId}
+    initDate={initDate} initBuildingId={initBuildingId} initSpaceId={initSpaceId}
     initStartAt={initStartAt} initEndAt={initEndAt} />;
 }
 
@@ -64,7 +67,9 @@ function SpaceReservationForm({
     }
   }, [authLoading, user, nav, inlineMode]);
 
-  const [buildings, setBuildings] = useState([]);
+  const today = currentSeoulDate();
+  const [contracts, setContracts] = useState(null);
+  const buildings = useMemo(() => bookingBuildings(contracts, today), [contracts, today]);
   const [bLoading, setBLoading] = useState(false);
   const [bError, setBError] = useState('');
   const [preferred, setPreferred] = useState({
@@ -75,9 +80,15 @@ function SpaceReservationForm({
     (building) => building.buildingId === Number(pickedBuildingId)
   ) ?? null;
 
-  const today = currentSeoulDate();
-  const initialDate = (slotMinute(initStartAt) || slotMinute(initEndAt)).slice(0, 10) || initDate || today;
-  const [date, setDate] = useState(initialDate);
+  const periods = selectedBuilding?.periods;
+  const firstDay = periods?.[0]?.start ?? today;
+  const lastDay = periods?.at(-1)?.end;
+  const initialDate = (slotMinute(initStartAt) || slotMinute(initEndAt)).slice(0, 10) || initDate || null;
+  const [manualDate, setManualDate] = useState(null);
+  const date = manualDate ?? (preferred ? initialDate : null) ?? firstDay;
+  const outsideContract = Boolean(periods && date && !periods.some(p => p.start <= date && date <= p.end));
+  const recoveryDay = outsideContract && (periods.find(p => p.start > date)?.start ?? lastDay);
+  const dateHintId = React.useId();
   const [spacesPage, setSpacesPage] = useState(null);
   const [spaceListPage, setSpaceListPage] = useState(1);
   const [spaceTotalPages, setSpaceTotalPages] = useState(0);
@@ -113,25 +124,14 @@ function SpaceReservationForm({
     setBLoading(true);
     setBError('');
     try {
-      const contracts = await contractApi.myContracts();
-      const byId = new Map();
-      for (const contract of contracts ?? []) {
-        const buildingId = Number(contract.buildingId);
-        if (String(contract.contractStatus ?? '').toLowerCase() !== 'active' ||
-            contract.buildingDeleted || !Number.isInteger(buildingId) || buildingId < 1) continue;
-        byId.set(buildingId, {
-          buildingId,
-          buildingNm: contract.buildingNm || `건물 ${buildingId}`,
-          buildingAddr: contract.buildingAddr,
-        });
-      }
-      setBuildings([...byId.values()].sort((first, second) => second.buildingId - first.buildingId));
-      if (byId.size === 0) {
-        setBError('예약할 수 있는 활성 계약 건물이 없습니다.');
-      }
+      const result = await contractApi.myContracts();
+      if (!Array.isArray(result)) throw new Error('계약 정보를 불러오지 못했습니다.');
+      setContracts(result.filter(c => c?.contractStatus?.toLowerCase() === 'active' && !c.buildingDeleted)
+        .map(({ buildingId, buildingNm, buildingAddr, contractStart, contractEnd }) =>
+          ({ buildingId, buildingNm, buildingAddr, contractStart, contractEnd })));
     } catch (e) {
       setBError(e?.message || '빌딩 조회 실패');
-      setBuildings([]);
+      setContracts(null);
     } finally {
       setBLoading(false);
     }
@@ -143,6 +143,8 @@ function SpaceReservationForm({
   }, [loadBuildings, signedIn]);
 
   const buildingId = selectedBuilding?.buildingId;
+  // Validate linked dates on the server. Avoid fetching known gaps during manual edits.
+  const canLoadTimetable = !bLoading && (!outsideContract || manualDate === null);
   const targetSpaceId = !spaceKeyword && spaceListPage === 1 &&
     (!preferred?.buildingId || preferred.buildingId === buildingId) ? preferred?.spaceId : null;
   useEffect(() => {
@@ -150,7 +152,7 @@ function SpaceReservationForm({
     setSelectedSlot(null);
     setSpacesPage(null);
     setSpacesError('');
-    if (!buildingId || !date) {
+    if (!buildingId || !date || !canLoadTimetable) {
       setSpacesLoading(false);
       return;
     }
@@ -195,7 +197,7 @@ function SpaceReservationForm({
       if (!ignore) setSpacesLoading(false);
     });
     return () => { ignore = true; };
-  }, [buildingId, date, availabilityVersion, targetSpaceId, spaceListPage, spaceKeyword]);
+  }, [buildingId, date, canLoadTimetable, availabilityVersion, targetSpaceId, spaceListPage, spaceKeyword]);
 
   const missingTarget = Boolean(targetSpaceId && spacesPage &&
     !spaces.some(space => space.spaceId === targetSpaceId));
@@ -225,7 +227,7 @@ function SpaceReservationForm({
   const validPeople = Number.isInteger(people) && people > 0 && !exceedsCapacity;
 
   const matchingRecommendationDate = Boolean(!spaceKeyword && spaceListPage === 1 &&
-    preferred?.startAt && preferred.endAt && spacesPage && date === initialDate &&
+    manualDate === null && preferred?.startAt && preferred.endAt && spacesPage && date === initialDate &&
     (!preferred.buildingId || buildingId === preferred.buildingId));
   const suggestedSpace = spaces.find(space => space.spaceId === targetSpaceId);
   const suggestedSlot = matchingRecommendationDate && suggestedSpace?.availableSlots?.find(slot =>
@@ -248,7 +250,7 @@ function SpaceReservationForm({
       recommendationRequest.current?.abort();
       recommendationRequest.current = null;
     };
-  }, [buildingId, date, spaceId, availabilityVersion, srNoPeople, spaceListPage, spaceKeyword]);
+  }, [buildingId, date, canLoadTimetable, spaceId, availabilityVersion, srNoPeople, spaceListPage, spaceKeyword]);
 
   const recommendSlot = async () => {
     if (!currentSpace || !validPeople || recommendationRequest.current) return;
@@ -305,7 +307,7 @@ function SpaceReservationForm({
     }
   }, [spacesLoading, spacesPage, spacesError, submitError, spaces.length, currentSpace]);
 
-  const booking = !spacesLoading && selectedBuilding && currentSpace && validPeople && availableSlots.includes(selectedSlot)
+  const booking = canLoadTimetable && !spacesLoading && selectedBuilding && currentSpace && validPeople && availableSlots.includes(selectedSlot)
     ? {
         buildingId: Number(buildingId), spaceId: Number(spaceId), srStartAt: selectedSlot.startAt,
         srEndAt: selectedSlot.endAt, srNoPeople: people,
@@ -365,7 +367,7 @@ function SpaceReservationForm({
     }
     changeSpacePage(spaceKeyword ? spaceListPage : 1);
     setSpaceTotalPages(0);
-    setDate(nextDate);
+    setManualDate(nextDate);
   };
 
   const resetForm = () => {
@@ -380,7 +382,7 @@ function SpaceReservationForm({
     setSpacesPage(null);
     setSelectedSlot(null);
     setSrNoPeople('1');
-    setDate(currentSeoulDate());
+    setManualDate(null);
     if (!pending) submission.clearError();
     document.getElementById(buildingHeadingId)?.focus();
   };
@@ -432,11 +434,8 @@ function SpaceReservationForm({
             이전 건물의 활성 계약이 없습니다. 예약할 건물을 다시 선택해 주세요.
           </p>
         )}
-        {!bLoading && buildings.length === 0 && !bError && (
-          <p className={styles.errMsg}>
-            ⚠ 현재 계약 중인 건물이 없습니다. 공용공간 예약은 활성 계약이 있는
-            건물만 가능합니다.
-          </p>
+        {!bLoading && contracts && buildings.length === 0 && (
+          <p role="alert" className={styles.errMsg}>예약할 수 있는 활성 계약 건물이 없습니다.</p>
         )}
         <BuildingSlotButtons
           buildings={buildings}
@@ -462,11 +461,31 @@ function SpaceReservationForm({
                 className={styles.input}
                 type="date"
                 value={date}
-                min={today}
+                min={firstDay}
+                max={lastDay}
+                aria-describedby={periods ? dateHintId : undefined}
                 onChange={(e) => selectDate(e.target.value)}
-                disabled={!selectedBuilding}
+                disabled={!selectedBuilding || bLoading}
               />
             </label>
+            {periods && (
+              <div id={dateHintId} className={styles.contractDates}>
+                계약 기간 내 이용일
+                {periods.map(({ start, end }) => (
+                  <span key={start}>{start === end ? start : start + ' ~ ' + end}</span>
+                ))}
+                {outsideContract && <span role="status">선택한 날짜는 계약 기간에 포함되지 않습니다.</span>}
+              </div>
+            )}
+            {recoveryDay && (
+              <button className={styles.refreshBtn} type="button" disabled={bLoading || submitLoading}
+                onClick={() => {
+                  selectDate(recoveryDay);
+                  dateInput.current?.focus();
+                }}>
+                {recoveryDay} 시간표 보기
+              </button>
+            )}
           </div>
           <div className={styles.formGroup}>
             <label className={styles.label}>

@@ -174,6 +174,53 @@ test('availability, booking and AI follow both inclusive contract boundaries', a
   }
 });
 
+test('starts a new booking and a rebooking on the first covered day of a future contract', async ({ page }) => {
+  const token = await login(page, 'booking-dates');
+  const contracts = await page.request.get(origin + '/api/contracts/me', {
+    headers: { Authorization: 'Bearer ' + token },
+  });
+  expect(contracts.status()).toBe(200);
+  const [{ contractStart, contractEnd }] = (await contracts.json()).data;
+  expect(contractStart > seoulDayAfter(0)).toBe(true);
+
+  const requestedDates = new Set();
+  let submissions = 0;
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/space-reservations/spaces') requestedDates.add(url.searchParams.get('date'));
+    if (request.method() === 'POST' && url.pathname === '/api/space-reservations') submissions++;
+  });
+  const date = page.getByLabel('날짜', { exact: true });
+  const space = page.getByLabel('공용공간 선택');
+  const times = page.getByRole('group', { name: '예약 가능 시간' });
+  async function expectFirstDay() {
+    await expect(date).toHaveValue(contractStart);
+    await expect(times.locator('button[title^="' + contractStart + 'T14:00"]')).toBeVisible();
+    await expect(times.getByRole('button', { pressed: true })).toHaveCount(0);
+    await expect(confirm(page)).toBeDisabled();
+    expect([...requestedDates]).toEqual([contractStart]);
+  }
+
+  await page.goto(origin + '/reservations/space/create');
+  await page.getByRole('group', { name: '건물 선택' }).getByRole('button').click();
+  await space.selectOption('1');
+  await expectFirstDay();
+  expect(submissions).toBe(0);
+
+  await date.fill(contractEnd);
+  await times.locator('button[title^="' + contractEnd + 'T14:00"]').click();
+  const response = await submit(page);
+  expect(response.status()).toBe(200);
+  const original = (await response.json()).data;
+  expect(original.srStartAt).toContain(contractEnd + 'T14:00');
+  requestedDates.clear();
+  const card = page.getByRole('group', { name: new RegExp('예약 #' + original.reservationId + '(?![0-9])') });
+  await card.getByRole('button', { name: '다시 예약', exact: true }).click();
+  await expect(space).toHaveValue('1');
+  await expectFirstDay();
+  expect(submissions).toBe(1);
+});
+
 test('enforces booking ownership and administrator permissions', async ({ request }) => {
   const api = origin + '/api';
   const bearer = accessToken => ({ Authorization: 'Bearer ' + accessToken });
