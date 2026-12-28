@@ -106,3 +106,102 @@ it('moves to the last remaining page when cancellation removes the final filtere
     expect.objectContaining({ page: 1, status: 'confirmed' }), expect.any(AbortSignal),
   );
 });
+
+it('offers a calendar file for upcoming bookings only, with Seoul time and a sync notice', async () => {
+  const startAt = '2099-01-04T23:00:00Z';
+  const endAt = '2099-01-05T01:00:00Z';
+  const upcoming = { ...entry(11, '연습실', 'confirmed'), srStartAt: startAt, srEndAt: endAt };
+  reservationApi.mySpaceReservations.mockResolvedValue(page([
+    upcoming,
+    { id: 12, status: 'requested', spaceNm: '회의실', startAt, endAt },
+    { ...upcoming, reservationId: 13, srSt: 'cancelled' },
+    { ...upcoming, reservationId: 14, srSt: 'ended' },
+    { ...upcoming, reservationId: 15, srSt: 'unknown' },
+    { ...upcoming, reservationId: 16, srStartAt: endAt },
+    { ...upcoming, reservationId: 17, srEndAt: 'invalid' },
+    { ...upcoming, reservationId: 18, srStartAt: '2020-01-05T08:00', srEndAt: '2020-01-05T10:00' },
+  ]));
+  openList();
+  const actions = await screen.findAllByRole('button', { name: '캘린더에 저장' });
+  expect(actions).toHaveLength(2);
+  expect(actions[0]).toHaveAccessibleDescription(/연습실.*2099-01-05 08:00 ~ 10:00.*#11/);
+  expect(actions[1]).toHaveAccessibleDescription(/회의실.*대기.*#12/);
+  expect(screen.getByText(/자동으로 반영되지 않습니다/)).toBeVisible();
+});
+
+it('disables calendar export while cancelling and removes it on completion', async () => {
+  const booking = { ...entry(21, '연습실', 'confirmed'), srStartAt: '2099-02-01T08:00', srEndAt: '2099-02-01T10:00' };
+  const cancelled = { ...booking, srSt: 'cancelled' };
+  const response = Promise.withResolvers();
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  vi.spyOn(window, 'alert').mockImplementation(() => {});
+  reservationApi.mySpaceReservations.mockResolvedValueOnce(page([booking])).mockResolvedValue(page([cancelled]));
+  reservationApi.cancelSpaceReservation.mockReturnValueOnce(response.promise);
+  openList();
+  const save = await screen.findByRole('button', { name: '캘린더에 저장' });
+  fireEvent.click(screen.getByRole('button', { name: '예약 취소' }));
+  expect(save).toBeDisabled();
+  await act(async () => response.resolve(cancelled));
+  await screen.findByText('취소됨');
+  expect(screen.queryByRole('button', { name: '캘린더에 저장' })).toBeNull();
+});
+
+it('rechecks the start time before download when a background tab wakes up', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date('2099-01-04T22:59:59Z'));
+    reservationApi.mySpaceReservations.mockResolvedValue(page([{
+      ...entry(31, '회의실', 'requested'), srStartAt: '2099-01-05T08:00', srEndAt: '2099-01-05T10:00',
+    }]));
+    openList();
+    const save = await screen.findByRole('button', { name: '캘린더에 저장' });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    save.focus();
+    vi.setSystemTime(new Date('2099-01-04T23:00:00Z'));
+    fireEvent.click(save);
+    expect(click).not.toHaveBeenCalled();
+    expect(save).not.toBeInTheDocument();
+    expect(screen.getByRole('group', { name: /회의실.*#31/ })).toHaveFocus();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('releases the file URL and lets the tenant retry a failed download', async () => {
+  reservationApi.mySpaceReservations.mockResolvedValue(page([{
+    ...entry(41, '연습실', 'confirmed'), srStartAt: '2099-01-05T08:00', srEndAt: '2099-01-05T10:00',
+  }]));
+  openList();
+  const save = await screen.findByRole('button', { name: '캘린더에 저장' });
+  const createObjectURL = vi.fn().mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:retry');
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
+  vi.spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementationOnce(() => { throw new Error('Download failed'); })
+    .mockImplementationOnce(() => {});
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(save);
+    expect(screen.getByRole('alert')).toHaveTextContent('캘린더 파일을 저장하지 못했습니다');
+    expect(document.querySelector('a[download]')).toBeNull();
+    fireEvent.click(save);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(document.querySelector('a[download]')).toBeNull();
+    vi.advanceTimersByTime(1000);
+    expect(revokeObjectURL.mock.calls).toEqual([['blob:first'], ['blob:retry']]);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps older reservations with seconds visible in the list and cancellation dialog', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  reservationApi.mySpaceReservations.mockResolvedValue(page([{
+    ...entry(52, '휴게실', 'confirmed'), srStartAt: '2099-01-04T23:00:30Z', srEndAt: '2099-01-05T10:00:30',
+  }]));
+  openList();
+  await screen.findByText('2099-01-05 08:00 ~ 10:00');
+  fireEvent.click(screen.getByRole('button', { name: '예약 취소' }));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('2099-01-05 08:00 ~ 10:00'));
+});

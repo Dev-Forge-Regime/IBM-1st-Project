@@ -953,6 +953,73 @@ test.describe('narrow mobile booking', () => {
   });
 });
 
+test('exports one private calendar event for a pending or confirmed space reservation', async ({ page, request }) => {
+  const token = await login(page, 'booking-deep');
+  const date = seoulDayAfter(14);
+  const booking = await page.request.post(origin + '/api/space-reservations', {
+    headers: { Authorization: 'Bearer ' + token },
+    data: { buildingId: 2, spaceId: 6071, srNoPeople: 2,
+      srStartAt: date + 'T08:00', srEndAt: date + 'T10:00' },
+  });
+  expect(booking.status()).toBe(200);
+  const { reservationId, srSt } = (await booking.json()).data;
+  expect(srSt).toBe('requested');
+
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto(origin + '/reservations/space/list');
+  const card = page.getByRole('group', { name: new RegExp('예약 #' + reservationId + '(?![0-9])') });
+  const save = card.getByRole('button', { name: '캘린더에 저장', exact: true });
+  const downloads = [];
+  page.on('download', file => downloads.push(file));
+  const downloadEvent = async status => {
+    await expect(save).toBeVisible();
+    expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    const [file] = await Promise.all([page.waitForEvent('download'), save.click()]);
+    const filename = file.suggestedFilename();
+    expect(filename).toMatch(/\.ics$/i);
+    const chunks = [];
+    for await (const chunk of await file.createReadStream()) chunks.push(chunk);
+    const lines = Buffer.concat(chunks).toString('utf8').replace(/\r\n[ \t]/g, '').split('\r\n');
+    expect(lines.filter(line => line === 'BEGIN:VEVENT')).toHaveLength(1);
+    expect(lines).toEqual(expect.arrayContaining([
+      'DTSTART:' + shiftDate(date, -1).replaceAll('-', '') + 'T230000Z',
+      'DTEND:' + date.replaceAll('-', '') + 'T010000Z',
+      'STATUS:' + status,
+      'END:VEVENT',
+    ]));
+    const uid = lines.filter(line => line.startsWith('UID:'));
+    expect(uid).toHaveLength(1);
+    const number = new RegExp('(^|[^0-9])' + reservationId + '(?![0-9])');
+    expect(uid[0]).toMatch(number);
+    expect(lines.filter(line => !line.startsWith('UID:')).join('\n')).not.toMatch(number);
+    expect(filename).not.toMatch(number);
+    expect([...lines, filename].join('\n')).not.toMatch(/booking-deep|example\.invalid|01000000006|ATTENDEE|ORGANIZER/i);
+    return uid[0];
+  };
+
+  await expect(card.getByText('대기', { exact: true })).toBeVisible();
+  const uid = await downloadEvent('TENTATIVE');
+  expect(downloads).toHaveLength(1);
+  const admin = await request.post(origin + '/api/auth/login', {
+    data: { userEmail: 'booking-admin@example.invalid', userPwd: 'BookingTest2026!' },
+  });
+  expect(admin.status()).toBe(200);
+  const confirmed = await request.put(origin + '/api/admin/space-reservations/' + reservationId + '/confirm', {
+    headers: { Authorization: 'Bearer ' + (await admin.json()).data.accessToken },
+  });
+  expect(confirmed.status()).toBe(200);
+  await page.reload();
+  await expect(card.getByText('확정', { exact: true })).toBeVisible();
+  expect(await downloadEvent('CONFIRMED')).toBe(uid);
+
+  page.on('dialog', dialog => dialog.accept());
+  await card.getByRole('button', { name: '예약 취소', exact: true }).click();
+  await expect(card.getByText('취소됨', { exact: true })).toBeVisible();
+  await expect(save).toHaveCount(0);
+  expect(downloads).toHaveLength(2);
+});
+
 test('filters the full reservation history by status before paginating', async ({ page, request }) => {
   const token = await login(page, 'booking-filter');
   const filterApi = origin + '/api/space-reservations/me';

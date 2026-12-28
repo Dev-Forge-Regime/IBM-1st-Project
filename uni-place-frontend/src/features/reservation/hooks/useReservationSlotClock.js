@@ -5,10 +5,10 @@ export function slotStartTime(slot) {
   return slotTimestamp(slot?.startAt);
 }
 
-export default function useReservationSlotClock(slots) {
+export default function useReservationSlotClock(slots, getStart = slotStartTime) {
   const [clock, setClock] = useState(Date.now);
   const nextSlotStart = slots.reduce((first, slot) => {
-    const start = slotStartTime(slot);
+    const start = getStart(slot);
     return start > clock ? Math.min(first, start) : first;
   }, Infinity);
 

@@ -215,8 +215,19 @@
   border-radius: 20px;
   font-weight: 500;
 }
+.calendarNote {
+  margin: 0;
+  color: #6a5438;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.cardActions,
 .cardBottom {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cardBottom {
   justify-content: space-between;
   align-items: center;
   border-top: 1px solid #f0ece5;
@@ -226,6 +237,7 @@
   font-size: 11px;
   color: #c5b99a;
 }
+.calendarBtn,
 .cancelBtn {
   background: none;
   border: 1.5px solid rgba(192, 57, 43, 0.4);
@@ -237,6 +249,15 @@
   cursor: pointer;
   transition: all 0.15s;
 }
+.calendarBtn {
+  color: #74501f;
+  border-color: #c9ac85;
+}
+.calendarBtn:hover:not(:disabled) {
+  background: #fff7ec;
+  border-color: #74501f;
+}
+.calendarBtn:disabled,
 .cancelBtn:disabled {
   cursor: wait;
   opacity: 0.65;
@@ -380,6 +401,7 @@
   .cardBody {
     gap: 8px;
   }
+  .calendarBtn,
   .cancelBtn {
     min-height: 44px;
   }
