@@ -2,6 +2,9 @@
 import React, { useLayoutEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import useSpaceReservations from '../hooks/useSpaceReservations';
+import useReservationSlotClock from '../hooks/useReservationSlotClock';
+import { reservationTimestamp, seoulMinute } from '../utils/slotTime';
+import { downloadSpaceCalendar, spaceCalendarEvent } from '../utils/spaceCalendar';
 import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
 import { toKoreanMessage } from '../../../app/http/errorMapper';
@@ -19,17 +22,42 @@ function StatusBadge({ status }) {
   return <span className={`${styles.statusBadge} ${s.cls}`}>{s.label}</span>;
 }
 
-function SpaceCard({ item, onCancel, cancelling, cardRef }) {
+function reservationStart(item) {
+  return reservationTimestamp(item.srStartAt ?? item.startAt);
+}
+
+function restoreFocusOnRemoval(button) {
+  return () => {
+    if (button === document.activeElement) button.closest('[role="group"]')?.focus();
+  };
+}
+
+function SpaceCard({ item, calendar, setClock, onCancel, cancelling, cardRef }) {
+  const [downloadFailed, setDownloadFailed] = useState(false);
   const id = item.reservationId ?? item.id;
   const detailsId = useId();
   const numberId = useId();
-  const startAt = item.srStartAt ?? item.startAt ?? '-';
-  const endAt = item.srEndAt ?? item.endAt ?? '-';
-  const fmt = (s) => (s && s !== '-' ? s.replace('T', ' ').slice(0, 16) : '-');
+  const start = seoulMinute(reservationStart(item));
+  const end = seoulMinute(reservationTimestamp(item.srEndAt ?? item.endAt));
+  const sameDay = start && start.slice(0, 10) === end.slice(0, 10);
+  const period = `${start || '-'} ~ ${sameDay ? end.slice(11) : end || '-'}`;
   const status = item.srSt ?? item.status;
   const spaceName = item.spaceNm ?? `공용공간 #${item.spaceId ?? '-'}`;
-  const period = `${fmt(startAt)} ~ ${fmt(endAt).slice(11)}`;
   const description = `${detailsId} ${numberId}`;
+
+  const saveCalendar = () => {
+    const now = Date.now();
+    if (calendar.start <= now) {
+      setClock(now);
+      return;
+    }
+    try {
+      downloadSpaceCalendar(calendar, now);
+      setDownloadFailed(false);
+    } catch {
+      setDownloadFailed(true);
+    }
+  };
 
   return (
     <div className={styles.card} role="group" aria-labelledby={description} tabIndex={-1} ref={cardRef}>
@@ -50,18 +78,35 @@ function SpaceCard({ item, onCancel, cancelling, cardRef }) {
       </div>
       <div className={styles.cardBottom}>
         <span className={styles.cardId} id={numberId}>예약 #{id}</span>
-        {status !== 'cancelled' && status !== 'ended' && (
-          <button
-            className={styles.cancelBtn}
-            type="button"
-            aria-describedby={description}
-            onClick={() => onCancel(id, spaceName, period)}
-            disabled={cancelling}
-          >
-            {cancelling ? '취소 중…' : '예약 취소'}
-          </button>
-        )}
+        <div className={styles.cardActions}>
+          {calendar && (
+            <button
+              ref={restoreFocusOnRemoval}
+              className={styles.calendarBtn}
+              type="button"
+              aria-describedby={description}
+              onClick={saveCalendar}
+              disabled={cancelling}
+            >
+              캘린더에 저장
+            </button>
+          )}
+          {status !== 'cancelled' && status !== 'ended' && (
+            <button
+              className={styles.cancelBtn}
+              type="button"
+              aria-describedby={description}
+              onClick={() => onCancel(id, spaceName, period)}
+              disabled={cancelling}
+            >
+              {cancelling ? '취소 중…' : '예약 취소'}
+            </button>
+          )}
+        </div>
       </div>
+      {calendar && downloadFailed && (
+        <p className={styles.errMsg} role="alert">캘린더 파일을 저장하지 못했습니다. 다시 시도해 주세요.</p>
+      )}
     </div>
   );
 }
@@ -82,6 +127,8 @@ export default function SpaceReservationList({
   const finishedCard = useRef(null);
   const selectedFilter = useRef(null);
   const items = myPage?.content ?? [];
+  const [clock, setClock] = useReservationSlotClock(items, reservationStart);
+  const cards = items.map(item => ({ item, calendar: spaceCalendarEvent(item, clock) }));
 
   useLayoutEffect(() => {
     if (myLoading || finishedId == null) return;
@@ -178,11 +225,19 @@ export default function SpaceReservationList({
 
       {!myLoading && items.length > 0 && (
         <div className={styles.cardList}>
-          {items.map((it) => (
+          {cards.some(card => card.calendar) && (
+            <p className={styles.calendarNote}>
+              캘린더 파일(.ics)을 열어 일정을 추가하세요. 대기 중인 예약은 미확정 일정으로 저장됩니다.
+              예약 변경과 취소는 자동으로 반영되지 않습니다.
+            </p>
+          )}
+          {cards.map(({ item: it, calendar }) => (
             <SpaceCard
               key={it.reservationId ?? it.id}
               cardRef={finishedId === (it.reservationId ?? it.id) ? finishedCard : null}
               item={it}
+              calendar={calendar}
+              setClock={setClock}
               onCancel={onCancel}
               cancelling={cancellingIds.includes(it.reservationId ?? it.id)}
             />

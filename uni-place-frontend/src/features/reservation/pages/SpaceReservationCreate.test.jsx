@@ -314,6 +314,6 @@ it('does not assign a recommendation without a space ID to the first room in the
   render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1}
     initStartAt={first.startAt} initEndAt={first.endAt} /></MemoryRouter>);
   await screen.findByText(/추천 시간이 더 이상 예약 가능하지 않습니다/);
-  expect(screen.getByRole('button', { name: first.label })).toHaveAttribute('aria-pressed', 'false');
+  expect(await screen.findByRole('button', { name: first.label })).toHaveAttribute('aria-pressed', 'false');
   expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
 });
