@@ -421,6 +421,44 @@ const spaceDialog = page => page.getByRole('dialog').filter({
   has: page.getByRole('heading', { name: '🛋️ 공용시설 예약', exact: true }),
 });
 
+test('reopens an earlier chat link against its own live timetable even after another reply', async ({ page }) => {
+  await login(page, 'booking-deep');
+  const day = seoulDayAfter(11);
+  const params = new URLSearchParams({
+    buildingId: 2, spaceId: 6000, srNoPeople: 7, date: day,
+    startAt: day + 'T05:00Z', endAt: day + 'T07:00Z',
+  });
+  const replies = [
+    { answer: '연습실 이용 안내', metadata: { action_buttons: [
+      { label: '연습실 시간표', url: '/reservations/space/create?' + params },
+    ] } },
+    { answer: '다음 공간 안내 building_id: 2 space_id: 6001', metadata: { action_buttons: [
+      { label: '전체 시간표', url: '/reservations/space/create' },
+    ] } },
+  ];
+  await page.route('**/api/ai/chat/agent-chatbot', route =>
+    route.fulfill({ json: { success: true, data: replies.shift() } }));
+  let submissions = 0;
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url() === origin + '/api/space-reservations') submissions++;
+  });
+  await page.getByRole('button', { name: 'AI 챗봇 열기' }).click();
+  for (const label of ['연습실 시간표', '전체 시간표']) {
+    await page.getByLabel('메시지 입력').fill(label + ' 알려줘');
+    await page.getByRole('button', { name: '전송', exact: true }).click();
+    await expect(page.getByRole('button', { name: label, exact: true })).toBeVisible();
+  }
+
+  const dialog = spaceDialog(page);
+  await page.getByRole('button', { name: '연습실 시간표', exact: true }).click();
+  await expect(dialog.getByLabel('공용공간 선택')).toHaveValue('6000');
+  await expect(dialog.getByLabel('날짜', { exact: true })).toHaveValue(day);
+  await expect(dialog.getByRole('spinbutton', { name: /이용 인원/ })).toHaveValue('7');
+  await expect(dialog.getByRole('button', { name: '14:00~16:00', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(confirm(dialog)).toBeEnabled();
+  expect(submissions).toBe(0);
+});
+
 test('opens a real chat recommendation and guides the tenant to a fresh slot if it becomes unavailable', async ({ browser }) => {
   const [tenant, other] = await Promise.all([browser.newPage(), browser.newPage()]);
   try {

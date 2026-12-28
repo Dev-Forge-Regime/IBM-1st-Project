@@ -11,6 +11,7 @@ import {
 import { SPACE_BOOKING_PERIODS, SPACE_BOOKING_QUESTION } from '../config/chatConfig';
 import { reservationApi } from '../../reservation/api/reservationApi';
 import { slotMinute } from '../../reservation/utils/slotTime';
+import { spaceRecommendation } from '../spaceBookingAction';
 import { newRequestId } from '../../../shared/utils/requestId';
 import { documentDownloadMessage, downloadDocument } from '../api/downloadDocument';
 import { orderFormRegenerationMessage } from '../api/orderFormApi';
@@ -111,15 +112,9 @@ export function useChat(params) {
       });
     }
     // ── 공용공간 예약 자동 선택 액션 ──────────────────────────────
-    if (metadata.recommend_type === 'space_reserve' && metadata.space_id) {
-      actions.push({
-        type: 'space_reserve',
-        label: '🛋️ 바로 예약하기',
-        spaceId: metadata.space_id,
-        buildingId: metadata.building_id,
-        startAt: metadata.start_at,
-        endAt: metadata.end_at,
-      });
+    const recommendation = spaceRecommendation(metadata);
+    if (recommendation?.spaceId) {
+      actions.push({ ...recommendation, label: '🛋️ 바로 예약하기' });
       actions.push({
         type: 'space_list',
         label: '📋 내 예약 조회',

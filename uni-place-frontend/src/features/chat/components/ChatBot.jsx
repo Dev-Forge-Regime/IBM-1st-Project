@@ -10,6 +10,7 @@ import Modal from '../../../shared/components/Modal/Modal';
 import styles from './ChatBot.module.css';
 import PolicySources from './PolicySources';
 import { useChat } from '../hooks/useChat';
+import { spaceButtonAction } from '../spaceBookingAction';
 import { documentDownloadMessage, downloadDocument, isDocumentDownload } from '../api/downloadDocument';
 import chatbotIcon from './horse_only.png';
 import chatbotFabIcon from './chatbot_icon_final.png';
@@ -123,10 +124,8 @@ function ActionButtons({ buttons, onAction, allMessages, buttonMessage }) {
                 downloadDocument(normalizedUrl).catch((error) => setDownloadError(documentDownloadMessage(error)));
                 return;
               }
-              var pathOnly = normalizedUrl.split('?')[0];
-              var urlParams = new URLSearchParams(
-                normalizedUrl.split('?')[1] || ''
-              );
+              const [pathOnly, query = ''] = normalizedUrl.split('#')[0].split('?');
+              const urlParams = new URLSearchParams(query);
 
               if (pathOnly === '/reservations/tour/create') {
                 var suggested = extractLatestTourPrefill(allMessages, buttonMessage);
@@ -163,53 +162,15 @@ function ActionButtons({ buttons, onAction, allMessages, buttonMessage }) {
                   : normalizedUrl;
                 window.open(openUrl, '_blank');
               } else if (
-                (pathOnly === '/me' &&
-                  (normalizedUrl.includes('tab=space') ||
-                    !normalizedUrl.includes('tab='))) ||
-                normalizedUrl.includes('tab=space&sub=create') ||
-                normalizedUrl.includes('tab=space&sub=list') ||
+                (pathOnly === '/me' && urlParams.get('tab') === 'space') ||
                 pathOnly === '/reservations/space/create' ||
                 pathOnly === '/reservations/space/list'
               ) {
-                // 공용공간 → 대화 내역에서 building_id / space_id 추출 후 모달 오픈
-                var isList =
-                  normalizedUrl.includes('sub=list') ||
-                  pathOnly === '/reservations/space/list';
-                if (isList) {
-                  if (onAction) onAction(null, { type: 'space_list' });
-                  return;
-                }
-                // 대화 내역에서 building_id / space_id 파싱
-                var extractedBuildingId = null;
-                var extractedSpaceId = null;
-                if (allMessages) {
-                  for (var mi = allMessages.length - 1; mi >= 0; mi--) {
-                    var m = allMessages[mi];
-                    if (m.role !== 'assistant') continue;
-                    var txt = m.content || '';
-                    // "building_id: 3" 패턴
-                    var bidMatch = txt.match(/building_id[:\s]+(\d+)/i);
-                    if (bidMatch && !extractedBuildingId)
-                      extractedBuildingId = Number(bidMatch[1]);
-                    // "space_id: 4" 패턴
-                    var sidMatch = txt.match(/space_id[:\s]+(\d+)/i);
-                    if (sidMatch && !extractedSpaceId)
-                      extractedSpaceId = Number(sidMatch[1]);
-                    if (extractedBuildingId && extractedSpaceId) break;
-                  }
-                }
-                // URL 파라미터에서도 시도
-                if (!extractedSpaceId && urlParams.get('spaceId'))
-                  extractedSpaceId = Number(urlParams.get('spaceId'));
-                if (!extractedBuildingId && urlParams.get('buildingId'))
-                  extractedBuildingId = Number(urlParams.get('buildingId'));
-                if (onAction) {
-                  onAction(null, {
-                    type: 'space_reserve',
-                    spaceId: extractedSpaceId,
-                    buildingId: extractedBuildingId,
-                  });
-                }
+                const isList = pathOnly === '/reservations/space/list' ||
+                  (pathOnly === '/me' && urlParams.get('sub') === 'list');
+                onAction?.(buttonMessage, isList
+                  ? { type: 'space_list' }
+                  : spaceButtonAction(urlParams, buttonMessage));
               } else if (pathOnly === '/spaces') {
                 if (onAction) onAction(null, { type: 'space_list' });
               } else {

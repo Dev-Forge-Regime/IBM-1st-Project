@@ -136,3 +136,17 @@ it('offers only complete booking ranges on the requested Seoul day', async () =>
     expect.objectContaining({ label: '예약 시간표 열기' }),
   ]);
 });
+
+it('carries the date and party size on structured chat actions without using a conflicting slot', async () => {
+  sendToBackend.mockResolvedValueOnce({ answer: '예약 가능 시간', metadata: {
+    recommend_type: 'space_reserve', building_id: '2', space_id: 4, sr_no_people: 5, date: '2027-01-06',
+    start_at: '2027-01-04T23:00Z', end_at: '2027-01-05T01:00Z',
+  } });
+  const { result } = renderChat();
+  await act(async () => result.current.sendMessage('공용공간 이용 안내'));
+  const [reserve, list] = result.current.messages.at(-1).actions;
+  expect(reserve).toMatchObject({ type: 'space_reserve', buildingId: 2, spaceId: 4, people: 5, date: '2027-01-06' });
+  expect(reserve.startAt).toBeUndefined();
+  expect(reserve.endAt).toBeUndefined();
+  expect(list.type).toBe('space_list');
+});
