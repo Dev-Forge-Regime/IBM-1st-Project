@@ -393,3 +393,24 @@ it('does not silently export an incomplete batch after another reservation is ca
   expect(screen.getByRole('button', { name: '캘린더에 저장' })).toBeVisible();
   expect(document.activeElement).not.toBe(document.body);
 });
+
+it('keeps other exports paused until a cancellation finishes refreshing the list', async () => {
+  const other = { ...confirmed, reservationId: 72 };
+  const cancelled = { ...upcoming, srSt: 'cancelled' };
+  const pending = Promise.withResolvers();
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  vi.spyOn(window, 'alert').mockImplementation(() => {});
+  reservationApi.mySpaceReservations.mockResolvedValueOnce(page([upcoming, other]))
+    .mockResolvedValue(page([cancelled, other]));
+  reservationApi.cancelSpaceReservation.mockReturnValueOnce(pending.promise);
+  openList();
+  const save = await screen.findAllByRole('button', { name: '캘린더에 저장' });
+  fireEvent.click(screen.getAllByRole('button', { name: '예약 취소' })[0]);
+  expect(screen.getByRole('button', { name: '이 페이지 예약 2건 저장' })).toBeDisabled();
+  expect(save[1]).toBeDisabled();
+  fireEvent.click(save[1]);
+  expect(reservationApi.mySpaceReservations).toHaveBeenCalledTimes(1);
+  await act(async () => pending.resolve(cancelled));
+  await screen.findByText('취소됨');
+  expect(screen.getByRole('button', { name: '캘린더에 저장' })).toBeEnabled();
+});

@@ -32,8 +32,9 @@ function restoreFocusOnRemoval(button) {
   };
 }
 
-function SpaceCard({ item, calendar, onSave, checkingId, onCancel, cancelling, cardRef }) {
+function SpaceCard({ item, calendar, onSave, checkingId, onCancel, cancellingIds, cardRef }) {
   const id = item.reservationId ?? item.id;
+  const cancelling = cancellingIds.includes(id);
   const detailsId = useId();
   const numberId = useId();
   const start = seoulMinute(reservationStart(item));
@@ -72,8 +73,8 @@ function SpaceCard({ item, calendar, onSave, checkingId, onCancel, cancelling, c
               aria-describedby={description}
               onClick={() => onSave([calendar])}
               aria-busy={checkingId === id}
-              aria-disabled={cancelling || checkingId != null}
-              disabled={cancelling}
+              aria-disabled={cancellingIds.length > 0 || checkingId != null}
+              disabled={cancellingIds.length > 0}
             >
               {checkingId === id ? '예약 확인 중…' : '캘린더에 저장'}
             </button>
@@ -132,7 +133,7 @@ export default function SpaceReservationList({
   }, [finishedId, myLoading, myPage]);
 
   const saveCalendar = async selection => {
-    if (calendarCheck?.id != null || selection.some(event => cancellingIds.includes(event.id))) return;
+    if (calendarCheck?.id != null || cancellingIds.length > 0) return;
     const batch = selection.length > 1;
     const clickedAt = Date.now();
     if (selection.some(event => event.start <= clickedAt)) {
@@ -290,7 +291,7 @@ export default function SpaceReservationList({
               onSave={saveCalendar}
               checkingId={calendarCheck?.id}
               onCancel={onCancel}
-              cancelling={cancellingIds.includes(it.reservationId ?? it.id)}
+              cancellingIds={cancellingIds}
             />
           ))}
         </div>
