@@ -32,8 +32,7 @@ function restoreFocusOnRemoval(button) {
   };
 }
 
-function SpaceCard({ item, calendar, setClock, onCancel, cancelling, cardRef }) {
-  const [downloadFailed, setDownloadFailed] = useState(false);
+function SpaceCard({ item, calendar, onSave, checkingId, onCancel, cancelling, cardRef }) {
   const id = item.reservationId ?? item.id;
   const detailsId = useId();
   const numberId = useId();
@@ -44,20 +43,6 @@ function SpaceCard({ item, calendar, setClock, onCancel, cancelling, cardRef }) 
   const status = item.srSt ?? item.status;
   const spaceName = item.spaceNm ?? `공용공간 #${item.spaceId ?? '-'}`;
   const description = `${detailsId} ${numberId}`;
-
-  const saveCalendar = () => {
-    const now = Date.now();
-    if (calendar.start <= now) {
-      setClock(now);
-      return;
-    }
-    try {
-      downloadSpaceCalendar(calendar, now);
-      setDownloadFailed(false);
-    } catch {
-      setDownloadFailed(true);
-    }
-  };
 
   return (
     <div className={styles.card} role="group" aria-labelledby={description} tabIndex={-1} ref={cardRef}>
@@ -85,10 +70,12 @@ function SpaceCard({ item, calendar, setClock, onCancel, cancelling, cardRef }) 
               className={styles.calendarBtn}
               type="button"
               aria-describedby={description}
-              onClick={saveCalendar}
+              onClick={() => onSave(calendar)}
+              aria-busy={checkingId === id}
+              aria-disabled={cancelling || checkingId != null}
               disabled={cancelling}
             >
-              캘린더에 저장
+              {checkingId === id ? '예약 확인 중…' : '캘린더에 저장'}
             </button>
           )}
           {status !== 'cancelled' && status !== 'ended' && (
@@ -104,9 +91,6 @@ function SpaceCard({ item, calendar, setClock, onCancel, cancelling, cardRef }) 
           )}
         </div>
       </div>
-      {calendar && downloadFailed && (
-        <p className={styles.errMsg} role="alert">캘린더 파일을 저장하지 못했습니다. 다시 시도해 주세요.</p>
-      )}
     </div>
   );
 }
@@ -120,9 +104,10 @@ export default function SpaceReservationList({
   onGoCreate,
 }) {
   const nav = useNavigate();
-  const { myQuery, setMyQuery, myPage, myLoading, myError, reloadMy, cancel } =
+  const { myQuery, setMyQuery, myPage, myLoading, myError, stale, reloadMy, refreshMy, cancel } =
     useSpaceReservations();
   const [cancellingIds, setCancellingIds] = useState([]);
+  const [check, setCalendarCheck] = useState(null);
   const [finishedId, setFinishedId] = useState(null);
   const finishedCard = useRef(null);
   const selectedFilter = useRef(null);
@@ -131,21 +116,58 @@ export default function SpaceReservationList({
   const cards = items.map(item => ({ item, calendar: spaceCalendarEvent(item, clock) }));
 
   useLayoutEffect(() => {
+    if (!myPage) setCalendarCheck(null);
     if (myLoading || finishedId == null) return;
     // A filtered row can disappear, including when its page becomes empty.
     if (document.activeElement === document.body) {
       (finishedCard.current ?? selectedFilter.current)?.focus();
     }
     setFinishedId(null);
-  }, [finishedId, myLoading]);
+  }, [finishedId, myLoading, myPage]);
+
+  const saveCalendar = async calendar => {
+    if (check?.id != null || cancellingIds.includes(calendar.id)) return;
+    const clickedAt = Date.now();
+    if (calendar.start <= clickedAt) {
+      setClock(clickedAt);
+      return;
+    }
+    setCalendarCheck({ id: calendar.id });
+    let page;
+    try {
+      page = await refreshMy();
+    } catch {
+      setCalendarCheck({ error: '예약 상태를 확인하지 못했습니다. 다시 시도해 주세요.' });
+      return;
+    }
+    if (!page) return;
+    const item = page.content.find(row => (row.reservationId ?? row.id) === calendar.id);
+    const now = Date.now();
+    setClock(now);
+    const latest = item && spaceCalendarEvent(item, now);
+    if (!latest) {
+      const message = (item?.srSt ?? item?.status) === 'cancelled'
+        ? '취소된 예약이라 저장하지 않았습니다. 이미 추가한 일정은 캘린더에서 삭제해 주세요.'
+        : '예약이 변경되었거나 시작되어 저장하지 않았습니다. 최신 예약 내역을 확인해 주세요.';
+      setCalendarCheck({ error: message });
+      return;
+    }
+    try {
+      downloadSpaceCalendar(latest, now);
+      setCalendarCheck(null);
+    } catch {
+      setCalendarCheck({ error: '캘린더 파일을 저장하지 못했습니다. 다시 시도해 주세요.' });
+    }
+  };
 
   const onCancel = async (reservationId, spaceName, period) => {
     if (cancellingIds.includes(reservationId)) return;
     if (!window.confirm(`${spaceName} · 예약 #${reservationId}\n${period}\n예약을 취소하시겠습니까?`)) return;
+    setCalendarCheck(null);
     setCancellingIds(ids => [...ids, reservationId]);
     try {
       const booking = await cancel(reservationId);
-      alert(booking.srSt === 'ended' ? '이미 완료된 예약입니다.' : '취소 완료');
+      alert(booking.srSt === 'ended' ? '이미 완료된 예약입니다.' : '취소 완료. 이미 추가한 일정은 캘린더에서 삭제해 주세요.');
     } catch (e) {
       alert(toKoreanMessage(e, '취소 처리 중 오류가 발생했습니다.'));
     } finally {
@@ -207,6 +229,11 @@ export default function SpaceReservationList({
       )}
       {myError && <p className={styles.errMsg} role="alert">{myError}</p>}
 
+      {check?.error && <p className={styles.errMsg} role="alert">{check.error}</p>}
+      {stale && !myError && !check?.error && (
+        <p className={styles.errMsg} role="status">예약 내역을 갱신하지 못했습니다. 새로고침해 주세요.</p>
+      )}
+
       {!myLoading && !myError && items.length === 0 && (
         <div className={styles.empty}>
           <span className={styles.emptyIcon}>🛋️</span>
@@ -227,8 +254,8 @@ export default function SpaceReservationList({
         <div className={styles.cardList}>
           {cards.some(card => card.calendar) && (
             <p className={styles.calendarNote}>
-              캘린더 파일(.ics)을 열어 일정을 추가하세요. 대기 중인 예약은 미확정 일정으로 저장됩니다.
-              예약 변경과 취소는 자동으로 반영되지 않습니다.
+              캘린더 파일(.ics)을 저장하기 전에 최신 예약 상태를 확인합니다. 대기 예약은 미확정 일정으로 저장됩니다.
+              캘린더에 추가한 일정에는 변경과 취소가 자동으로 반영되지 않습니다.
             </p>
           )}
           {cards.map(({ item: it, calendar }) => (
@@ -237,7 +264,8 @@ export default function SpaceReservationList({
               cardRef={finishedId === (it.reservationId ?? it.id) ? finishedCard : null}
               item={it}
               calendar={calendar}
-              setClock={setClock}
+              onSave={saveCalendar}
+              checkingId={check?.id}
               onCancel={onCancel}
               cancelling={cancellingIds.includes(it.reservationId ?? it.id)}
             />

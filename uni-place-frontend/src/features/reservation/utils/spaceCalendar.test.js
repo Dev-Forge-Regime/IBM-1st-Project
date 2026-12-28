@@ -14,7 +14,7 @@ it('keeps a stable private event across confirmation and midnight in UTC', () =>
   const text = spaceCalendarText(event, now);
   expect(text.split('\r\n')).toEqual(expect.arrayContaining([
     'UID:uniplace-space-802', 'DTSTAMP:20990101T043015Z', 'DTSTART:20990104T230000Z',
-    'DTEND:20990105T010000Z', 'STATUS:TENTATIVE', 'CLASS:PRIVATE',
+    'DTEND:20990105T010000Z', 'STATUS:TENTATIVE', 'SEQUENCE:0', 'CLASS:PRIVATE',
     'SUMMARY:[대기] 회의실 예약', 'LOCATION:하늘관 · 회의실',
   ]));
   expect(text).not.toMatch(/비공개이름|tenant-test|ATTENDEE|ORGANIZER|8명/);
@@ -22,6 +22,7 @@ it('keeps a stable private event across confirmation and midnight in UTC', () =>
   const confirmed = spaceCalendarText(spaceCalendarEvent({ ...item, srSt: 'confirmed' }, now), now + 5000);
   expect(confirmed).toContain('UID:uniplace-space-802\r\n');
   expect(confirmed).toContain('STATUS:CONFIRMED\r\n');
+  expect(confirmed).toContain('SEQUENCE:1\r\n');
   expect(confirmed).not.toContain('[대기]');
 });
 

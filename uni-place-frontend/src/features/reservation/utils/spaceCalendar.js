@@ -47,6 +47,7 @@ export function spaceCalendarText(event, now) {
     'PRODID:-//UniPlace//Space Reservations//KO',
     'BEGIN:VEVENT',
     'UID:uniplace-space-' + event.id,
+    'SEQUENCE:' + (event.tentative ? '0' : '1'),
     'DTSTAMP:' + utcTime(now),
     'DTSTART:' + utcTime(event.start),
     'DTEND:' + utcTime(event.end),

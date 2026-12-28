@@ -257,6 +257,7 @@
   background: #fff7ec;
   border-color: #74501f;
 }
+.calendarBtn[aria-disabled="true"],
 .calendarBtn:disabled,
 .cancelBtn:disabled {
   cursor: wait;
