@@ -15,9 +15,9 @@ import { toKoreanMessage } from '../../../app/http/errorMapper';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import { newRequestId } from '../../../shared/utils/requestId';
 import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
+import { slotMinute, slotTimestamp } from '../utils/slotTime';
 import {
   validatePhone,
-  validateTourName,
   validateTourPwd,
 } from '../../../shared/utils/validators';
 
@@ -30,10 +30,6 @@ function positiveId(value) {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function slotMinute(value) {
-  return typeof value === 'string' ? value.replace(' ', 'T').slice(0, 16) : '';
-}
-
 export default function TourReservationCreate({
   initialBuildingId = null,
   initialRoomId: propRoomId = '',
@@ -42,14 +38,14 @@ export default function TourReservationCreate({
   initialSlotEndAt = null, // AI 추천: 자동 선택할 종료 시간
   ...props
 }) {
-  const [searchParams] = useSearchParams();
+  const [params] = useSearchParams();
+  const searchParams = props.inlineMode ? null : params;
 
-  const requestedRoom = positiveId(propRoomId || searchParams.get('roomId'));
-  const requestedBuilding = positiveId(initialBuildingId ?? searchParams.get('buildingId'));
-  const initSlotStartAt =
-    initialSlotStartAt ?? searchParams.get('startAt') ?? null;
-  const initSlotEndAt = initialSlotEndAt ?? searchParams.get('endAt') ?? null;
-  const initDate = initialDate ?? searchParams.get('date') ?? (slotMinute(initSlotStartAt).slice(0, 10) || null);
+  const requestedRoom = positiveId(propRoomId || searchParams?.get('roomId'));
+  const requestedBuilding = positiveId(initialBuildingId ?? searchParams?.get('buildingId'));
+  const initSlotStartAt = initialSlotStartAt ?? searchParams?.get('startAt') ?? null;
+  const initSlotEndAt = initialSlotEndAt ?? searchParams?.get('endAt') ?? null;
+  const initDate = initialDate ?? searchParams?.get('date') ?? (slotMinute(initSlotStartAt).slice(0, 10) || null);
   const linkKey = JSON.stringify([requestedBuilding, requestedRoom, initDate, initSlotStartAt, initSlotEndAt]);
 
   return <TourReservationForm
@@ -294,15 +290,14 @@ function TourReservationForm({
   // 추천과 같은 방에서 조회한 시간표에 시작·종료 시각이 모두 일치할 때만 선택
   const isLinkedRoom = followLink && requestedRoom === positiveId(roomId)
     && requestedRoom !== null && buildingId === linkedBuildingId;
+  const suggestedSlot = isLinkedRoom && initSlotStartAt && availableSlots.find(slot =>
+    slotStartTime(slot) === slotTimestamp(initSlotStartAt)
+    && (!initSlotEndAt || slotTimestamp(slot.endAt) === slotTimestamp(initSlotEndAt)));
   useEffect(() => {
-    if (!isLinkedRoom || !initSlotStartAt || aiSlotAppliedRef.current) return;
-    const match = availableSlots.find(slot => slotMinute(slot.startAt) === slotMinute(initSlotStartAt)
-      && (!initSlotEndAt || slotMinute(slot.endAt) === slotMinute(initSlotEndAt)));
-    if (match) {
-      setSelectedSlot(match);
-      aiSlotAppliedRef.current = true;
-    }
-  }, [availableSlots, isLinkedRoom, initSlotStartAt, initSlotEndAt]);
+    if (!suggestedSlot || aiSlotAppliedRef.current) return;
+    setSelectedSlot(suggestedSlot);
+    aiSlotAppliedRef.current = true;
+  }, [suggestedSlot]);
 
   useEffect(() => {
     if (expiredSelection) setConfirmOpen(false);
@@ -532,13 +527,10 @@ function TourReservationForm({
                 <span className={styles.mutedInline}>(조회중…)</span>
               )}
             </label>
-            {isLinkedRoom && initSlotStartAt &&
-              selectedSlot &&
-              (String(selectedSlot.startAt) || '').slice(0, 16) ===
-                initSlotStartAt.slice(0, 16) && (
+            {suggestedSlot && selectedSlot === suggestedSlot && (
                 <p className={styles.autoSelectedBadge}>
-                  🤖 AI 추천 시간 자동 선택: {initSlotStartAt.slice(11, 16)} ~{' '}
-                  {(initSlotEndAt || '').slice(11, 16)}
+                  🤖 AI 추천 시간 자동 선택: {slotMinute(selectedSlot.startAt).slice(11)} ~{' '}
+                  {slotMinute(selectedSlot.endAt).slice(11)}
                 </p>
               )}
             {slotsError && <p className={styles.errMsg}>{slotsError}</p>}
@@ -613,8 +605,8 @@ function TourReservationForm({
               <span>{date}</span>
               <span>시간</span>
               <span>
-                {selectedSlot.startAt?.slice(11, 16)} ~{' '}
-                {selectedSlot.endAt?.slice(11, 16)}
+                {slotMinute(selectedSlot.startAt).slice(11)} ~{' '}
+                {slotMinute(selectedSlot.endAt).slice(11)}
               </span>
             </div>
           </div>
@@ -684,8 +676,8 @@ function TourReservationForm({
                 >
                   {formatBuildingDisplay(selectedBuilding) || '-'} {'>'}{' '}
                   {`${selectedRoomInfo.roomNo}호`} · {date} ·{' '}
-                  {selectedSlot.startAt?.slice(11, 16)}~
-                  {selectedSlot.endAt?.slice(11, 16)}
+                  {slotMinute(selectedSlot.startAt).slice(11)}~
+                  {slotMinute(selectedSlot.endAt).slice(11)}
                 </p>
               )}
               <div
@@ -794,13 +786,10 @@ function TourReservationForm({
                 <span className={styles.mutedInline}>(조회중…)</span>
               )}
             </label>
-            {isLinkedRoom && initSlotStartAt &&
-              selectedSlot &&
-              (String(selectedSlot.startAt) || '').slice(0, 16) ===
-                initSlotStartAt.slice(0, 16) && (
+            {suggestedSlot && selectedSlot === suggestedSlot && (
                 <p className={styles.autoSelectedBadge}>
-                  🤖 AI 추천 시간 자동 선택: {initSlotStartAt.slice(11, 16)} ~{' '}
-                  {(initSlotEndAt || '').slice(11, 16)}
+                  🤖 AI 추천 시간 자동 선택: {slotMinute(selectedSlot.startAt).slice(11)} ~{' '}
+                  {slotMinute(selectedSlot.endAt).slice(11)}
                 </p>
               )}
             {slotsError && <p className={styles.errMsg}>{slotsError}</p>}
@@ -875,8 +864,8 @@ function TourReservationForm({
               <span>{date}</span>
               <span>시간</span>
               <span>
-                {selectedSlot.startAt?.slice(11, 16)} ~{' '}
-                {selectedSlot.endAt?.slice(11, 16)}
+                {slotMinute(selectedSlot.startAt).slice(11)} ~{' '}
+                {slotMinute(selectedSlot.endAt).slice(11)}
               </span>
             </div>
           </div>
@@ -946,8 +935,8 @@ function TourReservationForm({
                 >
                   {formatBuildingDisplay(selectedBuilding) || '-'} {'>'}{' '}
                   {`${selectedRoomInfo.roomNo}호`} · {date} ·{' '}
-                  {selectedSlot.startAt?.slice(11, 16)}~
-                  {selectedSlot.endAt?.slice(11, 16)}
+                  {slotMinute(selectedSlot.startAt).slice(11)}~
+                  {slotMinute(selectedSlot.endAt).slice(11)}
                 </p>
               )}
               <div

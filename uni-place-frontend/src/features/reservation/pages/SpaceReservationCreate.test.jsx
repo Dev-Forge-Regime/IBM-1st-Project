@@ -14,7 +14,7 @@ vi.mock('../../contract/api/contractApi', () => ({
 vi.mock('../../../app/layouts/components/Header', () => ({ default: () => null }));
 vi.mock('../../../app/layouts/components/Footer', () => ({ default: () => null }));
 vi.mock('../api/reservationApi', () => ({
-  reservationApi: { reservableSpaces: vi.fn(), createSpaceReservation: vi.fn(), spaceReservationByRequestKey: vi.fn() },
+  reservationApi: { reservableSpaces: vi.fn(), recommendSpaceSlot: vi.fn(), createSpaceReservation: vi.fn(), spaceReservationByRequestKey: vi.fn() },
 }));
 
 beforeEach(() => {
@@ -223,4 +223,97 @@ it('clears the time immediately on a manual space change, including identical ti
   expect(submit).toBeDisabled();
   fireEvent.click(time);
   expect(submit).toBeEnabled();
+});
+
+function loadSchedule() {
+  const slots = [
+    { label: '08~10', startAt: '2027-01-05T08:00:00', endAt: '2027-01-05T10:00:00' },
+    { label: '10~12', startAt: '2027-01-05T10:00:00', endAt: '2027-01-05T12:00:00' },
+  ];
+  contractApi.myContracts.mockResolvedValue([{ contractStatus: 'active', buildingId: 1, buildingNm: 'A' }]);
+  reservationApi.reservableSpaces.mockResolvedValue({
+    content: [{ spaceId: 3, spaceNm: '회의실', availableSlots: slots }],
+  });
+  return slots;
+}
+
+it('opens a UTC link on the Seoul booking day and submits the exact timetable values', async () => {
+  const [slot] = loadSchedule();
+  reservationApi.createSpaceReservation.mockResolvedValue({ reservationId: 30 });
+  const url = '/reservations/space/create?buildingId=1&spaceId=3&startAt=2027-01-04T23:00Z&endAt=2027-01-05T01:00Z';
+  render(<MemoryRouter initialEntries={[url]}><SpaceReservationCreate /></MemoryRouter>);
+  await screen.findByRole('button', { name: slot.label });
+  expect(screen.getByLabelText('날짜')).toHaveValue('2027-01-05');
+  expect(reservationApi.reservableSpaces).toHaveBeenCalledWith(expect.objectContaining({ date: '2027-01-05' }));
+  expect(await screen.findByText(/AI 추천 시간 자동 선택/)).toHaveTextContent('08:00 ~ 10:00');
+  fireEvent.click(screen.getByRole('button', { name: /예약 확정/ }));
+  await waitFor(() => expect(reservationApi.createSpaceReservation).toHaveBeenCalledWith(
+    expect.objectContaining({ spaceId: 3, srStartAt: slot.startAt, srEndAt: slot.endAt }), expect.any(AbortSignal),
+  ));
+});
+
+it.each([
+  ['10:00Z', '12:00Z'],
+  ['10:00:01', '12:00'],
+  ['10:00', '12:00:00.001'],
+  ['10:00', '12:00invalid'],
+])('does not preselect local 10–12 from the different or invalid range %s – %s', async (start, end) => {
+  loadSchedule();
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initSpaceId={3} initBuildingId={1}
+    initStartAt={'2027-01-05T' + start} initEndAt={'2027-01-05T' + end} /></MemoryRouter>);
+  await screen.findByText(/추천 시간이 더 이상 예약 가능하지 않습니다/);
+  const slot = screen.getByRole('button', { name: '10~12' });
+  expect(slot).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  fireEvent.click(slot);
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeEnabled();
+});
+
+it('replaces a previous suggestion when the next link targets the same space and day', async () => {
+  const [first, second] = loadSchedule();
+  const view = slot => <MemoryRouter><SpaceReservationCreate inlineMode initSpaceId={3} initBuildingId={1}
+    initStartAt={slot.startAt} initEndAt={slot.endAt} /></MemoryRouter>;
+  const { rerender } = render(view(first));
+  await waitFor(() => expect(screen.getByRole('button', { name: first.label })).toHaveAttribute('aria-pressed', 'true'));
+  rerender(view(second));
+  await waitFor(() => expect(screen.getByRole('button', { name: second.label })).toHaveAttribute('aria-pressed', 'true'));
+  expect(screen.getByRole('button', { name: first.label })).toHaveAttribute('aria-pressed', 'false');
+});
+
+it('matches both ends of the live recommendation in Seoul and waits for selection', async () => {
+  loadSchedule();
+  reservationApi.recommendSpaceSlot.mockResolvedValue({ metadata: { recommendations: [
+    { space_id: 3, building_id: 1, start_at: '2027-01-05T08:00', end_at: '2027-01-05T10:00Z' },
+    { space_id: 3, building_id: 1, start_at: '2027-01-05T01:00Z', end_at: '2027-01-05T03:00Z' },
+  ] } });
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initSpaceId={3} initBuildingId={1}
+    initDate="2027-01-05" /></MemoryRouter>);
+  await screen.findByRole('button', { name: '10~12' });
+  fireEvent.click(screen.getByRole('button', { name: 'AI 시간 추천' }));
+  const suggestion = await screen.findByRole('button', { name: '추천 시간 선택 · 10~12' });
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  fireEvent.click(suggestion);
+  expect(screen.getByRole('button', { name: '10~12' })).toHaveAttribute('aria-pressed', 'true');
+  expect(reservationApi.createSpaceReservation).not.toHaveBeenCalled();
+});
+
+it('keeps a manual booking dialog separate from a recommendation in the underlying page URL', async () => {
+  loadSchedule();
+  const url = '/reservations/space/create?buildingId=1&spaceId=3&startAt=2027-01-05T08:00&endAt=2027-01-05T10:00';
+  render(<MemoryRouter initialEntries={[url]}>
+    <SpaceReservationCreate inlineMode initBuildingId={1} initDate="2027-01-06" />
+  </MemoryRouter>);
+  await screen.findByRole('button', { name: '08~10' });
+  expect(screen.getByLabelText('날짜')).toHaveValue('2027-01-06');
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  expect(screen.queryByText(/AI 추천 시간 자동 선택/)).toBeNull();
+});
+
+it('does not assign a recommendation without a space ID to the first room in the list', async () => {
+  const [first] = loadSchedule();
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1}
+    initStartAt={first.startAt} initEndAt={first.endAt} /></MemoryRouter>);
+  await screen.findByText(/추천 시간이 더 이상 예약 가능하지 않습니다/);
+  expect(screen.getByRole('button', { name: first.label })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
 });

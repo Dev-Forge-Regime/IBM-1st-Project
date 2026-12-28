@@ -485,6 +485,34 @@ test('filters chat recommendations by date, party size and evening availability'
   expect(booking.srStartAt.slice(0, 16)).toBe(item.start_at.slice(0, 16));
 });
 
+test('opens a UTC recommendation crossing midnight on the Seoul timetable', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const token = await login(page, 'booking-chat');
+  const date = seoulDayAfter(16);
+  const response = await page.request.post(origin + '/api/ai/common-space/recommend', {
+    headers: { Authorization: 'Bearer ' + token },
+    data: { buildingId: 1, spaceId: 1, date, srNoPeople: 1 },
+  });
+  expect(response.status()).toBe(200);
+  const [option] = (await response.json()).data.metadata.recommendations;
+  expect(option).toMatchObject({ start_at: date + 'T08:00', end_at: date + 'T10:00' });
+  const startAt = new Date(option.start_at + '+09:00').toISOString();
+  const endAt = new Date(option.end_at + '+09:00').toISOString();
+  expect(startAt.slice(0, 10)).not.toBe(date);
+  const query = new URLSearchParams({ buildingId: 1, spaceId: 1, startAt, endAt });
+  await page.goto(origin + '/reservations/space/create?' + query);
+  await expect(page.getByLabel('날짜')).toHaveValue(date);
+  await expect(page.getByRole('button', { name: '08:00~10:00', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText(/AI 추천 시간 자동 선택/)).toContainText('08:00 ~ 10:00');
+  await expect(confirm(page)).toBeEnabled();
+
+  query.set('startAt', date + 'T08:00Z');
+  query.set('endAt', date + 'T10:00Z');
+  await page.goto(origin + '/reservations/space/create?' + query);
+  await expect(page.getByText(/추천 시간이 더 이상 예약 가능하지 않습니다/)).toBeVisible();
+  await expect(confirm(page)).toBeDisabled();
+});
+
 test('offers a real morning slot for a 09:00 request and stops recommending it once booked', async ({ page }) => {
   const token = await login(page, 'booking-chat');
   const headers = { Authorization: 'Bearer ' + token };

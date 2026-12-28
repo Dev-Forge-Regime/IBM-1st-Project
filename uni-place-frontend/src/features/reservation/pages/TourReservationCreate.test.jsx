@@ -162,3 +162,34 @@ it('shows an empty directory without requesting any room data', async () => {
   expect(screen.queryByRole('navigation', { name: '건물 목록 페이지' })).not.toBeInTheDocument();
   expect(reservationApi.reservableRooms).not.toHaveBeenCalled();
 });
+
+function loadLinkedTour() {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2027-01-04T00:00:00Z'));
+  propertyApi.getBuildings.mockResolvedValue({ content: [{ buildingId: 1, buildingNm: '추천 건물' }] });
+  reservationApi.reservableRooms.mockResolvedValue({ content: [{ roomId: 22, roomNo: 222 }] });
+  propertyApi.getRoomDetail.mockResolvedValue({ roomId: 22, roomNo: 222, buildingId: 1, roomSt: 'available' });
+  reservationApi.reservableTourSlots.mockResolvedValue({ availableSlots: [
+    { label: '09~10', startAt: '2027-01-05T09:00', endAt: '2027-01-05T10:00' },
+  ] });
+}
+
+it('selects a tour by instant and shows the timetable time in Seoul', async () => {
+  loadLinkedTour();
+  render(<MemoryRouter><TourReservationCreate initialBuildingId={1} initialRoomId={22}
+    initialSlotStartAt="2027-01-04T16:00:00-08:00" initialSlotEndAt="2027-01-04T17:00:00-08:00" /></MemoryRouter>);
+  const button = await screen.findByRole('button', { name: '09~10' });
+  expect(screen.getByLabelText('날짜')).toHaveValue('2027-01-05');
+  await waitFor(() => expect(button).toHaveAttribute('aria-pressed', 'true'));
+  expect(screen.getByText(/AI 추천 시간 자동 선택/)).toHaveTextContent('09:00 ~ 10:00');
+});
+
+it('does not copy a time from another room URL into the inline visit form', async () => {
+  loadLinkedTour();
+  const url = '/reservations/tour/create?roomId=44&startAt=2027-01-05T09:00&endAt=2027-01-05T10:00';
+  render(<MemoryRouter initialEntries={[url]}><TourReservationCreate inlineMode
+    initialBuildingId={1} initialRoomId={22} initialDate="2027-01-05" /></MemoryRouter>);
+  const button = await screen.findByRole('button', { name: '09~10' });
+  expect(button).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.queryByText(/AI 추천 시간 자동 선택/)).toBeNull();
+});

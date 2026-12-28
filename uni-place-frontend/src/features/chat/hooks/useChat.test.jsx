@@ -2,6 +2,10 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sendToBackend } from '../api/chatApi';
 import { useChat } from './useChat';
+import { reservationApi } from '../../reservation/api/reservationApi';
+import { SPACE_BOOKING_QUESTION } from '../config/chatConfig';
+
+vi.mock('../../reservation/api/reservationApi', () => ({ reservationApi: { recommendSpaceSlot: vi.fn() } }));
 
 vi.mock('../api/chatApi', () => ({
   loadHistory: () => [],
@@ -115,4 +119,20 @@ it('does not read an old answer aloud after the user exits and opens the same mo
   expect(result.current.messages.at(-1).content).toBe('이전 모드 응답');
   expect(result.current.listening).toBe(true);
   expect(recognizers).toHaveLength(2);
+});
+
+it('offers only complete booking ranges on the requested Seoul day', async () => {
+  vi.setSystemTime(new Date('2027-01-04T00:00:00Z'));
+  const room = { space_id: 3, building_id: 1, space_name: '회의실' };
+  reservationApi.recommendSpaceSlot.mockResolvedValueOnce({ metadata: { recommendations: [
+    { ...room, start_at: '2027-01-04T23:00Z', end_at: '2027-01-05T01:00Z' },
+    { ...room, start_at: '2027-01-05T16:00Z', end_at: '2027-01-05T18:00Z' },
+    { ...room, start_at: '2027-01-05T10:00', end_at: '2027-01-05T12:00oops' },
+  ] } });
+  const { result } = renderHook(() => useChat({ user: { userId: 'fixture-tenant', userRole: 'tenant' } }));
+  await act(async () => result.current.sendMessage(SPACE_BOOKING_QUESTION, { date: '2027-01-05', srNoPeople: 2 }));
+  expect(result.current.messages.at(-1).actions).toEqual([
+    expect.objectContaining({ label: '회의실 · 2027-01-05 08:00~10:00 선택', people: 2 }),
+    expect.objectContaining({ label: '예약 시간표 열기' }),
+  ]);
 });

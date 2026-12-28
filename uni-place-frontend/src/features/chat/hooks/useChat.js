@@ -10,6 +10,7 @@ import {
 } from '../api/chatApi';
 import { SPACE_BOOKING_PERIODS, SPACE_BOOKING_QUESTION } from '../config/chatConfig';
 import { reservationApi } from '../../reservation/api/reservationApi';
+import { slotMinute } from '../../reservation/utils/slotTime';
 import { newRequestId } from '../../../shared/utils/requestId';
 import { documentDownloadMessage, downloadDocument } from '../api/downloadDocument';
 import { orderFormRegenerationMessage } from '../api/orderFormApi';
@@ -17,13 +18,11 @@ import { orderFormRegenerationMessage } from '../api/orderFormApi';
 function spaceBookingActions(recommendations, criteria) {
   const bookingActions = [];
   for (const option of Array.isArray(recommendations) ? recommendations : []) {
-    const { space_id: spaceId, building_id: buildingId, space_name: spaceName,
-      start_at: startAt, end_at: endAt } = option ?? {};
-    const localTime = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+    const { space_id: spaceId, building_id: buildingId, space_name: spaceName } = option ?? {};
+    const startAt = slotMinute(option?.start_at);
+    const endAt = slotMinute(option?.end_at);
     if (!Number.isInteger(spaceId) || spaceId <= 0 || !Number.isInteger(buildingId) || buildingId <= 0 ||
-        typeof startAt !== 'string' || typeof endAt !== 'string' ||
-        !localTime.test(startAt) || !localTime.test(endAt) ||
-        startAt.slice(0, 10) !== endAt.slice(0, 10) || startAt.slice(11, 16) >= endAt.slice(11, 16) ||
+        !startAt || !endAt || startAt >= endAt || startAt.slice(0, 10) !== endAt.slice(0, 10) ||
         (criteria?.date && startAt.slice(0, 10) !== criteria.date)) continue;
     bookingActions.push({
       type: 'space_reserve', spaceId, buildingId, startAt, endAt, people: criteria?.srNoPeople,
