@@ -33,6 +33,7 @@ import Modal from '../../../shared/components/Modal/Modal';
 import ErrorActionNotice from '../../../shared/components/ErrorActionNotice/ErrorActionNotice';
 import SpaceReservationCreate from '../../reservation/pages/SpaceReservationCreate';
 import SpaceReservationList from '../../reservation/pages/SpaceReservationList';
+import { readSpaceBookingLink, spaceBookingFields } from '../../reservation/utils/spaceBookingLink';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import TourReservationList from '../../reservation/pages/TourReservationList';
 
@@ -1015,21 +1016,42 @@ function RoomServiceTab() {
 function SpaceCreateTab({ onSuccess }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const [rebooking] = useState(location.state?.spaceRebooking);
+  const [consumed, setConsumed] = useState(null);
+  const incoming = React.useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('tab') !== TAB.SPACE || params.get('sub') === 'list') return null;
+    const previous = location.state?.spaceRebooking;
+    // Rebooking never inherits an old time, even when a recommendation is in the URL.
+    const values = previous
+      ? { buildingId: previous.buildingId, spaceId: previous.spaceId, people: previous.people }
+      : readSpaceBookingLink(params);
+    return values && { key: location.key, values };
+  }, [location]);
 
-  // Consume the prefill once so browser history cannot undo a form reset.
+  // Keep the mounted form, but don't restore a consumed link after reset and reload.
   useEffect(() => {
-    if (location.state?.spaceRebooking) {
-      navigate(location.pathname + location.search + location.hash, { replace: true });
-    }
-  }, [location, navigate]);
+    if (!incoming) return;
+    const params = new URLSearchParams(location.search);
+    for (const field of spaceBookingFields) params.delete(field);
+    const state = { ...location.state };
+    delete state.spaceRebooking;
+    setConsumed(incoming);
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash },
+      { replace: true, state });
+  }, [incoming, location, navigate]);
 
+  const prefill = incoming ?? consumed;
+  const values = prefill?.values;
   return (
     <SpaceReservationCreate
+      key={prefill?.key}
       inlineMode
-      initSpaceId={rebooking?.spaceId}
-      initBuildingId={rebooking?.buildingId}
-      initPeople={rebooking?.people}
+      initSpaceId={values?.spaceId}
+      initBuildingId={values?.buildingId}
+      initPeople={values?.people}
+      initDate={values?.date}
+      initStartAt={values?.startAt}
+      initEndAt={values?.endAt}
       onSuccess={onSuccess}
     />
   );

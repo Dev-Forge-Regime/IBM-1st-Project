@@ -17,6 +17,7 @@ import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import useSpaceReservationSubmission from '../hooks/useSpaceReservationSubmission';
 import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
 import { slotMinute, slotTimestamp } from '../utils/slotTime';
+import { readSpaceBookingLink } from '../utils/spaceBookingLink';
 import { bookingBuildings, isContractDay } from '../utils/spaceContracts';
 
 const SPACES_PER_PAGE = 50;
@@ -29,19 +30,20 @@ const SPACES_PER_PAGE = 50;
 export default function SpaceReservationCreate(props) {
   const auth = useAuth();
   const [params] = useSearchParams();
-  const searchParams = props.inlineMode ? null : params;
-  const initSpaceId = Number(props.initSpaceId ?? searchParams?.get('spaceId')) || null;
-  const initBuildingId = Number(props.initBuildingId ?? searchParams?.get('buildingId')) || null;
-  const requestedDate = props.initDate ?? searchParams?.get('date');
+  const link = props.inlineMode ? null : readSpaceBookingLink(params);
+  const initPeople = props.initPeople ?? link?.people;
+  const initSpaceId = Number(props.initSpaceId ?? link?.spaceId) || null;
+  const initBuildingId = Number(props.initBuildingId ?? link?.buildingId) || null;
+  const requestedDate = props.initDate ?? link?.date;
   const initDate = isContractDay(requestedDate) ? requestedDate : null;
-  const initStartAt = props.initStartAt ?? searchParams?.get('startAt');
-  const initEndAt = props.initEndAt ?? searchParams?.get('endAt');
+  const initStartAt = props.initStartAt ?? link?.startAt;
+  const initEndAt = props.initEndAt ?? link?.endAt;
   const linkKey = JSON.stringify([
-    auth.user?.userId, initBuildingId, initSpaceId, initStartAt, initEndAt, initDate, props.initPeople,
+    auth.user?.userId, initBuildingId, initSpaceId, initStartAt, initEndAt, initDate, initPeople,
   ]);
 
   return <SpaceReservationForm key={linkKey} {...props} auth={auth}
-    initDate={initDate} initBuildingId={initBuildingId} initSpaceId={initSpaceId}
+    initDate={initDate} initPeople={initPeople} initBuildingId={initBuildingId} initSpaceId={initSpaceId}
     initStartAt={initStartAt} initEndAt={initEndAt} />;
 }
 

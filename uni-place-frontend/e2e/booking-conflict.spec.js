@@ -421,6 +421,51 @@ const spaceDialog = page => page.getByRole('dialog').filter({
   has: page.getByRole('heading', { name: '🛋️ 공용시설 예약', exact: true }),
 });
 
+test('opens the same space from its detail page and dated booking links without submitting', async ({ page }) => {
+  await login(page, 'booking-deep');
+  let submissions = 0;
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url() === origin + '/api/space-reservations') submissions++;
+  });
+  const building = page.getByRole('group', { name: '건물 선택' }).getByRole('button');
+  const space = page.getByLabel('공용공간 선택');
+  const date = page.getByLabel('날짜', { exact: true });
+  const people = page.getByRole('spinbutton', { name: /이용 인원/ });
+  const times = page.getByRole('group', { name: '예약 가능 시간' });
+
+  await page.goto(origin + '/spaces/6000');
+  await page.getByRole('button', { name: /공용공간 예약하기/ }).click();
+  await page.waitForURL(url => url.pathname === '/me' && url.searchParams.get('tab') === 'space');
+  await expect(building).toHaveAttribute('aria-pressed', 'true');
+  await expect(space).toHaveValue('6000');
+  await expect(times.getByRole('button', { pressed: true })).toHaveCount(0);
+  await expect(confirm(page)).toBeDisabled();
+
+  const day = seoulDayAfter(11);
+  const query = new URLSearchParams({
+    buildingId: 2, spaceId: 6000, srNoPeople: 7, date: day,
+    startAt: day + 'T05:00Z', endAt: day + 'T07:00Z',
+  });
+  for (const path of ['/reservations/space/create?', '/me?tab=space&sub=create&']) {
+    await page.goto(origin + path + query);
+    await expect(space).toHaveValue('6000');
+    await expect(date).toHaveValue(day);
+    await expect(people).toHaveValue('7');
+    await expect(times.getByRole('button', { name: '14:00~16:00', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(confirm(page)).toBeEnabled();
+  }
+
+  await page.getByRole('button', { name: '초기화', exact: true }).click();
+  await expect(building).toHaveAttribute('aria-pressed', 'false');
+  await page.reload();
+  await expect(building).toHaveAttribute('aria-pressed', 'false');
+  await expect(space).toHaveValue('');
+  await expect(date).toHaveValue(seoulDayAfter(0));
+  await expect(people).toHaveValue('1');
+  await expect(confirm(page)).toBeDisabled();
+  expect(submissions).toBe(0);
+});
+
 test('reopens an earlier chat link against its own live timetable even after another reply', async ({ page }) => {
   await login(page, 'booking-deep');
   const day = seoulDayAfter(11);

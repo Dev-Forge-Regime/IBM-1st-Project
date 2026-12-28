@@ -539,3 +539,49 @@ it.each([
   expect(reservationApi.reservableSpaces.mock.lastCall[0].date).toBe(expected);
   expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
 });
+
+it.each(['srNoPeople', 'people'])('checks the party size from a %s link before confirming', async field => {
+  const [slot] = loadSchedule();
+  reservationApi.reservableSpaces.mockResolvedValue({ content: [{
+    buildingId: 1, spaceId: 3, spaceNm: '회의실', spaceCapacity: 2, availableSlots: [slot],
+  }] });
+  const url = '/reservations/space/create?buildingId=1&spaceId=3&startAt=2027-01-04T23:00Z&endAt=2027-01-05T01:00Z&' + field + '=5';
+  render(<MemoryRouter initialEntries={[url]}><SpaceReservationCreate /></MemoryRouter>);
+  await screen.findByText(/AI 추천 시간 자동 선택/);
+  expect(screen.getByLabelText(/이용 인원/)).toHaveValue(5);
+  expect(screen.getByText('최대 2명까지 예약할 수 있습니다.')).toBeVisible();
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  expect(reservationApi.createSpaceReservation).not.toHaveBeenCalled();
+});
+
+it('keeps the explicit booking day when the linked time falls on a different Seoul day', async () => {
+  const [slot] = loadSchedule();
+  const url = '/reservations/space/create?buildingId=1&spaceId=3&date=2027-01-06&startAt=2027-01-04T23:00Z&endAt=2027-01-05T01:00Z';
+  render(<MemoryRouter initialEntries={[url]}><SpaceReservationCreate /></MemoryRouter>);
+  expect(await screen.findByRole('button', { name: slot.label })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByLabelText('날짜')).toHaveValue('2027-01-06');
+  expect(reservationApi.reservableSpaces.mock.calls.map(([q]) => q.date)).toEqual(['2027-01-06']);
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+});
+
+it.each(['spaceId=3&spaceId=4', 'spaceId=3&srNoPeople=1&people=7', 'spaceId=3&srNoPeople=0'])(
+  'does not preselect a slot from an ambiguous or invalid booking link (%s)', async query => {
+    loadSchedule();
+    const url = '/reservations/space/create?buildingId=1&startAt=2027-01-05T08:00&endAt=2027-01-05T10:00&' + query;
+    render(<MemoryRouter initialEntries={[url]}><SpaceReservationCreate /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: 'A' })).toHaveAttribute('aria-pressed', 'false');
+    expect(reservationApi.reservableSpaces).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  });
+
+it.each(['startAt=2027-01-04T15:00Z', 'endAt=2027-01-05T10:00'])(
+  'opens the Seoul date of a legacy one-ended link without selecting a time (%s)', async partial => {
+    const [slot] = loadSchedule();
+    render(<MemoryRouter initialEntries={['/reservations/space/create?buildingId=1&spaceId=3&' + partial]}>
+      <SpaceReservationCreate />
+    </MemoryRouter>);
+    expect(await screen.findByRole('button', { name: slot.label })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByLabelText('날짜')).toHaveValue('2027-01-05');
+    expect(reservationApi.reservableSpaces.mock.calls.map(([q]) => q.date)).toEqual(['2027-01-05']);
+    expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  });
