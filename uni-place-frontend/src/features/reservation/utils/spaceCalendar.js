@@ -39,14 +39,12 @@ function foldLine(line) {
   return result;
 }
 
-export function spaceCalendarText(event, now) {
+function eventLines(event, now) {
   const location = [event.building, event.space].filter(Boolean).join(' · ');
   return [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//UniPlace//Space Reservations//KO',
     'BEGIN:VEVENT',
     'UID:uniplace-space-' + event.id,
+    'SEQUENCE:' + (event.tentative ? '0' : '1'),
     'DTSTAMP:' + utcTime(now),
     'DTSTART:' + utcTime(event.start),
     'DTEND:' + utcTime(event.end),
@@ -55,18 +53,28 @@ export function spaceCalendarText(event, now) {
     'STATUS:' + (event.tentative ? 'TENTATIVE' : 'CONFIRMED'),
     'CLASS:PRIVATE',
     'END:VEVENT',
+  ];
+}
+
+export function spaceCalendarText(selection, now) {
+  const events = Array.isArray(selection) ? selection : [selection];
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//UniPlace//Space Reservations//KO',
+    ...events.flatMap(event => eventLines(event, now)),
     'END:VCALENDAR',
     '',
   ].map(foldLine).join('\r\n');
 }
 
-export function downloadSpaceCalendar(event, now) {
-  const file = new Blob([spaceCalendarText(event, now)], { type: 'text/calendar;charset=utf-8' });
+export function downloadSpaceCalendar(selection, now) {
+  const file = new Blob([spaceCalendarText(selection, now)], { type: 'text/calendar;charset=utf-8' });
   const link = document.createElement('a');
   const url = URL.createObjectURL(file);
   try {
     link.href = url;
-    link.download = 'uniplace-space.ics';
+    link.download = Array.isArray(selection) ? 'uniplace-spaces.ics' : 'uniplace-space.ics';
     document.body.append(link);
     link.click();
   } finally {

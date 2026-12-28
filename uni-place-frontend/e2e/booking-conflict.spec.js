@@ -953,25 +953,32 @@ test.describe('narrow mobile booking', () => {
   });
 });
 
-test('exports one private calendar event for a pending or confirmed space reservation', async ({ page, request }) => {
+test('exports current private calendar events for individual and grouped space bookings', async ({ page, request }) => {
   const token = await login(page, 'booking-deep');
   const date = seoulDayAfter(14);
-  const booking = await page.request.post(origin + '/api/space-reservations', {
-    headers: { Authorization: 'Bearer ' + token },
-    data: { buildingId: 2, spaceId: 6071, srNoPeople: 2,
-      srStartAt: date + 'T08:00', srEndAt: date + 'T10:00' },
-  });
-  expect(booking.status()).toBe(200);
-  const { reservationId, srSt } = (await booking.json()).data;
-  expect(srSt).toBe('requested');
+  const createPending = async day => {
+    const booking = await page.request.post(origin + '/api/space-reservations', {
+      headers: { Authorization: 'Bearer ' + token },
+      data: { buildingId: 2, spaceId: 6071, srNoPeople: 2,
+        srStartAt: day + 'T08:00', srEndAt: day + 'T10:00' },
+    });
+    expect(booking.status()).toBe(200);
+    const { reservationId, srSt } = (await booking.json()).data;
+    expect(srSt).toBe('requested');
+    return reservationId;
+  };
+  const reservationId = await createPending(date);
+  const otherId = await createPending(shiftDate(date, 1));
 
   await page.setViewportSize({ width: 320, height: 800 });
   await page.goto(origin + '/reservations/space/list');
-  const card = page.getByRole('group', { name: new RegExp('예약 #' + reservationId + '(?![0-9])') });
+  const cardFor = id => page.getByRole('group', { name: new RegExp('예약 #' + id + '(?![0-9])') });
+  const card = cardFor(reservationId);
+  const otherCard = cardFor(otherId);
   const save = card.getByRole('button', { name: '캘린더에 저장', exact: true });
   const downloads = [];
   page.on('download', file => downloads.push(file));
-  const downloadEvent = async status => {
+  const downloadEvent = async (status, sequence) => {
     await expect(save).toBeVisible();
     expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -986,6 +993,7 @@ test('exports one private calendar event for a pending or confirmed space reserv
       'DTSTART:' + shiftDate(date, -1).replaceAll('-', '') + 'T230000Z',
       'DTEND:' + date.replaceAll('-', '') + 'T010000Z',
       'STATUS:' + status,
+      'SEQUENCE:' + sequence,
       'END:VEVENT',
     ]));
     const uid = lines.filter(line => line.startsWith('UID:'));
@@ -999,25 +1007,55 @@ test('exports one private calendar event for a pending or confirmed space reserv
   };
 
   await expect(card.getByText('대기', { exact: true })).toBeVisible();
-  const uid = await downloadEvent('TENTATIVE');
+  const uid = await downloadEvent('TENTATIVE', 0);
   expect(downloads).toHaveLength(1);
   const admin = await request.post(origin + '/api/auth/login', {
     data: { userEmail: 'booking-admin@example.invalid', userPwd: 'BookingTest2026!' },
   });
   expect(admin.status()).toBe(200);
-  const confirmed = await request.put(origin + '/api/admin/space-reservations/' + reservationId + '/confirm', {
-    headers: { Authorization: 'Bearer ' + (await admin.json()).data.accessToken },
-  });
+  const adminHeaders = { Authorization: 'Bearer ' + (await admin.json()).data.accessToken };
+  const adminPath = origin + '/api/admin/space-reservations/';
+  const confirmed = await request.put(adminPath + reservationId + '/confirm', { headers: adminHeaders });
   expect(confirmed.status()).toBe(200);
-  await page.reload();
+  expect((await confirmed.json()).data.srSt).toBe('confirmed');
+  await expect(card.getByText('대기', { exact: true })).toBeVisible();
+  expect(await downloadEvent('CONFIRMED', 1)).toBe(uid);
   await expect(card.getByText('확정', { exact: true })).toBeVisible();
-  expect(await downloadEvent('CONFIRMED')).toBe(uid);
+  expect(downloads).toHaveLength(2);
+
+  const visibleCount = await page.getByRole('button', { name: '캘린더에 저장', exact: true }).count();
+  expect(visibleCount).toBeGreaterThanOrEqual(2);
+  const batch = page.getByRole('button', { name: '이 페이지 예약 ' + visibleCount + '건 저장' });
+  const [all] = await Promise.all([page.waitForEvent('download'), batch.click()]);
+  expect(all.suggestedFilename()).toBe('uniplace-spaces.ics');
+  const chunks = [];
+  for await (const chunk of await all.createReadStream()) chunks.push(chunk);
+  const contents = Buffer.concat(chunks).toString('utf8');
+  expect(contents.match(/BEGIN:VCALENDAR/g)).toHaveLength(1);
+  expect(contents.match(/BEGIN:VEVENT/g)).toHaveLength(visibleCount);
+  expect(contents.match(/CLASS:PRIVATE/g)).toHaveLength(visibleCount);
+  const ids = contents.split('\r\n').filter(line => line.startsWith('UID:'));
+  expect(new Set(ids).size).toBe(visibleCount);
+  expect(ids).toEqual(expect.arrayContaining([uid, 'UID:uniplace-space-' + otherId]));
+  expect(contents).not.toMatch(/booking-deep|example\.invalid|01000000006|ATTENDEE|ORGANIZER/i);
+  expect(downloads).toHaveLength(3);
+
+  const otherSave = otherCard.getByRole('button', { name: '캘린더에 저장', exact: true });
+  await expect(otherSave).toBeVisible();
+  const cancelled = await request.put(adminPath + otherId + '/cancel', { headers: adminHeaders });
+  expect(cancelled.status()).toBe(200);
+  expect((await cancelled.json()).data.srSt).toBe('cancelled');
+  await expect(otherCard.getByText('대기', { exact: true })).toBeVisible();
+  await otherSave.click();
+  await expect(otherCard.getByText('취소됨', { exact: true })).toBeVisible();
+  await expect(otherSave).toHaveCount(0);
+  expect(downloads).toHaveLength(3);
 
   page.on('dialog', dialog => dialog.accept());
   await card.getByRole('button', { name: '예약 취소', exact: true }).click();
   await expect(card.getByText('취소됨', { exact: true })).toBeVisible();
   await expect(save).toHaveCount(0);
-  expect(downloads).toHaveLength(2);
+  expect(downloads).toHaveLength(3);
 });
 
 test('filters the full reservation history by status before paginating', async ({ page, request }) => {

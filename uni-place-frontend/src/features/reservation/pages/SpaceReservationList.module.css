@@ -253,10 +253,11 @@
   color: #74501f;
   border-color: #c9ac85;
 }
-.calendarBtn:hover:not(:disabled) {
+.calendarBtn:hover:not(:disabled, [aria-disabled="true"]) {
   background: #fff7ec;
   border-color: #74501f;
 }
+.calendarBtn[aria-disabled="true"],
 .calendarBtn:disabled,
 .cancelBtn:disabled {
   cursor: wait;

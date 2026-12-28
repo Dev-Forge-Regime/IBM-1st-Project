@@ -32,9 +32,9 @@ function restoreFocusOnRemoval(button) {
   };
 }
 
-function SpaceCard({ item, calendar, setClock, onCancel, cancelling, cardRef }) {
-  const [downloadFailed, setDownloadFailed] = useState(false);
+function SpaceCard({ item, calendar, onSave, checkingId, onCancel, cancellingIds, cardRef }) {
   const id = item.reservationId ?? item.id;
+  const cancelling = cancellingIds.includes(id);
   const detailsId = useId();
   const numberId = useId();
   const start = seoulMinute(reservationStart(item));
@@ -44,20 +44,6 @@ function SpaceCard({ item, calendar, setClock, onCancel, cancelling, cardRef }) 
   const status = item.srSt ?? item.status;
   const spaceName = item.spaceNm ?? `공용공간 #${item.spaceId ?? '-'}`;
   const description = `${detailsId} ${numberId}`;
-
-  const saveCalendar = () => {
-    const now = Date.now();
-    if (calendar.start <= now) {
-      setClock(now);
-      return;
-    }
-    try {
-      downloadSpaceCalendar(calendar, now);
-      setDownloadFailed(false);
-    } catch {
-      setDownloadFailed(true);
-    }
-  };
 
   return (
     <div className={styles.card} role="group" aria-labelledby={description} tabIndex={-1} ref={cardRef}>
@@ -85,10 +71,12 @@ function SpaceCard({ item, calendar, setClock, onCancel, cancelling, cardRef }) 
               className={styles.calendarBtn}
               type="button"
               aria-describedby={description}
-              onClick={saveCalendar}
-              disabled={cancelling}
+              onClick={() => onSave([calendar])}
+              aria-busy={checkingId === id}
+              aria-disabled={cancellingIds.length > 0 || checkingId != null}
+              disabled={cancellingIds.length > 0}
             >
-              캘린더에 저장
+              {checkingId === id ? '예약 확인 중…' : '캘린더에 저장'}
             </button>
           )}
           {status !== 'cancelled' && status !== 'ended' && (
@@ -104,9 +92,6 @@ function SpaceCard({ item, calendar, setClock, onCancel, cancelling, cardRef }) 
           )}
         </div>
       </div>
-      {calendar && downloadFailed && (
-        <p className={styles.errMsg} role="alert">캘린더 파일을 저장하지 못했습니다. 다시 시도해 주세요.</p>
-      )}
     </div>
   );
 }
@@ -120,32 +105,81 @@ export default function SpaceReservationList({
   onGoCreate,
 }) {
   const nav = useNavigate();
-  const { myQuery, setMyQuery, myPage, myLoading, myError, reloadMy, cancel } =
+  const { myQuery, setMyQuery, myPage, myLoading, myError, stale, reloadMy, refreshMy, cancel } =
     useSpaceReservations();
   const [cancellingIds, setCancellingIds] = useState([]);
+  const [calendarCheck, setCalendarCheck] = useState(null);
   const [finishedId, setFinishedId] = useState(null);
+  const calendarError = useRef(null);
   const finishedCard = useRef(null);
   const selectedFilter = useRef(null);
   const items = myPage?.content ?? [];
   const [clock, setClock] = useReservationSlotClock(items, reservationStart);
   const cards = items.map(item => ({ item, calendar: spaceCalendarEvent(item, clock) }));
+  const upcoming = cards.map(card => card.calendar).filter(Boolean);
 
   useLayoutEffect(() => {
+    if (calendarCheck?.error && document.activeElement === document.body) calendarError.current?.focus();
+  }, [calendarCheck]);
+
+  useLayoutEffect(() => {
+    if (!myPage) setCalendarCheck(null);
     if (myLoading || finishedId == null) return;
     // A filtered row can disappear, including when its page becomes empty.
     if (document.activeElement === document.body) {
       (finishedCard.current ?? selectedFilter.current)?.focus();
     }
     setFinishedId(null);
-  }, [finishedId, myLoading]);
+  }, [finishedId, myLoading, myPage]);
+
+  const saveCalendar = async selection => {
+    if (calendarCheck?.id != null || cancellingIds.length > 0) return;
+    const batch = selection.length > 1;
+    const clickedAt = Date.now();
+    if (selection.some(event => event.start <= clickedAt)) {
+      setClock(clickedAt);
+      if (batch) setCalendarCheck({ error: '이미 시작된 예약이 있어 저장하지 않았습니다. 남은 예약을 확인해 주세요.' });
+      return;
+    }
+    setCalendarCheck({ id: batch ? 'page' : selection[0].id });
+    let page;
+    try {
+      page = await refreshMy();
+    } catch {
+      setCalendarCheck({ error: '예약 상태를 확인하지 못했습니다. 다시 시도해 주세요.' });
+      return;
+    }
+    if (!page) return;
+    // Only include the bookings the user saw, even if rows moved during the request.
+    const byId = new Map(page.content.map(item => [item.reservationId ?? item.id, item]));
+    const selected = selection.map(event => byId.get(event.id));
+    const now = Date.now();
+    setClock(now);
+    const latest = selected.map(item => item && spaceCalendarEvent(item, now));
+    if (latest.some(event => !event)) {
+      const cancelled = selected.some(item => (item?.srSt ?? item?.status) === 'cancelled');
+      const message = cancelled
+        ? '취소된 예약이 있어 저장하지 않았습니다. 이미 추가한 일정은 캘린더에서 삭제해 주세요.'
+        : '예약이 변경되었거나 시작되어 저장하지 않았습니다. 최신 예약 내역을 확인해 주세요.';
+      setCalendarCheck({ error: message });
+      return;
+    }
+    try {
+      downloadSpaceCalendar(batch ? latest.sort((a, b) => a.start - b.start) : latest[0], now);
+      setCalendarCheck(null);
+    } catch {
+      setCalendarCheck({ error: '캘린더 파일을 저장하지 못했습니다. 다시 시도해 주세요.' });
+    }
+  };
 
   const onCancel = async (reservationId, spaceName, period) => {
     if (cancellingIds.includes(reservationId)) return;
     if (!window.confirm(`${spaceName} · 예약 #${reservationId}\n${period}\n예약을 취소하시겠습니까?`)) return;
+    setCalendarCheck(null);
     setCancellingIds(ids => [...ids, reservationId]);
     try {
       const booking = await cancel(reservationId);
-      alert(booking.srSt === 'ended' ? '이미 완료된 예약입니다.' : '취소 완료');
+      alert(booking.srSt === 'ended' ? '이미 완료된 예약입니다.' : '취소 완료. 이미 추가한 일정은 캘린더에서 삭제해 주세요.');
     } catch (e) {
       alert(toKoreanMessage(e, '취소 처리 중 오류가 발생했습니다.'));
     } finally {
@@ -207,6 +241,11 @@ export default function SpaceReservationList({
       )}
       {myError && <p className={styles.errMsg} role="alert">{myError}</p>}
 
+      {calendarCheck?.error && <p className={styles.errMsg} ref={calendarError} tabIndex={-1} role="alert">{calendarCheck.error}</p>}
+      {stale && !myError && !calendarCheck?.error && (
+        <p className={styles.errMsg} role="status">예약 내역을 갱신하지 못했습니다. 새로고침해 주세요.</p>
+      )}
+
       {!myLoading && !myError && items.length === 0 && (
         <div className={styles.empty}>
           <span className={styles.emptyIcon}>🛋️</span>
@@ -225,11 +264,23 @@ export default function SpaceReservationList({
 
       {!myLoading && items.length > 0 && (
         <div className={styles.cardList}>
-          {cards.some(card => card.calendar) && (
+          {upcoming.length > 0 && (
             <p className={styles.calendarNote}>
-              캘린더 파일(.ics)을 열어 일정을 추가하세요. 대기 중인 예약은 미확정 일정으로 저장됩니다.
-              예약 변경과 취소는 자동으로 반영되지 않습니다.
+              캘린더 파일(.ics)을 저장하기 전에 최신 예약 상태를 확인합니다. 대기 예약은 미확정 일정으로 저장됩니다.
+              캘린더에 추가한 일정에는 변경과 취소가 자동으로 반영되지 않습니다.
             </p>
+          )}
+          {upcoming.length > 1 && (
+            <button
+              className={styles.calendarBtn}
+              type="button"
+              onClick={() => saveCalendar(upcoming)}
+              aria-busy={calendarCheck?.id === 'page'}
+              aria-disabled={cancellingIds.length > 0 || calendarCheck?.id != null}
+              disabled={cancellingIds.length > 0}
+            >
+              {calendarCheck?.id === 'page' ? '예약 확인 중…' : `이 페이지 예약 ${upcoming.length}건 저장`}
+            </button>
           )}
           {cards.map(({ item: it, calendar }) => (
             <SpaceCard
@@ -237,9 +288,10 @@ export default function SpaceReservationList({
               cardRef={finishedId === (it.reservationId ?? it.id) ? finishedCard : null}
               item={it}
               calendar={calendar}
-              setClock={setClock}
+              onSave={saveCalendar}
+              checkingId={calendarCheck?.id}
               onCancel={onCancel}
-              cancelling={cancellingIds.includes(it.reservationId ?? it.id)}
+              cancellingIds={cancellingIds}
             />
           ))}
         </div>

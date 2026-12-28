@@ -14,7 +14,7 @@ it('keeps a stable private event across confirmation and midnight in UTC', () =>
   const text = spaceCalendarText(event, now);
   expect(text.split('\r\n')).toEqual(expect.arrayContaining([
     'UID:uniplace-space-802', 'DTSTAMP:20990101T043015Z', 'DTSTART:20990104T230000Z',
-    'DTEND:20990105T010000Z', 'STATUS:TENTATIVE', 'CLASS:PRIVATE',
+    'DTEND:20990105T010000Z', 'STATUS:TENTATIVE', 'SEQUENCE:0', 'CLASS:PRIVATE',
     'SUMMARY:[대기] 회의실 예약', 'LOCATION:하늘관 · 회의실',
   ]));
   expect(text).not.toMatch(/비공개이름|tenant-test|ATTENDEE|ORGANIZER|8명/);
@@ -22,6 +22,7 @@ it('keeps a stable private event across confirmation and midnight in UTC', () =>
   const confirmed = spaceCalendarText(spaceCalendarEvent({ ...item, srSt: 'confirmed' }, now), now + 5000);
   expect(confirmed).toContain('UID:uniplace-space-802\r\n');
   expect(confirmed).toContain('STATUS:CONFIRMED\r\n');
+  expect(confirmed).toContain('SEQUENCE:1\r\n');
   expect(confirmed).not.toContain('[대기]');
 });
 
@@ -52,4 +53,19 @@ it('preserves stored seconds without accepting partial minutes in timetable link
   expect(spaceCalendarText(event, now)).toContain('DTSTART:20990104T230030Z');
   expect(slotTimestamp(srStartAt)).toBeNaN();
   expect(slotTimestamp('2099-01-05T08:00:00.000001')).toBeNaN();
+});
+
+it('wraps each upcoming reservation in its own private event within one calendar', () => {
+  const first = spaceCalendarEvent(item, now);
+  const second = spaceCalendarEvent({ ...item, reservationId: 803, srSt: 'confirmed', spaceNm: '음악실' }, now);
+  const text = spaceCalendarText([first, second], now);
+  const lines = text.split('\r\n');
+  expect(lines.filter(line => line === 'BEGIN:VCALENDAR')).toHaveLength(1);
+  expect(lines.filter(line => line === 'END:VCALENDAR')).toHaveLength(1);
+  expect(lines.filter(line => line === 'BEGIN:VEVENT')).toHaveLength(2);
+  expect(lines.filter(line => line === 'END:VEVENT')).toHaveLength(2);
+  expect(lines.filter(line => line === 'CLASS:PRIVATE')).toHaveLength(2);
+  expect(lines.filter(line => line.startsWith('UID:'))).toEqual(['UID:uniplace-space-802', 'UID:uniplace-space-803']);
+  expect(lines.filter(line => line.startsWith('STATUS:'))).toEqual(['STATUS:TENTATIVE', 'STATUS:CONFIRMED']);
+  expect(text).not.toMatch(/비공개이름|tenant-test|ATTENDEE|ORGANIZER/);
 });
