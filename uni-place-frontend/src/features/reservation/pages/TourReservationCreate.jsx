@@ -17,6 +17,7 @@ import { currentSeoulDate } from '../../../shared/utils/seoulMonth';
 import { newRequestId } from '../../../shared/utils/requestId';
 import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
 import { slotMinute, slotTimestamp } from '../utils/slotTime';
+import { readTourBookingLink, tourBookingPrefill } from '../utils/bookingLink';
 import {
   validatePhone,
   validateTourPwd,
@@ -40,13 +41,16 @@ export default function TourReservationCreate({
   ...props
 }) {
   const [params] = useSearchParams();
-  const searchParams = props.inlineMode ? null : params;
-
-  const requestedRoom = positiveId(propRoomId || searchParams?.get('roomId'));
-  const requestedBuilding = positiveId(initialBuildingId ?? searchParams?.get('buildingId'));
-  const initSlotStartAt = initialSlotStartAt ?? searchParams?.get('startAt') ?? null;
-  const initSlotEndAt = initialSlotEndAt ?? searchParams?.get('endAt') ?? null;
-  const initDate = initialDate ?? searchParams?.get('date') ?? (slotMinute(initSlotStartAt).slice(0, 10) || null);
+  const fromProps = props.inlineMode || initialBuildingId != null || propRoomId !== '' ||
+    initialDate != null || initialSlotStartAt != null || initialSlotEndAt != null;
+  const link = fromProps ? tourBookingPrefill({
+    buildingId: initialBuildingId, roomId: propRoomId === '' ? null : propRoomId, date: initialDate,
+    startAt: initialSlotStartAt, endAt: initialSlotEndAt,
+  }) : readTourBookingLink(params);
+  const {
+    buildingId: requestedBuilding = null, roomId: requestedRoom = null, date: initDate = null,
+    startAt: initSlotStartAt, endAt: initSlotEndAt,
+  } = link ?? {};
   const linkKey = JSON.stringify([requestedBuilding, requestedRoom, initDate, initSlotStartAt, initSlotEndAt]);
 
   return <TourReservationForm
@@ -292,9 +296,10 @@ function TourReservationForm({
   // 추천과 같은 방에서 조회한 시간표에 시작·종료 시각이 모두 일치할 때만 선택
   const isLinkedRoom = followLink && requestedRoom === positiveId(roomId)
     && requestedRoom !== null && buildingId === linkedBuildingId;
-  const suggestedSlot = isLinkedRoom && initSlotStartAt && availableSlots.find(slot =>
+  const hasSuggestion = Boolean(isLinkedRoom && date === initDate && initSlotStartAt && initSlotEndAt);
+  const suggestedSlot = hasSuggestion && availableSlots.find(slot =>
     slotStartTime(slot) === slotTimestamp(initSlotStartAt)
-    && (!initSlotEndAt || slotTimestamp(slot.endAt) === slotTimestamp(initSlotEndAt)));
+    && slotTimestamp(slot.endAt) === slotTimestamp(initSlotEndAt));
   useEffect(() => {
     if (!suggestedSlot || aiSlotAppliedRef.current) return;
     setSelectedSlot(suggestedSlot);

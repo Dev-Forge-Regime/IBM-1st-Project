@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import ChatBot from './ChatBot';
 import { reservationApi } from '../../reservation/api/reservationApi';
@@ -135,4 +135,58 @@ it('uses the recommendation attached to the clicked reply when its button has no
   await dialog.findByRole('button', { name: '08:00~10:00' });
   expect(dialog.getByRole('button', { name: '한빛관' })).toHaveAttribute('aria-pressed', 'true');
   expect(dialog.getByLabelText('공용공간 선택')).toHaveValue('4');
+});
+
+function CurrentLink() {
+  const { pathname, search } = useLocation();
+  return <output data-testid="location">{pathname + search}</output>;
+}
+
+const tour = {
+  recommend_type: 'tour_reserve', building_id: 1, room_id: 22, date: '2027-01-05',
+  start_at: '2027-01-05T09:00', end_at: '2027-01-05T10:00',
+};
+
+function followTourButton(query, metadata, content = '방문 예약 안내') {
+  const path = '/reservations/tour/create';
+  chat.messages = [
+    { role: 'assistant', ts: 1, content: '이전 추천', metadata: tour },
+    { role: 'assistant', ts: 2, content, metadata, buttons: [{ label: '방문 예약 열기', url: path + query }] },
+  ];
+  render(<MemoryRouter><ChatBot /><CurrentLink /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'AI 챗봇 열기' }));
+  fireEvent.click(screen.getByRole('button', { name: '방문 예약 열기' }));
+  const link = new URL(screen.getByTestId('location').textContent, 'https://example.invalid');
+  expect(link.pathname).toBe(path);
+  return Object.fromEntries(link.searchParams);
+}
+
+it('opens a generic visit button without borrowing an earlier recommendation', () => {
+  expect(followTourButton('')).toEqual({});
+});
+
+it('never fills a partial visit URL with a different room or time from the reply', () => {
+  expect(followTourButton('?roomId=11&date=2027-01-05', tour)).toEqual({ roomId: '11', date: tour.date });
+});
+
+it('keeps a verified visit room independent of both the button query and displayed times', () => {
+  const verified = { recommend_type: 'tour_reserve', building_id: 2, room_id: 20, tour_prefill_verified: true };
+  expect(followTourButton('?roomId=11', verified, '2027-01-05 09:00~10:00'))
+    .toEqual({ buildingId: '2', roomId: '20' });
+});
+
+it('does not pick the first of several legacy visit times', () => {
+  const metadata = { recommend_type: 'tour_reserve', room_id: 20 };
+  expect(followTourButton('', metadata, '2027-01-05 09:00~10:00 또는 11:00~12:00'))
+    .toEqual({ roomId: '20', date: tour.date });
+});
+
+it('keeps a single visit range in an older reply with a room-only recommendation', () => {
+  const room = { recommend_type: 'tour_reserve', room_id: 22 };
+  expect(followTourButton('', room, '2027-01-05 9:00 ~ 10:00 방문 가능'))
+    .toEqual({ roomId: '22', date: tour.date, startAt: tour.start_at, endAt: tour.end_at });
+});
+
+it('does not fall back to visit metadata for a duplicated room query', () => {
+  expect(followTourButton('?roomId=11&roomId=22', tour)).toEqual({});
 });

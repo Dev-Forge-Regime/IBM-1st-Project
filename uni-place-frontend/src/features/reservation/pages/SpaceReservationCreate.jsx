@@ -17,7 +17,7 @@ import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import useSpaceReservationSubmission from '../hooks/useSpaceReservationSubmission';
 import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
 import { slotMinute, slotTimestamp } from '../utils/slotTime';
-import { readSpaceBookingLink } from '../utils/spaceBookingLink';
+import { readSpaceBookingLink } from '../utils/bookingLink';
 import { bookingBuildings, isContractDay } from '../utils/spaceContracts';
 
 const SPACES_PER_PAGE = 50;

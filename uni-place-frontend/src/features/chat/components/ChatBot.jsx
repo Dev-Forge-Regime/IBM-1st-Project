@@ -11,6 +11,7 @@ import styles from './ChatBot.module.css';
 import PolicySources from './PolicySources';
 import { useChat } from '../hooks/useChat';
 import { spaceButtonAction } from '../spaceBookingAction';
+import { tourButtonUrl, tourRecommendation } from '../tourBookingAction';
 import { documentDownloadMessage, downloadDocument, isDocumentDownload } from '../api/downloadDocument';
 import chatbotIcon from './horse_only.png';
 import chatbotFabIcon from './chatbot_icon_final.png';
@@ -37,74 +38,7 @@ function formatTime(ts) {
   });
 }
 
-function buildTourCreateUrl(params) {
-  var query = new URLSearchParams();
-  if (params.buildingId) query.set('buildingId', String(params.buildingId));
-  if (params.roomId) query.set('roomId', String(params.roomId));
-  if (params.date) query.set('date', String(params.date));
-  if (params.startAt) query.set('startAt', String(params.startAt));
-  if (params.endAt) query.set('endAt', String(params.endAt));
-  var qs = query.toString();
-  return qs ? '/reservations/tour/create?' + qs : '/reservations/tour/create';
-}
-
-function extractLatestTourPrefill(allMessages, buttonMessage) {
-  function toTwoDigits(value) {
-    return String(value).padStart(2, '0');
-  }
-
-  if (!Array.isArray(allMessages)) return {};
-  for (var i = allMessages.lastIndexOf(buttonMessage); i >= 0; i--) {
-    var msg = allMessages[i];
-    if (!msg || msg.role !== 'assistant') continue;
-    var metadata = msg.metadata || {};
-    if (metadata.recommend_type !== 'tour_reserve') continue;
-
-    var date = metadata.date || null;
-    var startAt = metadata.start_at || null;
-    var endAt = metadata.end_at || null;
-
-    // Older responses used the displayed text before Spring supplied verified prefill data.
-    var useAnswerTimes = metadata.tour_prefill_verified !== true;
-    var content = msg.content || '';
-    if (useAnswerTimes && !date) {
-      var dateMatch = content.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-      if (dateMatch) date = dateMatch[1];
-    }
-    if (useAnswerTimes && (!startAt || !endAt) && date) {
-      var rangeMatch = content.match(
-        /([01]?\d|2[0-3]):([0-5]\d)\s*[~-]\s*([01]?\d|2[0-3]):([0-5]\d)/
-      );
-      if (rangeMatch) {
-        startAt =
-          date +
-          'T' +
-          toTwoDigits(rangeMatch[1]) +
-          ':' +
-          rangeMatch[2] +
-          ':00';
-        endAt =
-          date +
-          'T' +
-          toTwoDigits(rangeMatch[3]) +
-          ':' +
-          rangeMatch[4] +
-          ':00';
-      }
-    }
-
-    return {
-      buildingId: metadata.building_id || null,
-      roomId: metadata.room_id || null,
-      date: date,
-      startAt: startAt,
-      endAt: endAt,
-    };
-  }
-  return {};
-}
-
-function ActionButtons({ buttons, onAction, allMessages, buttonMessage }) {
+function ActionButtons({ buttons, onAction, buttonMessage }) {
   var navigate = useNavigate();
   const [downloadError, setDownloadError] = React.useState('');
   if (!buttons || buttons.length === 0) return null;
@@ -128,21 +62,7 @@ function ActionButtons({ buttons, onAction, allMessages, buttonMessage }) {
               const urlParams = new URLSearchParams(query);
 
               if (pathOnly === '/reservations/tour/create') {
-                var suggested = extractLatestTourPrefill(allMessages, buttonMessage);
-                if (buttonMessage?.metadata?.tour_prefill_verified === true) {
-                  navigate(buildTourCreateUrl(suggested));
-                  return;
-                }
-                navigate(
-                  buildTourCreateUrl({
-                    buildingId:
-                      urlParams.get('buildingId') || suggested.buildingId,
-                    roomId: urlParams.get('roomId') || suggested.roomId,
-                    date: urlParams.get('date') || suggested.date,
-                    startAt: urlParams.get('startAt') || suggested.startAt,
-                    endAt: urlParams.get('endAt') || suggested.endAt,
-                  })
-                );
+                navigate(tourButtonUrl(urlParams, buttonMessage));
                 return;
               }
 
@@ -193,7 +113,7 @@ function ActionButtons({ buttons, onAction, allMessages, buttonMessage }) {
   );
 }
 
-function MessageBubble({ msg, onSpeak, onAction, allMessages }) {
+function MessageBubble({ msg, onSpeak, onAction }) {
   var isUser = msg.role === 'user';
   var actions = Array.isArray(msg.actions) ? msg.actions : [];
   return (
@@ -242,7 +162,6 @@ function MessageBubble({ msg, onSpeak, onAction, allMessages }) {
                 <ActionButtons
                   buttons={msg.buttons}
                   onAction={onAction}
-                  allMessages={allMessages}
                   buttonMessage={msg}
                 />
               )}
@@ -458,13 +377,7 @@ export default function ChatBot({ user }) {
     }
     // 투어 예약 → 모달로 열기
     if (action.type === 'tour_reserve') {
-      setTourInit({
-        buildingId: action.buildingId || null,
-        roomId: action.roomId || null,
-        date: action.date || null,
-        startAt: action.startAt || null,
-        endAt: action.endAt || null,
-      });
+      setTourInit(msg?.metadata?.tour_prefill_verified === true ? tourRecommendation(msg) : action);
       setTourModalOpen(true);
       return;
     }
@@ -642,7 +555,6 @@ export default function ChatBot({ user }) {
                     msg={msg}
                     onSpeak={!isBlind ? speakMessage : null}
                     onAction={onActionClick}
-                    allMessages={messages}
                   />
                 );
               })
