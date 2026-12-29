@@ -879,35 +879,50 @@ test.describe('narrow mobile booking', () => {
   test('advances the default date at Seoul midnight and submits with the keyboard', async ({ page }) => {
     await login(page, 'booking-chat-other');
     const beforeMidnight = shiftDate(new Date().toISOString().slice(0, 10), 16);
+    const bookingDate = shiftDate(beforeMidnight, 1);
+    const midnight = Date.parse(bookingDate + 'T00:00:00+09:00');
     const date = page.getByLabel('날짜', { exact: true });
-    await page.clock.setFixedTime(new Date(`${beforeMidnight}T14:59:59Z`));
+    const timetable = day => page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.request().method() === 'GET' && url.pathname === '/api/space-reservations/spaces'
+        && url.searchParams.get('buildingId') === '1' && url.searchParams.get('date') === day;
+    }, { timeout: 30000 });
+    let submissions = 0;
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url() === origin + '/api/space-reservations') submissions++;
+    });
+    await page.clock.install({ time: new Date(midnight - 60_000) });
+    await page.clock.pauseAt(new Date(midnight - 1_000));
     await page.goto(origin + '/reservations/space/create');
     await expect(date).toHaveValue(beforeMidnight);
-
-    await page.clock.setFixedTime(new Date(`${beforeMidnight}T15:00:00Z`));
-    await page.reload();
-    const bookingDate = shiftDate(beforeMidnight, 1);
-    await expect(date).toHaveValue(bookingDate);
-    await expect(date).toHaveAttribute('min', bookingDate);
+    await expect(date).toHaveAttribute('min', beforeMidnight);
 
     const building = page.getByRole('group', { name: '건물 선택' }).getByRole('button');
     await building.focus();
     await expect(building).toBeFocused();
     await expect(building).toHaveCSS('outline-style', 'solid');
-    const [availability] = await Promise.all([
-      page.waitForResponse(response => response.url().includes('/space-reservations/spaces?')),
-      page.keyboard.press('Enter'),
-    ]);
-    expect(new URL(availability.url()).searchParams.get('date')).toBe(bookingDate);
-    expect(availability.status()).toBe(200);
+    const [previous] = await Promise.all([timetable(beforeMidnight), page.keyboard.press('Enter')]);
+    expect(previous.status()).toBe(200);
     await expect(building).toHaveAttribute('aria-pressed', 'true');
 
     const select = page.getByLabel('공용공간 선택');
     await expect(select).toBeEnabled();
+    await select.selectOption('1');
     const spaceId = Number(await select.inputValue());
-    expect(spaceId).toBeGreaterThan(0);
+    expect(spaceId).toBe(1);
+    await expect(page.getByText('예약 가능 슬롯 없음', { exact: true })).toBeVisible();
+    await expect(confirm(page)).toBeDisabled();
+
+    const [availability] = await Promise.all([timetable(bookingDate), page.clock.runFor(1000)]);
+    expect(availability.status()).toBe(200);
+    await expect(date).toHaveValue(bookingDate);
+    await expect(date).toHaveAttribute('min', bookingDate);
+    await expect(building).toHaveAttribute('aria-pressed', 'true');
+    await expect(select).toHaveValue(String(spaceId));
     const times = page.getByRole('group', { name: '예약 가능 시간' });
     const slot = times.getByRole('button', { name: '08:00~10:00', exact: true });
+    await expect(slot).toHaveAttribute('aria-pressed', 'false');
+    await expect(confirm(page)).toBeDisabled();
     await select.focus();
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name: 'AI 시간 추천' })).toBeFocused();
@@ -918,12 +933,14 @@ test.describe('narrow mobile booking', () => {
     expect(await page.locator('form').evaluate(form => form.scrollWidth <= form.clientWidth)).toBe(true);
 
     const button = confirm(page);
+    expect(submissions).toBe(0);
     await button.focus();
     const [booked] = await Promise.all([
       page.waitForResponse(response => response.url().endsWith('/space-reservations') && response.request().method() === 'POST'),
       page.keyboard.press('Enter'),
     ]);
     expect(booked.status()).toBe(200);
+    expect(submissions).toBe(1);
     expect((await booked.json()).data).toMatchObject({ spaceId, srStartAt: `${bookingDate}T08:00:00` });
   });
 
