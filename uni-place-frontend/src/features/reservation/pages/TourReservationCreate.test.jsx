@@ -22,6 +22,30 @@ vi.mock('../../../app/layouts/components/Footer', () => ({ default: () => null }
 beforeEach(() => vi.resetAllMocks());
 afterEach(() => vi.useRealTimers());
 
+it.each([null, '2027-01-03'])('restores a sleeping tour form and refreshes only the default day (linked date %s)', async initialDate => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-31T14:59:00Z'));
+  propertyApi.getBuildings.mockResolvedValue({ content: [{ buildingId: 1, buildingNm: '테스트 건물' }] });
+  reservationApi.reservableRooms.mockResolvedValue({ content: [{ roomId: 2, roomNo: 101 }] });
+  reservationApi.reservableTourSlots.mockResolvedValue({ availableSlots: [] });
+  await act(async () => {
+    render(<MemoryRouter><TourReservationCreate inlineMode initialBuildingId={1} initialDate={initialDate} /></MemoryRouter>);
+  });
+  const day = screen.getByLabelText('날짜');
+  expect(day).toHaveValue(initialDate ?? '2026-12-31');
+  const visitor = screen.getByPlaceholderText('방문자 이름');
+  fireEvent.change(visitor, { target: { value: '방문자' } });
+  vi.setSystemTime(new Date('2026-12-31T15:01:00Z'));
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(day).toHaveAttribute('min', '2027-01-01');
+  expect(day).toHaveValue(initialDate ?? '2027-01-01');
+  expect(visitor).toHaveValue('방문자');
+  expect(screen.getByLabelText('방 선택')).toHaveValue('2');
+  expect(reservationApi.reservableTourSlots.mock.calls.map(([query]) => query.date))
+    .toEqual(initialDate ? [initialDate] : ['2026-12-31', '2027-01-01']);
+  expect(reservationApi.createTourReservation).not.toHaveBeenCalled();
+});
+
 it('uses the Seoul date and refreshes the standalone form after the selected tour starts', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-04T15:01:00Z'));

@@ -13,6 +13,7 @@ import TimeSlotButtons from '../components/TimeSlotButtons';
 import styles from './TourReservationCreate.module.css';
 import { toKoreanMessage } from '../../../app/http/errorMapper';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
+import { currentSeoulDate } from '../../../shared/utils/seoulMonth';
 import { newRequestId } from '../../../shared/utils/requestId';
 import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
 import { slotMinute, slotTimestamp } from '../utils/slotTime';
@@ -95,8 +96,9 @@ function TourReservationForm({
   const rooms = roomsPage?.buildingId === buildingId && roomsPage.number === roomPage ? roomsPage.content : [];
 
   // slot
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
-  const [date, setDate] = useState(initDate ?? today);
+  const today = currentSeoulDate();
+  const [chosenDate, setChosenDate] = useState(initDate);
+  const date = chosenDate ?? today;
   const [roomId, setRoomId] = useState('');
   const roomSelectId = useId();
   const dateInputId = useId();
@@ -512,7 +514,7 @@ function TourReservationForm({
                 type="date"
                 value={date}
                 min={today}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => setChosenDate(e.target.value)}
                 disabled={!selectedBuilding}
               />
             </div>
@@ -771,7 +773,7 @@ function TourReservationForm({
                 type="date"
                 value={date}
                 min={today}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => setChosenDate(e.target.value)}
                 disabled={!selectedBuilding}
               />
             </div>

@@ -448,6 +448,54 @@ function contractPeriod(contractStart, contractEnd, buildingId = 1) {
   return { buildingId, buildingNm: '건물 ' + buildingId, contractStatus: 'active', contractStart, contractEnd };
 }
 
+it('advances an empty timetable to the next covered day at Seoul midnight without changing the space or party', async () => {
+  vi.useRealTimers();
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date('2027-01-31T14:59:59Z'));
+  contractApi.myContracts.mockResolvedValue([
+    contractPeriod('2027-01-01', '2027-01-31'),
+    contractPeriod('2027-02-03', '2027-02-28'),
+    contractPeriod('2027-01-01', '2027-01-31', 2),
+  ]);
+  const space = { spaceId: 3, spaceNm: '회의실', availableSlots: [] };
+  const slot = { label: '08~10', startAt: '2027-02-03T08:00', endAt: '2027-02-03T10:00' };
+  reservationApi.reservableSpaces.mockResolvedValueOnce({ content: [space] })
+    .mockResolvedValueOnce({ content: [{ ...space, availableSlots: [slot] }] });
+  await act(async () => {
+    render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initSpaceId={3} /></MemoryRouter>);
+  });
+  const day = screen.getByLabelText('날짜');
+  expect(day).toHaveValue('2027-01-31');
+  expect(screen.getByRole('button', { name: '건물 2' })).toBeVisible();
+  fireEvent.change(screen.getByLabelText('이용 인원'), { target: { value: '4' } });
+  await act(async () => vi.advanceTimersByTime(1000));
+  expect(day).toHaveValue('2027-02-03');
+  expect(day).toHaveAttribute('min', '2027-02-03');
+  expect(screen.queryByRole('button', { name: '건물 2' })).not.toBeInTheDocument();
+  expect(screen.getByLabelText('이용 인원')).toHaveValue(4);
+  expect(screen.getByLabelText('공용공간 선택')).toHaveValue('3');
+  expect(screen.getByRole('button', { name: slot.label })).toHaveAttribute('aria-pressed', 'false');
+  expect(reservationApi.reservableSpaces.mock.calls.map(([query]) => query.date))
+    .toEqual(['2027-01-31', '2027-02-03']);
+  expect(reservationApi.createSpaceReservation).not.toHaveBeenCalled();
+});
+
+it('updates the earliest booking day on tab return without losing a future choice', async () => {
+  contractApi.myContracts.mockResolvedValue([contractPeriod('2027-01-01', '2027-01-31')]);
+  reservationApi.reservableSpaces.mockResolvedValue({ content: [{ spaceId: 3, spaceNm: '회의실', availableSlots: [] }] });
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} /></MemoryRouter>);
+  const day = screen.getByLabelText('날짜');
+  await waitFor(() => expect(day).toBeEnabled());
+  fireEvent.change(day, { target: { value: '2027-01-09' } });
+  await waitFor(() => expect(screen.getByLabelText('공용공간 선택')).toBeEnabled());
+  vi.setSystemTime(new Date('2027-01-05T15:01:00Z'));
+  fireEvent(document, new Event('visibilitychange'));
+  expect(day).toHaveAttribute('min', '2027-01-06');
+  expect(day).toHaveValue('2027-01-09');
+  expect(reservationApi.reservableSpaces.mock.calls.map(([query]) => query.date))
+    .toEqual(['2027-01-04', '2027-01-09']);
+});
+
 it('opens the earliest covered day for each building and restores that default after reset', async () => {
   loadSchedule();
   contractApi.myContracts.mockResolvedValue([
