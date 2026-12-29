@@ -1,4 +1,4 @@
-import { readSpaceBookingLink, spaceBookingPrefill } from '../reservation/utils/spaceBookingLink';
+import { readSpaceBookingLink, spaceBookingPrefill } from '../reservation/utils/bookingLink';
 
 function bookingAction(fields) {
   return { type: 'space_reserve', ...spaceBookingPrefill(fields) };

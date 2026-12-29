@@ -33,7 +33,7 @@ import Modal from '../../../shared/components/Modal/Modal';
 import ErrorActionNotice from '../../../shared/components/ErrorActionNotice/ErrorActionNotice';
 import SpaceReservationCreate from '../../reservation/pages/SpaceReservationCreate';
 import SpaceReservationList from '../../reservation/pages/SpaceReservationList';
-import { readSpaceBookingLink, spaceBookingFields } from '../../reservation/utils/spaceBookingLink';
+import { readSpaceBookingLink, spaceBookingFields } from '../../reservation/utils/bookingLink';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import TourReservationList from '../../reservation/pages/TourReservationList';
 

@@ -17,6 +17,7 @@ import { currentSeoulDate } from '../../../shared/utils/seoulMonth';
 import { newRequestId } from '../../../shared/utils/requestId';
 import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
 import { slotMinute, slotTimestamp } from '../utils/slotTime';
+import { readTourBookingLink, tourBookingPrefill } from '../utils/bookingLink';
 import {
   validatePhone,
   validateTourPwd,
@@ -24,11 +25,22 @@ import {
 
 const BUILDINGS_PER_PAGE = 50;
 const ROOMS_PER_PAGE = 200;
+const EMPTY_SLOTS = [];
 const EMPTY_DIRECTORY = { buildings: [], linkedBuildingId: null, linkedRoom: null };
 
 function positiveId(value) {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function matchesTimetable(response, query) {
+  if (response?.buildingId != null && positiveId(response.buildingId) !== query.buildingId) return false;
+  if (response?.roomId != null && positiveId(response.roomId) !== query.roomId) return false;
+  return Array.isArray(response?.availableSlots) && response.availableSlots.every(slot => {
+    const start = slotMinute(slot?.startAt);
+    const end = slotMinute(slot?.endAt);
+    return start.slice(0, 10) === query.date && end.slice(0, 10) === query.date && start < end;
+  });
 }
 
 export default function TourReservationCreate({
@@ -40,13 +52,16 @@ export default function TourReservationCreate({
   ...props
 }) {
   const [params] = useSearchParams();
-  const searchParams = props.inlineMode ? null : params;
-
-  const requestedRoom = positiveId(propRoomId || searchParams?.get('roomId'));
-  const requestedBuilding = positiveId(initialBuildingId ?? searchParams?.get('buildingId'));
-  const initSlotStartAt = initialSlotStartAt ?? searchParams?.get('startAt') ?? null;
-  const initSlotEndAt = initialSlotEndAt ?? searchParams?.get('endAt') ?? null;
-  const initDate = initialDate ?? searchParams?.get('date') ?? (slotMinute(initSlotStartAt).slice(0, 10) || null);
+  const fromProps = props.inlineMode || initialBuildingId != null || propRoomId !== '' ||
+    initialDate != null || initialSlotStartAt != null || initialSlotEndAt != null;
+  const link = fromProps ? tourBookingPrefill({
+    buildingId: initialBuildingId, roomId: propRoomId === '' ? null : propRoomId, date: initialDate,
+    startAt: initialSlotStartAt, endAt: initialSlotEndAt,
+  }) : readTourBookingLink(params);
+  const {
+    buildingId: requestedBuilding = null, roomId: requestedRoom = null, date: initDate = null,
+    startAt: initSlotStartAt, endAt: initSlotEndAt,
+  } = link ?? {};
   const linkKey = JSON.stringify([requestedBuilding, requestedRoom, initDate, initSlotStartAt, initSlotEndAt]);
 
   return <TourReservationForm
@@ -102,15 +117,21 @@ function TourReservationForm({
   const [roomId, setRoomId] = useState('');
   const roomSelectId = useId();
   const dateInputId = useId();
-  const [slots, setSlots] = useState([]);
-  const [slotsLoading, setSlotsLoading] = useState(false);
-  const [slotsError, setSlotsError] = useState('');
+  const timeLabelId = useId();
+  const roomIsAvailable = !roomsLoading && rooms.some(room => String(room.roomId) === roomId);
+  const [availabilityVersion, setAvailabilityVersion] = useState(0);
+  const query = useMemo(() => buildingId && roomIsAvailable && date
+    ? { buildingId, roomId: Number(roomId), date } : null, [buildingId, roomId, roomIsAvailable, date]);
+  const [timetable, setTimetable] = useState(null);
+  const current = timetable?.query === query && timetable.version === availabilityVersion ? timetable : null;
+  const slotsLoading = Boolean(query && !current);
+  const slotsError = current?.error;
+  const slots = current?.slots ?? EMPTY_SLOTS;
   const [chosenSlot, setSelectedSlot] = useState(null);
   const [slotClock, setSlotClock] = useReservationSlotClock(slots);
   const availableSlots = useMemo(() => slots.filter(slot => slotStartTime(slot) > slotClock), [slots, slotClock]);
   const selectedSlot = availableSlots.includes(chosenSlot) ? chosenSlot : null;
   const expiredSelection = chosenSlot && slotStartTime(chosenSlot) <= slotClock;
-  const [availabilityVersion, setAvailabilityVersion] = useState(0);
 
   const [form, setForm] = useState({ tourNm: '', tourTel: '', tourPwd: '' });
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -128,9 +149,6 @@ function TourReservationForm({
     setRoomsPage(null);
     setRoomsLoading(false);
     setRoomsError('');
-    setSlots([]);
-    setSlotsLoading(false);
-    setSlotsError('');
     setSelectedSlot(null);
     setConfirmOpen(false);
   }, []);
@@ -214,7 +232,6 @@ function TourReservationForm({
     setRoomsError('');
     setRoomsPage(null);
     setSelectedSlot(null);
-    setSlots([]);
     const preferred = roomPage === 1 && followLink && buildingId === linkedBuildingId ? requestedRoom : null;
     async function load() {
       const page = await reservationApi.reservableRooms({
@@ -263,38 +280,29 @@ function TourReservationForm({
     aiSlotAppliedRef.current = false;
   }, [buildingId, roomId, date, roomPage]);
 
-  const roomIsAvailable = !roomsLoading && rooms.some(room => String(room.roomId) === roomId);
   useEffect(() => {
     setSelectedSlot(null);
-    setSlots([]);
-    setSlotsError('');
-    if (!buildingId || !roomIsAvailable || !date) {
-      setSlotsLoading(false);
-      return;
-    }
+    if (!query) return;
     const controller = new AbortController();
-    setSlotsLoading(true);
-    reservationApi.reservableTourSlots({
-      buildingId: Number(buildingId), roomId: Number(roomId), date,
-    }, controller.signal).then(response => {
-      if (!controller.signal.aborted) {
-        setSlotClock(Date.now());
-        setSlots(response?.availableSlots ?? []);
-      }
+    reservationApi.reservableTourSlots(query, controller.signal).then(response => {
+      if (controller.signal.aborted) return;
+      if (!matchesTimetable(response, query)) throw new Error('선택한 방과 날짜의 시간표를 확인할 수 없습니다.');
+      setSlotClock(Date.now());
+      setTimetable({ query, version: availabilityVersion, slots: response.availableSlots });
     }).catch(error => {
-      if (!controller.signal.aborted) setSlotsError(error?.message || '슬롯 조회 실패');
-    }).finally(() => {
-      if (!controller.signal.aborted) setSlotsLoading(false);
+      if (controller.signal.aborted) return;
+      setTimetable({ query, version: availabilityVersion, error: error?.message || '시간표 조회 실패' });
     });
     return () => controller.abort();
-  }, [buildingId, roomId, date, roomIsAvailable, availabilityVersion, setSlotClock]);
+  }, [query, availabilityVersion, setSlotClock]);
 
   // 추천과 같은 방에서 조회한 시간표에 시작·종료 시각이 모두 일치할 때만 선택
   const isLinkedRoom = followLink && requestedRoom === positiveId(roomId)
     && requestedRoom !== null && buildingId === linkedBuildingId;
-  const suggestedSlot = isLinkedRoom && initSlotStartAt && availableSlots.find(slot =>
+  const hasSuggestion = Boolean(isLinkedRoom && date === initDate && initSlotStartAt && initSlotEndAt);
+  const suggestedSlot = hasSuggestion && availableSlots.find(slot =>
     slotStartTime(slot) === slotTimestamp(initSlotStartAt)
-    && (!initSlotEndAt || slotTimestamp(slot.endAt) === slotTimestamp(initSlotEndAt)));
+    && slotTimestamp(slot.endAt) === slotTimestamp(initSlotEndAt));
   useEffect(() => {
     if (!suggestedSlot || aiSlotAppliedRef.current) return;
     setSelectedSlot(suggestedSlot);
@@ -374,7 +382,6 @@ function TourReservationForm({
       if (['TOUR_RSV_409_1', 'TOUR_RSV_409_STARTED'].includes(e?.errorCode)) {
         aiSlotAppliedRef.current = true;
         setSelectedSlot(null);
-        setSlots([]);
         setAvailabilityVersion(version => version + 1);
       }
     } finally {
@@ -480,6 +487,43 @@ function TourReservationForm({
     </div>
   );
 
+  const timePicker = (
+    <div className={styles.formGroup} aria-busy={slotsLoading}>
+      <div id={timeLabelId} className={styles.label}>
+        예약 가능 시간 {slotsLoading && <span className={styles.mutedInline}>(조회중…)</span>}
+      </div>
+      {slotsError ? (
+        <>
+          <p className={styles.errMsg} role="alert">{slotsError}</p>
+          <button type="button" className={styles.refreshBtn}
+            onClick={() => setAvailabilityVersion(version => version + 1)}>
+            시간표 다시 조회
+          </button>
+        </>
+      ) : current && (
+        <>
+          {suggestedSlot && selectedSlot === suggestedSlot && (
+            <p className={styles.autoSelectedBadge}>
+              🤖 AI 추천 시간 자동 선택: {slotMinute(selectedSlot.startAt).slice(11)} ~{' '}
+              {slotMinute(selectedSlot.endAt).slice(11)}
+            </p>
+          )}
+          {hasSuggestion && !suggestedSlot && !chosenSlot && !submitError && (
+            <p className={styles.mutedMsg} role="status">
+              추천한 방문 시간은 현재 예약할 수 없습니다. 다른 날짜나 시간을 선택해 주세요.
+            </p>
+          )}
+          <TimeSlotButtons
+            labelledBy={timeLabelId}
+            slots={availableSlots}
+            selectedKey={selectedSlot ? String(selectedSlot.startAt) : ''}
+            onSelect={setSelectedSlot}
+          />
+        </>
+      )}
+    </div>
+  );
+
   // ── 인라인 모드: 팝업 안에서 폼만 렌더 ───────────────────────
   if (inlineMode) {
     return (
@@ -522,26 +566,7 @@ function TourReservationForm({
 
           {roomPicker}
 
-          <div className={styles.formGroup}>
-            <label className={styles.label}>
-              예약 가능 시간{' '}
-              {slotsLoading && (
-                <span className={styles.mutedInline}>(조회중…)</span>
-              )}
-            </label>
-            {suggestedSlot && selectedSlot === suggestedSlot && (
-                <p className={styles.autoSelectedBadge}>
-                  🤖 AI 추천 시간 자동 선택: {slotMinute(selectedSlot.startAt).slice(11)} ~{' '}
-                  {slotMinute(selectedSlot.endAt).slice(11)}
-                </p>
-              )}
-            {slotsError && <p className={styles.errMsg}>{slotsError}</p>}
-            <TimeSlotButtons
-              slots={availableSlots}
-              selectedKey={selectedSlot ? String(selectedSlot.startAt) : ''}
-              onSelect={setSelectedSlot}
-            />
-          </div>
+          {timePicker}
         </section>
 
         {/* ── 3. 예약자 정보 ── */}
@@ -781,26 +806,7 @@ function TourReservationForm({
 
           {roomPicker}
 
-          <div className={styles.formGroup}>
-            <label className={styles.label}>
-              예약 가능 시간{' '}
-              {slotsLoading && (
-                <span className={styles.mutedInline}>(조회중…)</span>
-              )}
-            </label>
-            {suggestedSlot && selectedSlot === suggestedSlot && (
-                <p className={styles.autoSelectedBadge}>
-                  🤖 AI 추천 시간 자동 선택: {slotMinute(selectedSlot.startAt).slice(11)} ~{' '}
-                  {slotMinute(selectedSlot.endAt).slice(11)}
-                </p>
-              )}
-            {slotsError && <p className={styles.errMsg}>{slotsError}</p>}
-            <TimeSlotButtons
-              slots={availableSlots}
-              selectedKey={selectedSlot ? String(selectedSlot.startAt) : ''}
-              onSelect={setSelectedSlot}
-            />
-          </div>
+          {timePicker}
         </section>
 
         {/* ── 3. 예약자 정보 ── */}

@@ -1388,6 +1388,61 @@ test('opens the exact tour link outside the building and room lists', async ({ p
   expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ buildingId: '8000', roomId: '9201' });
 });
 
+test('does not copy a tour recommendation into a generic button or another room link', async ({ page }) => {
+  const date = seoulDayAfter(9);
+  const path = '/reservations/tour/create';
+  await page.addInitScript(({ date, path }) => {
+    const recommendation = {
+      recommend_type: 'tour_reserve', building_id: 8000, room_id: 9201, date,
+      start_at: date + 'T09:00', end_at: date + 'T10:00',
+    };
+    const messages = [
+      {
+        role: 'assistant', ts: Date.now() - 2000, content: '추천한 방의 방문 시간입니다.',
+        buttons: [{ url: path, label: '추천 방문 시간 확인' }],
+        metadata: { ...recommendation, tour_prefill_verified: true },
+      },
+      {
+        role: 'assistant', ts: Date.now() - 1000, content: '직접 방문 일정을 선택해 주세요.',
+        buttons: [{ url: path, label: '새 방문 예약' }],
+      },
+      {
+        role: 'assistant', ts: Date.now(), content: '다른 방의 시간을 확인해 주세요.',
+        buttons: [{ url: path + '?roomId=9001&date=' + date, label: '다른 방 시간표' }],
+        metadata: recommendation,
+      },
+    ];
+    localStorage.setItem('uniplace_chat_history', JSON.stringify({ guest: { role: 'guest', messages } }));
+  }, { date, path });
+  let submissions = 0;
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url() === origin + '/api/tour-reservations') submissions++;
+  });
+  await page.goto(origin + path);
+  await page.getByRole('button', { name: 'AI 챗봇 열기' }).click();
+  const room = page.getByRole('combobox', { name: '방 선택' });
+  const day = page.getByLabel('날짜', { exact: true });
+  const morning = page.getByRole('button', { name: '09:00~10:00', exact: true });
+  await page.getByRole('button', { name: '추천 방문 시간 확인' }).click();
+  await expect(room).toHaveValue('9201');
+  await expect(morning).toHaveAttribute('aria-pressed', 'true');
+
+  await page.getByRole('button', { name: '새 방문 예약' }).click();
+  await expect(page).toHaveURL(origin + path);
+  await expect(page.getByRole('button', { name: '다음 건물 목록' })).toBeVisible();
+  await expect(room).toBeDisabled();
+  await expect(room).toHaveValue('');
+  await expect(day).toHaveValue(seoulDayAfter(0));
+  await expect(morning).toHaveCount(0);
+
+  await page.getByRole('button', { name: '다른 방 시간표' }).click();
+  await expect(room).toHaveValue('9001');
+  await expect(day).toHaveValue(date);
+  await expect(morning).toHaveAttribute('aria-pressed', 'false');
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ roomId: '9001', date });
+  expect(submissions).toBe(0);
+});
+
 test('serializes concurrent tour booking and cancellation and releases the time for another guest', async ({ request }) => {
   const tourUrl = origin + '/api/tour-reservations';
   const rooms = await request.get(tourUrl + '/rooms', { params: { buildingId: 1 } });
