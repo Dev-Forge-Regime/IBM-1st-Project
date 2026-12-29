@@ -2,7 +2,7 @@
 // 마이페이지 메인 — VIVADE-style Edition
 // Home / Support 디자인 언어 통일: 직사각형, 크림·골드 팔레트, 스크롤 애니메이션
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import styles from './MemberInfo.module.css';
 import FaceLoginModal from '../components/FaceLoginModal';
@@ -33,6 +33,7 @@ import Modal from '../../../shared/components/Modal/Modal';
 import ErrorActionNotice from '../../../shared/components/ErrorActionNotice/ErrorActionNotice';
 import SpaceReservationCreate from '../../reservation/pages/SpaceReservationCreate';
 import SpaceReservationList from '../../reservation/pages/SpaceReservationList';
+import { readSpaceBookingLink, spaceBookingFields } from '../../reservation/utils/spaceBookingLink';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import TourReservationList from '../../reservation/pages/TourReservationList';
 
@@ -1012,13 +1013,51 @@ function RoomServiceTab() {
 }
 
 // ── 공용 시설 탭 ──────────────────────────────────────────────
-function SpaceTab({
-  spaceSubTab,
-  setSpaceSubTab,
-  setSearchParams,
-  aiSpaceInit,
-  clearAiSpaceInit,
-}) {
+function SpaceCreateTab({ onSuccess }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [consumed, setConsumed] = useState(null);
+  const incoming = React.useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('tab') !== TAB.SPACE || params.get('sub') === 'list') return null;
+    const previous = location.state?.spaceRebooking;
+    // Rebooking never inherits an old time, even when a recommendation is in the URL.
+    const values = previous
+      ? { buildingId: previous.buildingId, spaceId: previous.spaceId, people: previous.people }
+      : readSpaceBookingLink(params);
+    return values && { key: location.key, values };
+  }, [location]);
+
+  // Keep the mounted form, but don't restore a consumed link after reset and reload.
+  useEffect(() => {
+    if (!incoming) return;
+    const params = new URLSearchParams(location.search);
+    for (const field of spaceBookingFields) params.delete(field);
+    const state = { ...location.state };
+    delete state.spaceRebooking;
+    setConsumed(incoming);
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash },
+      { replace: true, state });
+  }, [incoming, location, navigate]);
+
+  const prefill = incoming ?? consumed;
+  const values = prefill?.values;
+  return (
+    <SpaceReservationCreate
+      key={prefill?.key}
+      inlineMode
+      initSpaceId={values?.spaceId}
+      initBuildingId={values?.buildingId}
+      initPeople={values?.people}
+      initDate={values?.date}
+      initStartAt={values?.startAt}
+      initEndAt={values?.endAt}
+      onSuccess={onSuccess}
+    />
+  );
+}
+
+function SpaceTab({ spaceSubTab, setSpaceSubTab, setSearchParams }) {
   return (
     <div>
       <div className={styles.sectionHead} style={{ marginBottom: 20 }}>
@@ -1044,34 +1083,21 @@ function SpaceTab({
           onClick={() => {
             setSpaceSubTab('list');
             setSearchParams({ tab: TAB.SPACE, sub: 'list' });
-            if (clearAiSpaceInit) clearAiSpaceInit();
           }}
         >
           내 예약 조회
         </button>
       </div>
       {spaceSubTab === 'create' && (
-        <SpaceReservationCreate
-          inlineMode
-          initSpaceId={aiSpaceInit?.spaceId ?? null}
-          initBuildingId={aiSpaceInit?.buildingId ?? null}
-          initStartAt={aiSpaceInit?.startAt ?? null}
-          initEndAt={aiSpaceInit?.endAt ?? null}
+        <SpaceCreateTab
           onSuccess={() => {
             setSpaceSubTab('list');
             setSearchParams({ tab: TAB.SPACE, sub: 'list' });
-            if (clearAiSpaceInit) clearAiSpaceInit();
           }}
         />
       )}
       {spaceSubTab === 'list' && (
-        <SpaceReservationList
-          inlineMode
-          onGoCreate={() => {
-            setSpaceSubTab('create');
-            setSearchParams({ tab: TAB.SPACE, sub: 'create' });
-          }}
-        />
+        <SpaceReservationList inlineMode />
       )}
     </div>
   );
@@ -1331,8 +1357,6 @@ export default function MemberInfo() {
               spaceSubTab={spaceSubTab}
               setSpaceSubTab={setSpaceSubTab}
               setSearchParams={setSearchParams}
-              aiSpaceInit={null}
-              clearAiSpaceInit={null}
             />
           )}
 

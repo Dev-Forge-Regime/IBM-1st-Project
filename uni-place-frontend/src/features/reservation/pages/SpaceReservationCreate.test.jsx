@@ -14,7 +14,7 @@ vi.mock('../../contract/api/contractApi', () => ({
 vi.mock('../../../app/layouts/components/Header', () => ({ default: () => null }));
 vi.mock('../../../app/layouts/components/Footer', () => ({ default: () => null }));
 vi.mock('../api/reservationApi', () => ({
-  reservationApi: { reservableSpaces: vi.fn(), recommendSpaceSlot: vi.fn(), createSpaceReservation: vi.fn(), spaceReservationByRequestKey: vi.fn() },
+  reservationApi: { reservableSpaces: vi.fn(), reservableSpace: vi.fn(), recommendSpaceSlot: vi.fn(), createSpaceReservation: vi.fn(), spaceReservationByRequestKey: vi.fn() },
 }));
 
 beforeEach(() => {
@@ -317,3 +317,271 @@ it('does not assign a recommendation without a space ID to the first room in the
   expect(await screen.findByRole('button', { name: first.label })).toHaveAttribute('aria-pressed', 'false');
   expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
 });
+
+it('looks up a previous space outside the first page and checks its current capacity', async () => {
+  const [slot] = loadSchedule();
+  reservationApi.reservableSpace.mockResolvedValue({
+    buildingId: 1, spaceId: 71, spaceNm: '연습실', spaceCapacity: 2, availableSlots: [slot],
+  });
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initSpaceId={71}
+    initPeople={4} /></MemoryRouter>);
+  await screen.findByText(/자동 선택: 연습실/);
+  expect(reservationApi.reservableSpace).toHaveBeenCalledWith({ buildingId: 1, spaceId: 71, date: '2027-01-04' });
+  expect(screen.getByLabelText('공용공간 선택')).toHaveValue('71');
+  expect(screen.getByText('최대 2명까지 예약할 수 있습니다.')).toBeVisible();
+  const time = screen.getByRole('button', { name: slot.label });
+  expect(time).toHaveAttribute('aria-pressed', 'false');
+  fireEvent.click(time);
+  const submit = screen.getByRole('button', { name: /예약 확정/ });
+  expect(submit).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(/이용 인원/), { target: { value: '2' } });
+  expect(submit).toBeEnabled();
+  expect(reservationApi.createSpaceReservation).not.toHaveBeenCalled();
+});
+
+it.each(['deleted', 'another building', 'different ID'])('requires a new choice when the original space is %s', async reason => {
+  const [slot] = loadSchedule();
+  if (reason === 'deleted') reservationApi.reservableSpace.mockRejectedValueOnce({ status: 404 });
+  else reservationApi.reservableSpace.mockResolvedValueOnce({
+    buildingId: reason === 'another building' ? 2 : 1, spaceId: reason === 'different ID' ? 52 : 71,
+    spaceNm: '다른 공간', availableSlots: [slot],
+  });
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initSpaceId={71} /></MemoryRouter>);
+  await screen.findByText(/이전 공간을 찾을 수 없습니다/);
+  const choice = screen.getByLabelText('공용공간 선택');
+  expect(choice).toHaveValue('');
+  expect(screen.queryByRole('button', { name: slot.label })).toBeNull();
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  fireEvent.change(choice, { target: { value: '3' } });
+  expect(screen.queryByText(/이전 공간을 찾을 수 없습니다/)).toBeNull();
+  expect(screen.getByRole('button', { name: slot.label })).toHaveAttribute('aria-pressed', 'false');
+});
+
+it('does not silently switch to another contract after the original one has ended', async () => {
+  loadSchedule();
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={9} initSpaceId={71} /></MemoryRouter>);
+  await screen.findByText(/이전 건물의 활성 계약이 없습니다/);
+  expect(reservationApi.reservableSpaces).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'A' }));
+  await screen.findByRole('button', { name: '08~10' });
+  expect(reservationApi.reservableSpace).not.toHaveBeenCalled();
+  expect(screen.queryByText(/이전 건물의 활성 계약이 없습니다/)).toBeNull();
+});
+
+it('resets the inline form to Seoul today without reapplying the linked time', async () => {
+  const [slot] = loadSchedule();
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initSpaceId={3}
+    initPeople={3} initStartAt={slot.startAt} initEndAt={slot.endAt} /></MemoryRouter>);
+  await screen.findByText(/AI 추천 시간 자동 선택/);
+  fireEvent.change(screen.getByLabelText('공용공간 이름 검색'), { target: { value: '연습실' } });
+  vi.setSystemTime(new Date('2027-01-04T15:10:00Z'));
+  fireEvent.click(screen.getByRole('button', { name: '초기화' }));
+  expect(screen.getByRole('button', { name: 'A' })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByLabelText('날짜')).toHaveValue('2027-01-05');
+  expect(screen.getByLabelText('이용 인원')).toHaveValue(1);
+  expect(screen.getByLabelText('공용공간 이름 검색')).toHaveValue('');
+  expect(screen.getByLabelText('공용공간 선택')).toHaveValue('');
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'A' }));
+  expect(await screen.findByRole('button', { name: slot.label })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.queryByText(/AI 추천 시간 자동 선택/)).toBeNull();
+  expect(reservationApi.createSpaceReservation).not.toHaveBeenCalled();
+});
+
+it('blocks reset during submission and retains the request key when a response was lost', async () => {
+  const [slot] = loadSchedule();
+  const submit = Promise.withResolvers();
+  reservationApi.createSpaceReservation.mockReturnValueOnce(submit.promise);
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initSpaceId={3}
+    initPeople={2} initDate="2027-01-05" /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: slot.label }));
+  fireEvent.click(screen.getByRole('button', { name: /예약 확정/ }));
+  const reset = screen.getByRole('button', { name: '초기화' });
+  expect(reset).toBeDisabled();
+  const saved = sessionStorage.getItem('space-reservation-pending:tenant-test');
+  expect(JSON.parse(saved).key).toBe(reservationApi.createSpaceReservation.mock.lastCall[0].idempotencyKey);
+  await act(async () => submit.reject(new Error('Network interrupted')));
+  fireEvent.click(reset);
+  expect(screen.getByRole('heading', { name: '건물 선택' })).toHaveFocus();
+  expect(screen.getByRole('button', { name: '예약 결과 확인' })).toBeEnabled();
+  expect(sessionStorage.getItem('space-reservation-pending:tenant-test')).toBe(saved);
+  expect(reservationApi.createSpaceReservation).toHaveBeenCalledTimes(1);
+});
+
+it.each(['', '공간'])('keeps a later-page selection on date change with search "%s"', async keyword => {
+  const [slot] = loadSchedule();
+  const space = (spaceId, day) => ({
+    spaceId, buildingId: 1, spaceNm: '공간 ' + spaceId, availableSlots: [{
+      ...slot, startAt: day + 'T08:00', endAt: day + 'T10:00',
+    }],
+  });
+  reservationApi.reservableSpaces.mockImplementation(async ({ page, date }) => ({
+    content: page === 1 ? [space(1, date)] : [space(73, date), space(72, date)], totalPages: 2,
+  }));
+  reservationApi.reservableSpace.mockImplementation(async ({ spaceId, date }) => space(spaceId, date));
+  reservationApi.createSpaceReservation.mockResolvedValue({ reservationId: 30 });
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initSpaceId={71}
+    initPeople={3} initDate="2027-01-05" onSuccess={vi.fn()} /></MemoryRouter>);
+  await screen.findByText(/자동 선택: 공간 71/);
+  if (keyword) {
+    fireEvent.change(screen.getByLabelText('공용공간 이름 검색'), { target: { value: keyword } });
+    fireEvent.click(screen.getByRole('button', { name: '검색' }));
+    await screen.findByRole('option', { name: /공간 1 / });
+  }
+  fireEvent.click(screen.getByRole('button', { name: '다음 공간 목록' }));
+  const choice = screen.getByLabelText('공용공간 선택');
+  await waitFor(() => expect(choice).toHaveValue('73'));
+  fireEvent.change(choice, { target: { value: '72' } });
+  fireEvent.click(screen.getByRole('button', { name: slot.label }));
+  fireEvent.change(screen.getByLabelText('날짜'), { target: { value: '2027-01-06' } });
+  const time = await screen.findByRole('button', { name: slot.label });
+  expect(choice).toHaveValue('72');
+  expect(time).toHaveAttribute('aria-pressed', 'false');
+  fireEvent.click(time);
+  fireEvent.click(screen.getByRole('button', { name: /예약 확정/ }));
+  await waitFor(() => expect(reservationApi.createSpaceReservation).toHaveBeenCalledWith(
+    expect.objectContaining({ spaceId: 72, srNoPeople: 3, srStartAt: '2027-01-06T08:00' }), expect.any(AbortSignal),
+  ));
+});
+
+function contractPeriod(contractStart, contractEnd, buildingId = 1) {
+  return { buildingId, buildingNm: '건물 ' + buildingId, contractStatus: 'active', contractStart, contractEnd };
+}
+
+it('opens the earliest covered day for each building and restores that default after reset', async () => {
+  loadSchedule();
+  contractApi.myContracts.mockResolvedValue([
+    contractPeriod('2027-02-01', '2027-02-28'),
+    contractPeriod('2026-12-01', '2027-01-03'),
+    contractPeriod('2027-01-05', '2027-01-07'),
+    contractPeriod('2027-01-01', '2027-01-04', 2),
+  ]);
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initSpaceId={3} /></MemoryRouter>);
+  await screen.findByRole('button', { name: '08~10' });
+  const day = screen.getByLabelText('날짜');
+  expect(day).toHaveValue('2027-01-05');
+  expect(day).toHaveAttribute('min', '2027-01-05');
+  expect(day).toHaveAttribute('max', '2027-02-28');
+  expect(reservationApi.reservableSpaces.mock.calls.map(([query]) => query.date)).toEqual(['2027-01-05']);
+  fireEvent.click(screen.getByRole('button', { name: '건물 2' }));
+  expect(day).toHaveValue('2027-01-04');
+  expect(day).toHaveAttribute('max', '2027-01-04');
+  fireEvent.click(screen.getByRole('button', { name: '초기화' }));
+  fireEvent.click(screen.getByRole('button', { name: '건물 1' }));
+  expect(day).toHaveValue('2027-01-05');
+});
+
+it('leaves a manually selected gap visible and lets the tenant jump to the next contract', async () => {
+  loadSchedule();
+  contractApi.myContracts.mockResolvedValue([
+    contractPeriod('2027-01-15', '2027-01-16'),
+    contractPeriod('2027-01-01', '2027-01-06'),
+    contractPeriod('2027-01-05', '2027-01-09'),
+  ]);
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: '08~10' }));
+  const day = screen.getByLabelText('날짜');
+  fireEvent.change(day, { target: { value: '2027-01-10' } });
+  expect(day).toHaveValue('2027-01-10');
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'AI 시간 추천' })).toBeDisabled();
+  expect(reservationApi.reservableSpaces).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: '2027-01-15 시간표 보기' }));
+  expect(day).toHaveValue('2027-01-15');
+  expect(await screen.findByRole('button', { name: '08~10' })).toHaveAttribute('aria-pressed', 'false');
+  expect(day).toHaveFocus();
+  expect(reservationApi.reservableSpaces.mock.lastCall[0].date).toBe('2027-01-15');
+  expect(reservationApi.createSpaceReservation).not.toHaveBeenCalled();
+});
+
+it('keeps a dated link intact for server validation and offers a covered date after rejection', async () => {
+  const [slot] = loadSchedule();
+  contractApi.myContracts.mockResolvedValue([contractPeriod('2027-01-07', '2027-01-09')]);
+  reservationApi.reservableSpaces.mockRejectedValueOnce({ status: 403, errorCode: 'SPACE_RSV_403_3' });
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initSpaceId={3}
+    initStartAt={slot.startAt} initEndAt={slot.endAt} /></MemoryRouter>);
+  await screen.findByText(/선택한 이용일에 해당 건물의 활성 계약/);
+  expect(screen.getByLabelText('날짜')).toHaveValue('2027-01-05');
+  expect(reservationApi.reservableSpaces.mock.lastCall[0].date).toBe('2027-01-05');
+  fireEvent.click(screen.getByRole('button', { name: '2027-01-07 시간표 보기' }));
+  expect(await screen.findByRole('button', { name: slot.label })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+});
+
+it('drops the selected time while refreshing a contract for the same building', async () => {
+  const [slot] = loadSchedule();
+  const refresh = Promise.withResolvers();
+  contractApi.myContracts.mockResolvedValueOnce([contractPeriod('2027-01-05', '2027-01-06')])
+    .mockReturnValueOnce(refresh.promise);
+  render(<MemoryRouter><SpaceReservationCreate inlineMode initBuildingId={1} initSpaceId={3} /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: slot.label }));
+  const submit = screen.getByRole('button', { name: /예약 확정/ });
+  expect(submit).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: '새로고침' }));
+  expect(submit).toBeDisabled();
+  await act(async () => refresh.resolve([contractPeriod('2027-01-12', '2027-01-31')]));
+  expect(screen.getByLabelText('날짜')).toHaveValue('2027-01-12');
+  expect(reservationApi.reservableSpaces.mock.lastCall[0].date).toBe('2027-01-12');
+  expect(submit).toBeDisabled();
+});
+
+it.each([
+  ['2027-01-09', '2027-01-09'],
+  ['2027-02-30', '2027-01-07'],
+])('validates date-only booking links (%s) without preselecting a time', async (requested, expected) => {
+  const [slot] = loadSchedule();
+  contractApi.myContracts.mockResolvedValue([contractPeriod('2027-01-07', '2027-01-09')]);
+  render(<MemoryRouter initialEntries={['/reservations/space/create?buildingId=1&spaceId=3&date=' + requested]}>
+    <SpaceReservationCreate />
+  </MemoryRouter>);
+  expect(await screen.findByRole('button', { name: slot.label })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByLabelText('날짜')).toHaveValue(expected);
+  expect(reservationApi.reservableSpaces.mock.lastCall[0].date).toBe(expected);
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+});
+
+it.each(['srNoPeople', 'people'])('checks the party size from a %s link before confirming', async field => {
+  const [slot] = loadSchedule();
+  reservationApi.reservableSpaces.mockResolvedValue({ content: [{
+    buildingId: 1, spaceId: 3, spaceNm: '회의실', spaceCapacity: 2, availableSlots: [slot],
+  }] });
+  const url = '/reservations/space/create?buildingId=1&spaceId=3&startAt=2027-01-04T23:00Z&endAt=2027-01-05T01:00Z&' + field + '=5';
+  render(<MemoryRouter initialEntries={[url]}><SpaceReservationCreate /></MemoryRouter>);
+  await screen.findByText(/AI 추천 시간 자동 선택/);
+  expect(screen.getByLabelText(/이용 인원/)).toHaveValue(5);
+  expect(screen.getByText('최대 2명까지 예약할 수 있습니다.')).toBeVisible();
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  expect(reservationApi.createSpaceReservation).not.toHaveBeenCalled();
+});
+
+it('keeps the explicit booking day when the linked time falls on a different Seoul day', async () => {
+  const [slot] = loadSchedule();
+  const url = '/reservations/space/create?buildingId=1&spaceId=3&date=2027-01-06&startAt=2027-01-04T23:00Z&endAt=2027-01-05T01:00Z';
+  render(<MemoryRouter initialEntries={[url]}><SpaceReservationCreate /></MemoryRouter>);
+  expect(await screen.findByRole('button', { name: slot.label })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByLabelText('날짜')).toHaveValue('2027-01-06');
+  expect(reservationApi.reservableSpaces.mock.calls.map(([q]) => q.date)).toEqual(['2027-01-06']);
+  expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+});
+
+it.each(['spaceId=3&spaceId=4', 'spaceId=3&srNoPeople=1&people=7', 'spaceId=3&srNoPeople=0'])(
+  'does not preselect a slot from an ambiguous or invalid booking link (%s)', async query => {
+    loadSchedule();
+    const url = '/reservations/space/create?buildingId=1&startAt=2027-01-05T08:00&endAt=2027-01-05T10:00&' + query;
+    render(<MemoryRouter initialEntries={[url]}><SpaceReservationCreate /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: 'A' })).toHaveAttribute('aria-pressed', 'false');
+    expect(reservationApi.reservableSpaces).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  });
+
+it.each(['startAt=2027-01-04T15:00Z', 'endAt=2027-01-05T10:00'])(
+  'opens the Seoul date of a legacy one-ended link without selecting a time (%s)', async partial => {
+    const [slot] = loadSchedule();
+    render(<MemoryRouter initialEntries={['/reservations/space/create?buildingId=1&spaceId=3&' + partial]}>
+      <SpaceReservationCreate />
+    </MemoryRouter>);
+    expect(await screen.findByRole('button', { name: slot.label })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByLabelText('날짜')).toHaveValue('2027-01-05');
+    expect(reservationApi.reservableSpaces.mock.calls.map(([q]) => q.date)).toEqual(['2027-01-05']);
+    expect(screen.getByRole('button', { name: /예약 확정/ })).toBeDisabled();
+  });

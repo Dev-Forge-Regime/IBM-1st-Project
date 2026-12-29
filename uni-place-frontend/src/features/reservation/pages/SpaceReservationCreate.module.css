@@ -246,6 +246,16 @@
   padding: 7px 12px;
   font-weight: 600;
 }
+.contractDates {
+  display: grid;
+  gap: 3px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #6a5438;
+}
+.contractDates [role='status'] {
+  color: #ac3326;
+}
 .selectedHint {
   margin: 0;
   font-size: 13px;

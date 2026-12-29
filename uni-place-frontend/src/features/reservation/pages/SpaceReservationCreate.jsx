@@ -12,10 +12,13 @@ import BuildingSlotButtons from '../components/BuildingSlotButtons';
 import TimeSlotButtons from '../components/TimeSlotButtons';
 import styles from './SpaceReservationCreate.module.css';
 import { toKoreanMessage } from '../../../app/http/errorMapper';
+import { currentSeoulDate } from '../../../shared/utils/seoulMonth';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import useSpaceReservationSubmission from '../hooks/useSpaceReservationSubmission';
 import useReservationSlotClock, { slotStartTime } from '../hooks/useReservationSlotClock';
 import { slotMinute, slotTimestamp } from '../utils/slotTime';
+import { readSpaceBookingLink } from '../utils/spaceBookingLink';
+import { bookingBuildings, isContractDay } from '../utils/spaceContracts';
 
 const SPACES_PER_PAGE = 50;
 
@@ -27,17 +30,20 @@ const SPACES_PER_PAGE = 50;
 export default function SpaceReservationCreate(props) {
   const auth = useAuth();
   const [params] = useSearchParams();
-  const searchParams = props.inlineMode ? null : params;
-  const initSpaceId = Number(props.initSpaceId ?? searchParams?.get('spaceId')) || null;
-  const initBuildingId = Number(props.initBuildingId ?? searchParams?.get('buildingId')) || null;
-  const initStartAt = props.initStartAt ?? searchParams?.get('startAt');
-  const initEndAt = props.initEndAt ?? searchParams?.get('endAt');
+  const link = props.inlineMode ? null : readSpaceBookingLink(params);
+  const initPeople = props.initPeople ?? link?.people;
+  const initSpaceId = Number(props.initSpaceId ?? link?.spaceId) || null;
+  const initBuildingId = Number(props.initBuildingId ?? link?.buildingId) || null;
+  const requestedDate = props.initDate ?? link?.date;
+  const initDate = isContractDay(requestedDate) ? requestedDate : null;
+  const initStartAt = props.initStartAt ?? link?.startAt;
+  const initEndAt = props.initEndAt ?? link?.endAt;
   const linkKey = JSON.stringify([
-    auth.user?.userId, initBuildingId, initSpaceId, initStartAt, initEndAt, props.initDate, props.initPeople,
+    auth.user?.userId, initBuildingId, initSpaceId, initStartAt, initEndAt, initDate, initPeople,
   ]);
 
   return <SpaceReservationForm key={linkKey} {...props} auth={auth}
-    initBuildingId={initBuildingId} initSpaceId={initSpaceId}
+    initDate={initDate} initPeople={initPeople} initBuildingId={initBuildingId} initSpaceId={initSpaceId}
     initStartAt={initStartAt} initEndAt={initEndAt} />;
 }
 
@@ -63,17 +69,28 @@ function SpaceReservationForm({
     }
   }, [authLoading, user, nav, inlineMode]);
 
-  const [buildings, setBuildings] = useState([]);
+  const today = currentSeoulDate();
+  const [contracts, setContracts] = useState(null);
+  const buildings = useMemo(() => bookingBuildings(contracts, today), [contracts, today]);
   const [bLoading, setBLoading] = useState(false);
   const [bError, setBError] = useState('');
-  const [pickedBuildingId, setPickedBuildingId] = useState(null);
+  const [preferred, setPreferred] = useState({
+    buildingId: initBuildingId, spaceId: initSpaceId, startAt: initStartAt, endAt: initEndAt,
+  });
+  const [pickedBuildingId, setPickedBuildingId] = useState(initBuildingId);
   const selectedBuilding = buildings.find(
-    (building) => building.buildingId === Number(pickedBuildingId ?? initBuildingId)
+    (building) => building.buildingId === Number(pickedBuildingId)
   ) ?? null;
 
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
-  const initialDate = (slotMinute(initStartAt) || slotMinute(initEndAt)).slice(0, 10) || initDate || today;
-  const [date, setDate] = useState(initialDate);
+  const periods = selectedBuilding?.periods;
+  const firstDay = periods?.[0]?.start ?? today;
+  const lastDay = periods?.at(-1)?.end;
+  const initialDate = (slotMinute(initStartAt) || slotMinute(initEndAt)).slice(0, 10) || initDate || null;
+  const [manualDate, setManualDate] = useState(null);
+  const date = manualDate ?? (preferred ? initialDate : null) ?? firstDay;
+  const outsideContract = Boolean(periods && date && !periods.some(p => p.start <= date && date <= p.end));
+  const recoveryDay = outsideContract && (periods.find(p => p.start > date)?.start ?? lastDay);
+  const dateHintId = React.useId();
   const [spacesPage, setSpacesPage] = useState(null);
   const [spaceListPage, setSpaceListPage] = useState(1);
   const [spaceTotalPages, setSpaceTotalPages] = useState(0);
@@ -109,25 +126,14 @@ function SpaceReservationForm({
     setBLoading(true);
     setBError('');
     try {
-      const contracts = await contractApi.myContracts();
-      const byId = new Map();
-      for (const contract of contracts ?? []) {
-        const buildingId = Number(contract.buildingId);
-        if (String(contract.contractStatus ?? '').toLowerCase() !== 'active' ||
-            contract.buildingDeleted || !Number.isInteger(buildingId) || buildingId < 1) continue;
-        byId.set(buildingId, {
-          buildingId,
-          buildingNm: contract.buildingNm || `건물 ${buildingId}`,
-          buildingAddr: contract.buildingAddr,
-        });
-      }
-      setBuildings([...byId.values()].sort((first, second) => second.buildingId - first.buildingId));
-      if (byId.size === 0) {
-        setBError('예약할 수 있는 활성 계약 건물이 없습니다.');
-      }
+      const result = await contractApi.myContracts();
+      if (!Array.isArray(result)) throw new Error('계약 정보를 불러오지 못했습니다.');
+      setContracts(result.filter(c => c?.contractStatus?.toLowerCase() === 'active' && !c.buildingDeleted)
+        .map(({ buildingId, buildingNm, buildingAddr, contractStart, contractEnd }) =>
+          ({ buildingId, buildingNm, buildingAddr, contractStart, contractEnd })));
     } catch (e) {
       setBError(e?.message || '빌딩 조회 실패');
-      setBuildings([]);
+      setContracts(null);
     } finally {
       setBLoading(false);
     }
@@ -139,12 +145,16 @@ function SpaceReservationForm({
   }, [loadBuildings, signedIn]);
 
   const buildingId = selectedBuilding?.buildingId;
+  // Validate linked dates on the server. Avoid fetching known gaps during manual edits.
+  const canLoadTimetable = !bLoading && (!outsideContract || manualDate === null);
+  const targetSpaceId = !spaceKeyword && spaceListPage === 1 &&
+    (!preferred?.buildingId || preferred.buildingId === buildingId) ? preferred?.spaceId : null;
   useEffect(() => {
     let ignore = false;
     setSelectedSlot(null);
     setSpacesPage(null);
     setSpacesError('');
-    if (!buildingId || !date) {
+    if (!buildingId || !date || !canLoadTimetable) {
       setSpacesLoading(false);
       return;
     }
@@ -155,21 +165,23 @@ function SpaceReservationForm({
         ...params, spaceName: spaceKeyword, page: spaceListPage,
         size: SPACES_PER_PAGE, sort: 'spaceId', direct: 'DESC',
       });
-      const content = page?.content ?? [];
-      const suggestedInBuilding = !spaceKeyword && spaceListPage === 1 && initSpaceId &&
-        (!initBuildingId || initBuildingId === params.buildingId);
-      if (ignore || !suggestedInBuilding || content.some(space => space.spaceId === initSpaceId)) {
-        return page;
+      const content = (page?.content ?? []).filter(space =>
+        space.buildingId == null || space.buildingId === buildingId);
+      if (ignore || !targetSpaceId || content.some(space => space.spaceId === targetSpaceId)) {
+        return { ...page, content };
       }
 
       try {
-        const suggested = await reservationApi.reservableSpace({ ...params, spaceId: initSpaceId });
+        const suggested = await reservationApi.reservableSpace({ ...params, spaceId: targetSpaceId });
+        if (suggested?.spaceId !== targetSpaceId || suggested.buildingId !== buildingId) {
+          return { ...page, content };
+        }
         return { ...page, content: [...content, suggested] };
       } catch (error) {
         if (!ignore && error?.status !== 404) {
-          setSpacesError(toKoreanMessage(error, '추천 공간 조회 실패'));
+          setSpacesError(toKoreanMessage(error, '공용공간 조회 실패'));
         }
-        return page;
+        return { ...page, content };
       }
     };
     loadSpaces().then(page => {
@@ -187,16 +199,19 @@ function SpaceReservationForm({
       if (!ignore) setSpacesLoading(false);
     });
     return () => { ignore = true; };
-  }, [buildingId, date, availabilityVersion, initBuildingId, initSpaceId, spaceListPage, spaceKeyword]);
+  }, [buildingId, date, canLoadTimetable, availabilityVersion, targetSpaceId, spaceListPage, spaceKeyword]);
 
+  const missingTarget = Boolean(targetSpaceId && spacesPage &&
+    !spaces.some(space => space.spaceId === targetSpaceId));
   useEffect(() => {
-    if (!spaces.length) return;
-    setSpaceId(current => spaces.some(space => String(space.spaceId) === current)
-      ? current
-      : String(spaces[0].spaceId));
-  }, [spaces]);
+    if (!spacesPage) return;
+    setSpaceId(current => {
+      if (spaces.some(space => String(space.spaceId) === current)) return current;
+      if (missingTarget || !spaces.length) return '';
+      return String(targetSpaceId ?? spaces[0].spaceId);
+    });
+  }, [spaces, spacesPage, targetSpaceId, missingTarget]);
 
-  // currentSpace를 AI 추천 시간 useEffect보다 먼저 선언 (참조 오류 방지)
   const currentSpace = useMemo(
     () => spaces.find((s) => String(s.spaceId) === String(spaceId)),
     [spaces, spaceId]
@@ -213,12 +228,13 @@ function SpaceReservationForm({
   const exceedsCapacity = capacity != null && people > capacity;
   const validPeople = Number.isInteger(people) && people > 0 && !exceedsCapacity;
 
-  const matchingRecommendationDate = Boolean(!spaceKeyword && spaceListPage === 1 && initStartAt && initEndAt &&
-    spacesPage && date === initialDate && (!initBuildingId || Number(buildingId) === initBuildingId));
-  const suggestedSpace = spaces.find(space => space.spaceId === initSpaceId);
+  const matchingRecommendationDate = Boolean(!spaceKeyword && spaceListPage === 1 &&
+    manualDate === null && preferred?.startAt && preferred.endAt && spacesPage && date === initialDate &&
+    (!preferred.buildingId || buildingId === preferred.buildingId));
+  const suggestedSpace = spaces.find(space => space.spaceId === targetSpaceId);
   const suggestedSlot = matchingRecommendationDate && suggestedSpace?.availableSlots?.find(slot =>
     slotStartTime(slot) > slotClock &&
-    slotStartTime(slot) === slotTimestamp(initStartAt) && slotTimestamp(slot.endAt) === slotTimestamp(initEndAt));
+    slotStartTime(slot) === slotTimestamp(preferred.startAt) && slotTimestamp(slot.endAt) === slotTimestamp(preferred.endAt));
   const recommendationUnavailable = matchingRecommendationDate && !suggestedSlot && !selectedSlot;
 
   useEffect(() => {
@@ -236,7 +252,7 @@ function SpaceReservationForm({
       recommendationRequest.current?.abort();
       recommendationRequest.current = null;
     };
-  }, [buildingId, date, spaceId, availabilityVersion, srNoPeople, spaceListPage, spaceKeyword]);
+  }, [buildingId, date, canLoadTimetable, spaceId, availabilityVersion, srNoPeople, spaceListPage, spaceKeyword]);
 
   const recommendSlot = async () => {
     if (!currentSpace || !validPeople || recommendationRequest.current) return;
@@ -293,7 +309,7 @@ function SpaceReservationForm({
     }
   }, [spacesLoading, spacesPage, spacesError, submitError, spaces.length, currentSpace]);
 
-  const booking = !spacesLoading && selectedBuilding && currentSpace && validPeople && availableSlots.includes(selectedSlot)
+  const booking = canLoadTimetable && !spacesLoading && selectedBuilding && currentSpace && validPeople && availableSlots.includes(selectedSlot)
     ? {
         buildingId: Number(buildingId), spaceId: Number(spaceId), srStartAt: selectedSlot.startAt,
         srEndAt: selectedSlot.endAt, srNoPeople: people,
@@ -347,9 +363,30 @@ function SpaceReservationForm({
 
   const selectDate = (nextDate) => {
     if (date === nextDate) return;
-    changeSpacePage(1);
+    // The selected space may be outside the first page of the new timetable.
+    if (currentSpace && !spaceKeyword) {
+      setPreferred({ buildingId, spaceId: currentSpace.spaceId });
+    }
+    changeSpacePage(spaceKeyword ? spaceListPage : 1);
     setSpaceTotalPages(0);
-    setDate(nextDate);
+    setManualDate(nextDate);
+  };
+
+  const resetForm = () => {
+    if (submitLoading) return;
+    setPreferred(null);
+    setPickedBuildingId(null);
+    setSpaceId('');
+    setSpaceSearch('');
+    setSpaceKeyword('');
+    setSpaceListPage(1);
+    setSpaceTotalPages(0);
+    setSpacesPage(null);
+    setSelectedSlot(null);
+    setSrNoPeople('1');
+    setManualDate(null);
+    if (!pending) submission.clearError();
+    document.getElementById(buildingHeadingId)?.focus();
   };
 
   // ── 폼 내용 (공통) ──────────────────────────────────────────
@@ -383,7 +420,7 @@ function SpaceReservationForm({
       )}
       <section className={styles.section}>
         <div className={styles.sectionHead}>
-          <h2 id={buildingHeadingId} className={styles.sectionTitle}>건물 선택</h2>
+          <h2 id={buildingHeadingId} tabIndex={-1} className={styles.sectionTitle}>건물 선택</h2>
           <button
             className={styles.refreshBtn}
             type="button"
@@ -394,11 +431,13 @@ function SpaceReservationForm({
           </button>
         </div>
         {bError && <p role="alert" className={styles.errMsg}>{bError}</p>}
-        {!bLoading && buildings.length === 0 && !bError && (
-          <p className={styles.errMsg}>
-            ⚠ 현재 계약 중인 건물이 없습니다. 공용공간 예약은 활성 계약이 있는
-            건물만 가능합니다.
+        {!bLoading && buildings.length > 0 && initBuildingId && pickedBuildingId === initBuildingId && !selectedBuilding && (
+          <p role="status" className={styles.mutedMsg}>
+            이전 건물의 활성 계약이 없습니다. 예약할 건물을 다시 선택해 주세요.
           </p>
+        )}
+        {!bLoading && contracts && buildings.length === 0 && (
+          <p role="alert" className={styles.errMsg}>예약할 수 있는 활성 계약 건물이 없습니다.</p>
         )}
         <BuildingSlotButtons
           buildings={buildings}
@@ -424,11 +463,31 @@ function SpaceReservationForm({
                 className={styles.input}
                 type="date"
                 value={date}
-                min={today}
+                min={firstDay}
+                max={lastDay}
+                aria-describedby={periods ? dateHintId : undefined}
                 onChange={(e) => selectDate(e.target.value)}
-                disabled={!selectedBuilding}
+                disabled={!selectedBuilding || bLoading}
               />
             </label>
+            {periods && (
+              <div id={dateHintId} className={styles.contractDates}>
+                계약 기간 내 이용일
+                {periods.map(({ start, end }) => (
+                  <span key={start}>{start === end ? start : start + ' ~ ' + end}</span>
+                ))}
+                {outsideContract && <span role="status">선택한 날짜는 계약 기간에 포함되지 않습니다.</span>}
+              </div>
+            )}
+            {recoveryDay && (
+              <button className={styles.refreshBtn} type="button" disabled={bLoading || submitLoading}
+                onClick={() => {
+                  selectDate(recoveryDay);
+                  dateInput.current?.focus();
+                }}>
+                {recoveryDay} 시간표 보기
+              </button>
+            )}
           </div>
           <div className={styles.formGroup}>
             <label className={styles.label}>
@@ -493,13 +552,16 @@ function SpaceReservationForm({
         {spacesError && <p role="alert" className={styles.errMsg}>{spacesError}</p>}
         <div className={styles.formGroup}>
           <label className={styles.label} htmlFor={spaceSelectId}>공용공간 선택</label>
-          {!spaceKeyword && currentSpace &&
-            initSpaceId &&
-            String(currentSpace.spaceId) === String(initSpaceId) && (
-              <p className={styles.autoSelectedBadge}>
-                🛋️ 자동 선택: {currentSpace.spaceNm}
-              </p>
-            )}
+          {missingTarget && !spacesError && !currentSpace && (
+            <p role="status" className={styles.mutedMsg}>
+              이전 공간을 찾을 수 없습니다. 다른 공간을 선택해 주세요.
+            </p>
+          )}
+          {targetSpaceId && currentSpace?.spaceId === targetSpaceId && (
+            <p className={styles.autoSelectedBadge}>
+              🛋️ 자동 선택: {currentSpace.spaceNm}
+            </p>
+          )}
           <select
             id={spaceSelectId}
             className={styles.select}
@@ -611,7 +673,8 @@ function SpaceReservationForm({
         <button
           type="button"
           className={styles.cancelBtn}
-          onClick={() => (inlineMode ? null : nav(-1))}
+          onClick={inlineMode ? resetForm : () => nav(-1)}
+          disabled={inlineMode && submitLoading}
         >
           {inlineMode ? '초기화' : '취소'}
         </button>
@@ -675,7 +738,7 @@ function SpaceReservationForm({
         <button
           className={styles.listLink}
           type="button"
-          onClick={() => nav('/me?tab=space')}
+          onClick={() => nav('/me?tab=space&sub=list')}
         >
           내 예약 목록
         </button>
