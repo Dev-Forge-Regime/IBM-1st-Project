@@ -254,3 +254,49 @@ it('discards a visit time that contradicts the supplied date, even after changin
   expect(await screen.findByRole('button', { name: '09~10' })).toHaveAttribute('aria-pressed', 'false');
   expect(reservationApi.createTourReservation).not.toHaveBeenCalled();
 });
+
+it.each([true, false])('retries a linked timetable without losing visitor details and explains a missing time (inline=%s)', async inlineMode => {
+  loadLinkedTour();
+  reservationApi.reservableTourSlots.mockRejectedValueOnce(new Error('시간표 불러오기 실패'));
+  render(<MemoryRouter><TourReservationCreate inlineMode={inlineMode} initialBuildingId={1} initialRoomId={22}
+    initialSlotStartAt="2027-01-05T10:00" initialSlotEndAt="2027-01-05T11:00" /></MemoryRouter>);
+  const retry = await screen.findByRole('button', { name: '시간표 다시 조회' });
+  expect(screen.getByRole('alert')).toHaveTextContent('시간표 불러오기 실패');
+  expect(screen.queryByText('예약 가능 슬롯 없음')).toBeNull();
+  const visitor = screen.getByPlaceholderText('방문자 이름');
+  fireEvent.change(visitor, { target: { value: '방문자' } });
+  fireEvent.click(retry);
+  const alternative = await screen.findByRole('button', { name: '09~10' });
+  expect(screen.getByRole('status')).toHaveTextContent('추천한 방문 시간은 현재 예약할 수 없습니다.');
+  expect(alternative).toHaveAttribute('aria-pressed', 'false');
+  expect(visitor).toHaveValue('방문자');
+  expect(reservationApi.reservableTourSlots).toHaveBeenCalledTimes(2);
+  expect(reservationApi.reservableTourSlots).toHaveBeenLastCalledWith(
+    { buildingId: 1, roomId: 22, date: '2027-01-05' }, expect.any(AbortSignal),
+  );
+  expect(reservationApi.reservableRooms).toHaveBeenCalledOnce();
+  fireEvent.click(alternative);
+  expect(screen.queryByText(/추천한 방문 시간은/)).toBeNull();
+  expect(reservationApi.createTourReservation).not.toHaveBeenCalled();
+});
+
+it.each([
+  { roomId: 11 },
+  { buildingId: 2 },
+  { availableSlots: [{ label: '09~10', startAt: '2027-01-06T09:00', endAt: '2027-01-06T10:00' }] },
+])('rejects a timetable for a different booking and retries the requested room and day (%o)', async mismatch => {
+  loadLinkedTour();
+  reservationApi.reservableTourSlots.mockResolvedValueOnce({
+    buildingId: 1, roomId: 22,
+    availableSlots: [{ label: '09~10', startAt: '2027-01-05T09:00', endAt: '2027-01-05T10:00' }],
+    ...mismatch,
+  });
+  await act(async () => {
+    render(<MemoryRouter><TourReservationCreate initialBuildingId={1} initialRoomId={22}
+      initialSlotStartAt="2027-01-05T09:00" initialSlotEndAt="2027-01-05T10:00" /></MemoryRouter>);
+  });
+  expect(screen.queryByRole('button', { name: '09~10' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '시간표 다시 조회' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: '09~10' })).toHaveAttribute('aria-pressed', 'true'));
+  expect(reservationApi.createTourReservation).not.toHaveBeenCalled();
+});
