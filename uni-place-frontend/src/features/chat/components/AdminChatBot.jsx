@@ -83,7 +83,6 @@ function extractMarker(text, tag) {
 }
 
 // ── sendMessage 핵심 흐름 ─────────────────────────────────────────────────────
-// Python 서버가 직방·다방·국토부를 직접 호출하므로 단 1회 왕복으로 완결
 async function sendToAdminChatbot(prompt, adminId, history, onLabel) {
   onLabel?.('AI 분석 중…');
   const result = await callAdminChatbot(prompt, adminId, history);
@@ -92,20 +91,37 @@ async function sendToAdminChatbot(prompt, adminId, history, onLabel) {
 }
 
 // ── 가격 리포트 카드 ──────────────────────────────────────────────────────────
+function listingSource(source) {
+  return typeof source === 'string' && source.trim() ? source.trim() : '출처 미확인';
+}
+
+function sampleSource({ source }) {
+  const label = listingSource(source);
+  return /^국토부실거래(?:\([^)]+\))?$/.test(label) ? '국토부 실거래가' : label;
+}
+
 function PriceReportCard({ report }) {
   const [activeTab, setActiveTab] = useState('summary');
   const [imgErrors, setImgErrors] = useState({});
   if (!report || report.__type !== 'price_report') return null;
 
-  const {
-    target_room: tr,
-    market: mkt,
-    recommendation: rec,
-    listings,
-  } = report;
-  const hasListings = Array.isArray(listings) && listings.length > 0;
-  const withImg = hasListings ? listings.filter((l) => l.image_url) : [];
-  const withoutImg = hasListings ? listings.filter((l) => !l.image_url) : [];
+  const { target_room: tr, market: mkt, recommendation: rec } = report;
+  if (!tr || !mkt || !rec || rec.optimal == null) {
+    return <div className={styles.noListings}>시세 분석 자료가 부족합니다.</div>;
+  }
+
+  // 전체 수집 결과 중 일부만 전송되므로 출처는 표시한 자료에 한정한다.
+  const listings = Array.isArray(report.listings)
+    ? report.listings.filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+    : [];
+  const sources = [...new Set(listings.map(sampleSource))];
+  const counts = [
+    ['수집', report.total_collected],
+    ['분석', mkt.sample_count],
+    ['표시', listings.length],
+  ]
+    .filter(([, count]) => Number.isInteger(count) && count >= 0)
+    .map(([label, count]) => `${label} ${count}건`);
 
   const verdictMap = {
     underpriced: {
@@ -135,22 +151,26 @@ function PriceReportCard({ report }) {
   };
   const vInfo = verdictMap[rec?.verdict] || verdictMap.unknown;
 
-  const barRange = mkt.max - mkt.min || 1;
-  const pctOf = (v) =>
-    Math.max(0, Math.min(100, ((v - mkt.min) / barRange) * 100));
+  const current = rec.current_equiv_wan ?? (
+    rec.verdict === 'unknown' || tr.rent_type === 'jeonse' ? null : tr.current_price_wan
+  );
+  const currentLabel = rec.current_equiv_wan != null ? '현재 환산 월세' : '현재 임대료';
+  const min = Math.min(mkt.min, rec.low, current ?? mkt.min);
+  const max = Math.max(mkt.max, rec.high, current ?? mkt.max);
+  const pctOf = (value) => max === min ? 50 : ((value - min) / (max - min)) * 100;
   const recLowPct = pctOf(rec.low);
   const recHighPct = pctOf(rec.high);
-  const curPct = tr.current_price_wan ? pctOf(tr.current_price_wan) : null;
+  const curPct = current != null ? pctOf(current) : null;
   const avgPct = pctOf(mkt.avg);
 
-  const confColor = { high: '#22c55e', medium: '#f59e0b', low: '#ef4444' };
+  const confColor = { high: '#146645', medium: '#965600', low: '#b42430' };
   const confText = { high: '높음 ●●●', medium: '보통 ●●○', low: '낮음 ●○○' };
   const rtLabel = { monthly_rent: '월세', jeonse: '전세', all: '임대' };
 
   const tabs = [
     ['summary', '📊 요약'],
     ['table', '📋 근거표'],
-    ['listings', `🏘 유사매물 ${listings?.length || 0}건`],
+    ['listings', `🏘 비교 자료 ${listings.length}건`],
   ];
 
   return (
@@ -195,7 +215,7 @@ function PriceReportCard({ report }) {
       {activeTab === 'summary' && (
         <div className={styles.priceBody}>
           <div className={styles.recBanner}>
-            <div className={styles.recBannerLabel}>추천 임대료</div>
+            <div className={styles.recBannerLabel}>추천 월 임대료</div>
             <div className={styles.recBannerPrice}>
               <span className={styles.recLow}>{rec.low}만</span>
               <span className={styles.recRange}> ~ </span>
@@ -209,14 +229,14 @@ function PriceReportCard({ report }) {
               className={styles.recConfidence}
               style={{ color: confColor[rec.confidence] }}
             >
-              신뢰도 {confText[rec.confidence]} ({mkt.sample_count}건)
+              신뢰도 {confText[rec.confidence] || '미확인'}
             </div>
           </div>
 
           <div className={styles.rangeBarWrap}>
             <div className={styles.rangeBarLabels}>
-              <span>최저 {mkt.min}만</span>
-              <span>최고 {mkt.max}만</span>
+              <span>{min}만원</span>
+              <span>{max}만원</span>
             </div>
             <div className={styles.rangeBar}>
               <div
@@ -232,9 +252,6 @@ function PriceReportCard({ report }) {
                   style={{ left: `${curPct}%` }}
                 >
                   <div className={styles.rangeBarCurrentPin} />
-                  <div className={styles.rangeBarCurrentLabel}>
-                    {tr.current_price_wan}만
-                  </div>
                 </div>
               )}
               <div
@@ -242,7 +259,6 @@ function PriceReportCard({ report }) {
                 style={{ left: `${avgPct}%` }}
               >
                 <div className={styles.rangeBarAvgPin} />
-                <div className={styles.rangeBarAvgLabel}>평균</div>
               </div>
             </div>
             <div className={styles.rangeBarLegend}>
@@ -250,23 +266,25 @@ function PriceReportCard({ report }) {
                 <span className={styles.legendRec} />
                 추천구간
               </span>
-              <span>
-                <span className={styles.legendCur} />
-                현재가
-              </span>
+              {current != null && (
+                <span>
+                  <span className={styles.legendCur} />
+                  현재가 <span>{current}만</span>
+                </span>
+              )}
               <span>
                 <span className={styles.legendAvg} />
-                평균
+                평균 {mkt.avg}만
               </span>
             </div>
           </div>
 
-          {tr.current_price_wan && (
+          {current != null && (
             <div className={styles.compareRow}>
               <div className={styles.compareBox}>
-                <div className={styles.compareLabel}>현재 임대료</div>
+                <div className={styles.compareLabel}>{currentLabel}</div>
                 <div className={styles.compareValue}>
-                  {tr.current_price_wan}
+                  {current}
                   <span>만원</span>
                 </div>
               </div>
@@ -301,8 +319,8 @@ function PriceReportCard({ report }) {
             </div>
           )}
           <div className={styles.sampleNote}>
-            반경 {report.search_params?.radius_km}km · 총{' '}
-            {report.total_collected}건 수집 (직방·다방)
+            <div>{counts.join(' · ')}</div>
+            {sources.length > 0 && <div>표시 자료 출처 · {sources.join(', ')}</div>}
           </div>
         </div>
       )}
@@ -314,7 +332,7 @@ function PriceReportCard({ report }) {
             <thead>
               <tr>
                 <th>항목</th>
-                <th>금액(만원)</th>
+                <th>월액(만원)</th>
                 <th>해석</th>
               </tr>
             </thead>
@@ -329,14 +347,14 @@ function PriceReportCard({ report }) {
                 [
                   rec.low,
                   '추천 하한',
-                  'IQR 기반 하한',
+                  '추천가 하한',
                   styles.trRec,
                   '#60a5fa',
                 ],
                 [
                   rec.optimal,
                   '추천 최적',
-                  '이상치 제거 평균',
+                  '보정 추천가',
                   styles.trRec,
                   '#34d399',
                   true,
@@ -344,7 +362,7 @@ function PriceReportCard({ report }) {
                 [
                   rec.high,
                   '추천 상한',
-                  'IQR 기반 상한',
+                  '추천가 상한',
                   styles.trRec,
                   '#60a5fa',
                 ],
@@ -360,11 +378,11 @@ function PriceReportCard({ report }) {
                   <td className={styles.tdDesc}>{desc}</td>
                 </tr>
               ))}
-              {tr.current_price_wan && (
+              {current != null && (
                 <tr style={{ background: 'rgba(245,158,11,.08)' }}>
-                  <td>현재 설정가</td>
+                  <td>{currentLabel}</td>
                   <td className={styles.tdNum} style={{ color: vInfo.color }}>
-                    {tr.current_price_wan}
+                    {current}
                   </td>
                   <td className={styles.tdDesc} style={{ color: vInfo.color }}>
                     {vInfo.label}
@@ -388,53 +406,21 @@ function PriceReportCard({ report }) {
         </div>
       )}
 
-      {/* ── 유사매물 탭 ── */}
       {activeTab === 'listings' && (
         <div className={styles.priceBody}>
-          {!hasListings ? (
-            <div className={styles.noListings}>수집된 매물이 없습니다.</div>
+          {listings.length === 0 ? (
+            <div className={styles.noListings}>표시할 비교 자료가 없습니다.</div>
           ) : (
-            <>
-              {withImg.length > 0 && (
-                <>
-                  <div className={styles.listingsSectionLabel}>
-                    📷 사진 매물
-                  </div>
-                  <div className={styles.listingsGrid}>
-                    {withImg.map((item, idx) => (
-                      <ListingCard
-                        key={`img-${idx}`}
-                        item={item}
-                        imgError={imgErrors[`img-${idx}`]}
-                        onImgError={() =>
-                          setImgErrors((p) => ({ ...p, [`img-${idx}`]: true }))
-                        }
-                      />
-                    ))}
-                  </div>
-                </>
-              )}
-              {withoutImg.length > 0 && (
-                <>
-                  <div
-                    className={styles.listingsSectionLabel}
-                    style={{ marginTop: 12 }}
-                  >
-                    📋 실거래가 데이터
-                  </div>
-                  <div className={styles.listingsGrid}>
-                    {withoutImg.map((item, idx) => (
-                      <ListingCard
-                        key={`nimg-${idx}`}
-                        item={item}
-                        imgError={true}
-                        onImgError={() => {}}
-                      />
-                    ))}
-                  </div>
-                </>
-              )}
-            </>
+            <div className={styles.listingsGrid}>
+              {listings.map((item, idx) => (
+                <ListingCard
+                  key={idx}
+                  item={item}
+                  imgError={imgErrors[idx]}
+                  onImgError={() => setImgErrors((prev) => ({ ...prev, [idx]: true }))}
+                />
+              ))}
+            </div>
           )}
         </div>
       )}
@@ -442,26 +428,32 @@ function PriceReportCard({ report }) {
   );
 }
 
+function listingAmount(value) {
+  return value == null || value === '' ? '미확인' : `${value}만`;
+}
+
 function ListingCard({ item, imgError, onImgError }) {
+  const month = String(item.deal_month ?? '');
+  const hasMonth = /^\d{4}(0[1-9]|1[0-2])$/.test(month);
+  const hasImage = item.image_url && !imgError;
+  const linked = /^https?:\/\//i.test(item.listing_url);
+  const Card = linked ? 'a' : 'div';
   return (
-    <div
+    <Card
       className={styles.listingCard}
-      onClick={() =>
-        item.listing_url && window.open(item.listing_url, '_blank')
-      }
+      {...(linked && { href: item.listing_url, target: '_blank', rel: 'noopener noreferrer' })}
     >
-      <div className={styles.listingImg}>
-        {item.image_url && !imgError ? (
-          <img
-            src={item.image_url}
-            alt="매물"
-            onError={onImgError}
-            loading="lazy"
-          />
-        ) : (
-          <div className={styles.listingImgPlaceholder}>🏠</div>
-        )}
-        <span className={styles.listingSource}>{item.source}</span>
+      {hasImage && (
+        <img
+          className={styles.listingImg}
+          src={item.image_url}
+          alt="매물"
+          onError={onImgError}
+          loading="lazy"
+        />
+      )}
+      <div className={styles.listingDetails}>
+        <span className={styles.listingSource}>{listingSource(item.source)}</span>
         {item.distance_m != null && (
           <span className={styles.listingDist}>
             {item.distance_m < 1000
@@ -473,8 +465,8 @@ function ListingCard({ item, imgError, onImgError }) {
       <div className={styles.listingInfo}>
         <div className={styles.listingPrice}>
           {item.rent_type === 'jeonse'
-            ? `전세 ${item.deposit_wan}만`
-            : `월 ${item.monthly_rent_wan}만 / 보증 ${item.deposit_wan}만`}
+            ? `전세 ${listingAmount(item.deposit_wan)}`
+            : `월 ${listingAmount(item.monthly_rent_wan)} / 보증 ${listingAmount(item.deposit_wan)}`}
         </div>
         <div className={styles.listingMeta}>
           {item.size_pyeong && `${item.size_pyeong}평`}
@@ -497,13 +489,13 @@ function ListingCard({ item, imgError, onImgError }) {
             )}
           </div>
         )}
-        <div className={styles.listingMonth}>
-          {item.is_realtime
-            ? '현재 매물'
-            : `${item.deal_month?.slice(0, 4)}.${item.deal_month?.slice(4)} 실거래`}
-        </div>
+        {item.is_realtime === true ? (
+          <div className={styles.listingMonth}>현재 매물</div>
+        ) : hasMonth && (
+          <div className={styles.listingMonth}>{month.slice(0, 4)}.{month.slice(4)} 실거래</div>
+        )}
       </div>
-    </div>
+    </Card>
   );
 }
 
@@ -1129,7 +1121,7 @@ function AdminChatSession({ user, adminId }) {
               </button>
             </div>
             <p className={styles.footerNote}>
-              🔒 관리자 전용 · DB 전체 접근 · 직방·다방 시세 분석
+              🔒 관리자 전용 · 운영 통계 및 임대 시세 분석
             </p>
           </div>
         </div>
