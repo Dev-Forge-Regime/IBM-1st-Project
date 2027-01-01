@@ -10,23 +10,37 @@ export function roomCosts(room) {
   };
 }
 
+// Match formatMoney's 20 decimal places. Keep sums, limits and differences exact.
+const scale = 20;
+
 export function roomAmount(value) {
   if (typeof value === 'number' && (value < 0 || value > Number.MAX_SAFE_INTEGER)) return null;
   if (typeof value !== 'number' && typeof value !== 'string') return null;
   const amount = String(value);
-  return /^\d+(?:\.\d{1,20})?$/.test(amount) && Number.isFinite(Number(amount)) ? amount : null;
+  if (!/^\d+(?:\.\d+)?$/.test(amount) || !Number.isFinite(Number(amount))) return null;
+  const [whole, fraction = ''] = amount.split('.');
+  if (fraction.length > scale) return null;
+  return BigInt(whole + fraction.padEnd(scale, '0'));
 }
 
-// Align the decimal places before adding, including amounts sent as exact strings.
-function monthlyFixed(costs, rent, fee) {
-  if (costs.currency !== 'KRW' || costs.unit !== 'major' || rent == null || fee == null) return '미정';
-  const [base, fraction = ''] = rent.split('.');
-  const [extra, extraFraction = ''] = fee.split('.');
-  const scale = Math.max(fraction.length, extraFraction.length);
-  const total = BigInt(base + fraction.padEnd(scale, '0')) + BigInt(extra + extraFraction.padEnd(scale, '0'));
-  const digits = String(total).padStart(scale + 1, '0');
-  const amount = scale ? `${digits.slice(0, -scale)}.${digits.slice(-scale)}` : digits;
-  return formatMoney(amount, 'KRW', '미정');
+function amountText(amount) {
+  if (amount == null) return null;
+  const digits = String(amount).padStart(scale + 1, '0');
+  const fraction = digits.slice(-scale).replace(/0+$/, '');
+  return digits.slice(0, -scale) + (fraction ? '.' + fraction : '');
+}
+
+export function monthlyGaps(amounts) {
+  const values = amounts.map(roomAmount);
+  const known = values.filter(value => value != null);
+  if (known.length < 2) return [];
+  const minimum = known.reduce((a, b) => a < b ? a : b);
+  const tied = known.filter(value => value === minimum).length > 1;
+  return values.map(value => {
+    if (value == null) return null;
+    if (value === minimum) return tied ? '공동 최저' : '최저';
+    return '+' + formatMoney(amountText(value - minimum));
+  });
 }
 
 export function rentPriceLabel(rentType) {
@@ -40,11 +54,14 @@ export function formatRoomCosts(room) {
   const fee = roomAmount(costs.managementFee);
   const currency = costs.unit == null || costs.unit === 'major' ? costs.currency ?? null : null;
   const monthly = room.rentType === 'monthly_rent';
+  const total = monthly && currency === 'KRW' && costs.unit === 'major' && rent != null && fee != null
+    ? amountText(rent + fee) : null;
   return {
     rentLabel: rentPriceLabel(room.rentType),
-    monthlyFixed: monthly ? monthlyFixed(costs, rent, fee) : null,
-    rent: formatMoney(rent, currency, '미정'),
-    managementFee: formatMoney(fee, currency, '미정'),
-    deposit: formatMoney(roomAmount(costs.refundableDeposit), currency, '미정'),
+    monthlyFixed: monthly ? formatMoney(total, 'KRW', '미정') : null,
+    comparableMonthly: room.roomSt === 'available' ? total : null,
+    rent: formatMoney(amountText(rent), currency, '미정'),
+    managementFee: formatMoney(amountText(fee), currency, '미정'),
+    deposit: formatMoney(amountText(roomAmount(costs.refundableDeposit)), currency, '미정'),
   };
 }

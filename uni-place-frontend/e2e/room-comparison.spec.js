@@ -49,6 +49,35 @@ for (const width of [390, 1280]) {
   });
 }
 
+for (const width of [390, 1280]) {
+  test(`recalculates monthly differences on removal and only ranks available rooms at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    const rooms = await mockRooms(page);
+    Object.assign(rooms[0].rentalCosts, { managementFee: 50000, refundableDeposit: 0 });
+    Object.assign(rooms[1].rentalCosts, { rent: 530000, managementFee: 0, refundableDeposit: 10000000 });
+    Object.assign(rooms[2].rentalCosts, { rent: 490000, managementFee: 40000 });
+    await page.goto(`${origin}/rooms`);
+    for (const no of [101, 102, 103]) await choose(page, no).click();
+    const open = page.getByRole('button', { name: '비교표 보기' });
+    await open.click();
+    const dialog = page.getByRole('dialog', { name: '방 비교' });
+    const costs = dialog.getByRole('row', { name: /^월 고정비 / });
+    await expect(costs.getByText('공동 최저')).toHaveCount(2);
+    await expect(costs.getByText('+20,000원')).toBeVisible();
+    await dialog.getByRole('checkbox').check();
+    await dialog.getByRole('button', { name: '가람 102호 제외' }).click();
+    await expect(costs.getByText('최저', { exact: true })).toBeVisible();
+    await expect(costs.getByText('+20,000원')).toBeVisible();
+    await page.keyboard.press('Escape');
+    rooms[2].roomSt = 'contracted';
+    await open.click();
+    await expect(dialog.getByText('계약 중')).toBeVisible();
+    await expect(costs.getByRole('cell')).toHaveText(['550,000원', '530,000원']);
+    await expect(dialog.getByText(/차액은/)).toHaveCount(0);
+    expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
+  });
+}
+
 test('restores selections and the active search after a detail visit and refresh', async ({ page }) => {
   const rooms = await mockRooms(page);
   await page.goto(`${origin}/rooms?maxRentPrice=600000`);

@@ -4,14 +4,17 @@ import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import { propertyApi } from '../api/propertyApi';
 import { comparisonLimit } from '../hooks/useRoomSelection';
 import { budgetIssues } from '../utils/roomBudget';
-import { formatRoomCosts } from '../utils/roomCosts';
+import { formatRoomCosts, monthlyGaps } from '../utils/roomCosts';
 import { rentTypeLabel, roomTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
 import styles from './RoomList.module.css';
+
+const monthlyRow = ['월 고정비', (room, costs) =>
+  costs.monthlyFixed ?? (room.rentType === 'stay' ? '해당 없음' : '미정')];
 
 const rows = [
   ['입주 상태', room => statusLabel[room.roomSt] ?? '미정'],
   ['임대 유형', room => rentTypeLabel[room.rentType] ?? '미정'],
-  ['월 고정비', (room, costs) => costs.monthlyFixed ?? (room.rentType === 'stay' ? '해당 없음' : '미정')],
+  monthlyRow,
   ['임대료', (_, costs) => costs.rent],
   ['관리비', (_, costs) => costs.managementFee],
   ['보증금', (_, costs) => costs.deposit],
@@ -48,7 +51,10 @@ async function loadColumn(id, signal, budget) {
     if (room?.roomId !== id) return { id, error: '정보 확인 실패' };
     const costs = formatRoomCosts(room);
     const issues = budget && Object.keys(budget).length ? budgetIssues(room, budget) : null;
-    return { id, name: roomName(room), issues, values: rows.map(([, read]) => read(room, costs)) };
+    return {
+      id, name: roomName(room), issues, comparableMonthly: costs.comparableMonthly,
+      values: rows.map(([, read]) => read(room, costs)),
+    };
   } catch (error) {
     return { id, error: [403, 404, 410].includes(error.status) ? '조회 불가' : '불러오기 실패' };
   }
@@ -79,6 +85,7 @@ function ComparisonDialog({ selection, onClose, budget }) {
   const ready = ids.filter(id => columns[id]?.values);
   const loading = ids.some(id => !columns[id]);
   const canCompare = !loading && ready.length >= 2;
+  const gaps = canCompare ? monthlyGaps(ids.map(id => columns[id]?.comparableMonthly)) : [];
   const visibleRows = rows.map(([label], index) => ({
     label, index, different: new Set(ready.map(id => columns[id].values[index])).size > 1,
   })).filter(row => !differences || !canCompare || row.different);
@@ -125,7 +132,14 @@ function ComparisonDialog({ selection, onClose, budget }) {
             {visibleRows.map(({ label, index, different }) => (
               <tr key={label} className={different ? styles.differentRow : undefined}>
                 <th scope="row">{label}</th>
-                {ids.map(id => <td key={id}>{columns[id]?.values?.[index] ?? '—'}</td>)}
+                {ids.map((id, position) => (
+                  <td key={id}>
+                    {columns[id]?.values?.[index] ?? '—'}
+                    {rows[index] === monthlyRow && gaps[position] && (
+                      <small className={styles.monthlyGap}>{gaps[position]}</small>
+                    )}
+                  </td>
+                ))}
               </tr>
             ))}
             {!visibleRows.length && (
@@ -137,6 +151,7 @@ function ComparisonDialog({ selection, onClose, budget }) {
       <p>
         {ids.length > 1 && <span className={styles.scrollHint}>옆으로 밀어 다른 방을 확인하세요. </span>}
         월 고정비는 월세와 관리비의 합계이며 보증금은 별도입니다. 단기 이용료는 월 단위로 환산하지 않습니다.
+        {gaps.length > 0 && ' 차액은 입주 가능하고 월 고정비가 확인된 방 중 최저 금액을 기준으로 합니다. '}
         방 이름을 누르면 상세 정보가 새 탭에서 열립니다.
       </p>
     </dialog>

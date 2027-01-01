@@ -36,6 +36,15 @@ describe('room budgets', () => {
     })).toEqual(['월세 미달', '관리비 초과']);
   });
 
+  it('checks decimal strings against both limits without rounding to the nearest number', () => {
+    const limits = { maxRentPrice: 500000, minManageFee: 10000.01, maxDeposit: 10000000000 };
+    expect(budgetIssues({ rentType: 'monthly_rent', rentPrice: '500000.000000000001',
+      manageFee: '10000.009999999999999', deposit: '10000000000.00000001' }, limits))
+      .toEqual(['월세 초과', '관리비 미달', '보증금 초과']);
+    expect(budgetIssues({ rentPrice: '500000.00', manageFee: '10000.010', deposit: '10000000000' }, limits))
+      .toEqual([]);
+  });
+
   it('requires a known amount in won only for the selected components', () => {
     expect(budgetIssues({ rentType: 'monthly_rent', currency: 'USD', rentPrice: 500 }, { maxRentPrice: 500000 })).toEqual(['월세 확인 필요']);
     for (const override of [{ currency: 'USD' }, { unit: 'minor' }, { managementFee: null },

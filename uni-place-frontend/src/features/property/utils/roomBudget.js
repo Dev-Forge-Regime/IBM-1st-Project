@@ -41,9 +41,9 @@ export function budgetIssues(room, budget) {
     const value = roomAmount(costs[cost]);
     if (costs.currency !== 'KRW' || costs.unit !== 'major' || value == null) {
       issues.push(`${label} 확인 필요`);
-    } else if (value > budget[max]) {
+    } else if (budget[max] != null && value > roomAmount(budget[max])) {
       issues.push(`${label} 초과`);
-    } else if (value < budget[min]) {
+    } else if (budget[min] != null && value < roomAmount(budget[min])) {
       issues.push(`${label} 미달`);
     }
   }

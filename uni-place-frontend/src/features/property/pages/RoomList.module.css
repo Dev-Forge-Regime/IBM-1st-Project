@@ -833,6 +833,13 @@
 .comparison thead th:first-child { z-index: 2; }
 .comparison .differentRow th { box-shadow: inset 3px 0 #ad782f; }
 .differentRow td { background: #fffaf1; font-weight: 600; }
+.monthlyGap {
+  display: block;
+  margin-top: 3px;
+  color: #286344;
+  font-size: 13px;
+  font-weight: 600;
+}
 .comparison td.sameValues { text-align: center; white-space: normal; padding: 40px 14px; }
 .comparison thead span { display: block; font-size: 13px; }
 .comparison a { display: block; white-space: normal; min-width: 108px; overflow-wrap: anywhere; color: #654112; text-decoration: underline; }
