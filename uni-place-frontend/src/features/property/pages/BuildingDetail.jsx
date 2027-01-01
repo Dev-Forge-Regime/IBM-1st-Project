@@ -3,6 +3,8 @@ import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
+import { formatRoomCosts } from '../utils/roomCosts';
+import RoomCostSummary from './RoomCostSummary';
 import { propertyApi } from '../api/propertyApi';
 import styles from './BuildingDetail.module.css';
 import { toApiImageUrl } from '../../../shared/utils/imageUrl';
@@ -298,9 +300,7 @@ function RoomMiniCard({ room, onDetail }) {
         <p className={styles.roomMiniType}>
           {rentTypeLabel[room.rentType] || room.rentType} · {room.roomSize}㎡
         </p>
-        <p className={styles.roomMiniPrice}>
-          월 {Number(room.rentPrice).toLocaleString()}원
-        </p>
+        <RoomCostSummary costs={formatRoomCosts(room)} />
       </div>
     </article>
   );
@@ -370,15 +370,6 @@ export default function BuildingDetail() {
     document.addEventListener('click', close);
     return () => document.removeEventListener('click', close);
   }, [findMenuOpen]);
-
-  const scrollToTab = (tab) => {
-    setActiveTab(tab);
-    setTimeout(() => {
-      document
-        .querySelector('[data-tabbar]')
-        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 50);
-  };
 
   if (loading) {
     return (

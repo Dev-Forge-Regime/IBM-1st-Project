@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
+import RoomCostSummary from './RoomCostSummary';
 import { propertyApi } from '../api/propertyApi';
 import { useAuth } from '../../user/hooks/useAuth';
 import { adminApi } from '../../admin/api/adminApi';
@@ -421,12 +422,7 @@ function RoomPage({ roomId, user }) {
               <div className={styles.priceType}>
                 {rentTypeLabel[room.rentType] || room.rentType}
               </div>
-              <div className={styles.priceMain}>
-                월 <strong>{costs.rent}</strong>
-              </div>
-              <div className={styles.priceSub}>
-                보증금 {costs.deposit} · 관리비 {costs.managementFee}
-              </div>
+              <RoomCostSummary costs={costs} expanded />
             </div>
 
             <CompareToggle room={room} selection={selection} />
@@ -837,7 +833,8 @@ function RoomPage({ roomId, user }) {
               <strong>{room.roomNo}호</strong>를 계약하시겠습니까?
               <br />
               <span style={{ fontSize: '12px', color: '#9a8c70' }}>
-                보증금 {costs.deposit} · 월세 {costs.rent} · 관리비 {costs.managementFee}
+                {costs.monthlyFixed != null && <>월 고정비 {costs.monthlyFixed}<br /></>}
+                {costs.rentLabel} {costs.rent} · 관리비 {costs.managementFee} · 보증금 {costs.deposit}
               </span>
             </p>
             <div

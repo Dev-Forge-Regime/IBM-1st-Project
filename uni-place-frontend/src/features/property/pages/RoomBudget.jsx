@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { formatMoney } from '../../../shared/utils/formatMoney';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
+import RoomCostSummary from './RoomCostSummary';
 import { propertyApi } from '../api/propertyApi';
 import { budgetFields, budgetIssues, parseBudget } from '../utils/roomBudget';
 import { matchesPreferences } from '../utils/roomPreferences';
@@ -92,9 +93,7 @@ function Suggestions({ budget, selection, preferences, unavailable }) {
                 {formatBuildingDisplay(room)} {room.roomNo}호
               </Link>
               <span>{roomTypeLabel[room.roomType] ?? '유형 미정'} · {withUnit(room.roomSize, '㎡')} · {withUnit(room.floor, '층')}</span>
-              <strong>월세 {room.costs.rent}</strong>
-              <span>관리비 {room.costs.managementFee}</span>
-              <span>보증금 {room.costs.deposit}</span>
+              <RoomCostSummary costs={room.costs} />
               <CompareToggle room={room} selection={selection} />
             </li>
           ))}
@@ -147,7 +146,7 @@ export default function RoomBudget({ values, budget, error, onChange, selection,
             </fieldset>
           ))}
           <div className={styles.actions}>
-            <span>금액이 미정인 방은 해당 조건을 설정하면 제외됩니다.</span>
+            <span>월세와 관리비 한도는 각각 적용합니다. 설정한 항목의 금액이 미정인 방은 제외됩니다.</span>
             <button type="button" onClick={() => { setWarning(null); setEditing(false); onChange({}); }}>예산 초기화</button>
             <button className={styles.apply} type="submit">예산 적용</button>
           </div>

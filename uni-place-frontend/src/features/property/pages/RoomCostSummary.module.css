@@ -1,0 +1,40 @@
+.summary,
+.expanded {
+  display: grid;
+  gap: 4px;
+  color: #655c50;
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.total {
+  color: #574122;
+  font-weight: 600;
+}
+
+.total b {
+  display: inline-block;
+  max-width: 100%;
+  margin-left: 3px;
+  color: #251f17;
+  font-size: 17px;
+  letter-spacing: -0.025em;
+}
+
+.expanded .total b {
+  font-size: 24px;
+}
+
+.items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 5px;
+}
+
+.deposit {
+  margin-top: 2px;
+  border-top: 1px solid #e9e2d8;
+  padding-top: 5px;
+}

@@ -392,26 +392,8 @@
   letter-spacing: -0.01em;
   font-family: var(--font-display, 'Syne', sans-serif);
 }
-.priceRow {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-.priceDeposit {
-  font-size: 12px;
-  color: #9a9080;
-}
-.priceSep {
-  font-size: 11px;
-  color: #d8d2c8;
-}
-.priceRent {
-  font-size: 15px;
-  font-weight: 700;
-  color: #1a1a1a;
-}
 .cardMeta {
+  margin-top: 10px;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;

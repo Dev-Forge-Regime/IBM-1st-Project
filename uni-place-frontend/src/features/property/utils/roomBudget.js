@@ -1,4 +1,4 @@
-import { roomCosts } from './roomCosts';
+import { roomAmount, roomCosts } from './roomCosts';
 
 export const budgetFields = [
   { label: '월세', cost: 'rent', min: 'minRentPrice', max: 'maxRentPrice' },
@@ -36,10 +36,8 @@ export function budgetIssues(room, budget) {
   const issues = [];
   for (const { label, cost, min, max } of budgetFields) {
     if (budget[min] == null && budget[max] == null) continue;
-    const value = costs[cost];
-    const amount = typeof value === 'number' || typeof value === 'string' ? String(value) : '';
-    if (costs.currency !== 'KRW' || costs.unit !== 'major' ||
-        !/^\d+(?:\.\d+)?$/.test(amount) || !Number.isFinite(Number(amount))) {
+    const value = roomAmount(costs[cost]);
+    if (costs.currency !== 'KRW' || costs.unit !== 'major' || value == null) {
       issues.push(`${label} 확인 필요`);
     } else if (value > budget[max]) {
       issues.push(`${label} 초과`);

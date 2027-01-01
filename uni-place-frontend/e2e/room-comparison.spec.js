@@ -32,10 +32,12 @@ for (const width of [390, 1280]) {
     await page.getByRole('button', { name: '비교표 보기' }).click();
     const dialog = page.getByRole('dialog', { name: '방 비교' });
     await expect(dialog.getByRole('row', { name: /관리비/ }).getByRole('cell')).toHaveText(['0원', '미정', '미정']);
+    await expect(dialog.getByRole('row', { name: /^월 고정비 / }).getByRole('cell'))
+      .toHaveText(['500,000원', '미정', '미정']);
     await expect(dialog.getByRole('link').first()).toHaveAttribute('href', '/rooms/1');
     const differences = dialog.getByRole('checkbox', { name: '차이점만 보기' });
     await differences.check();
-    await expect(dialog.getByRole('rowheader')).toHaveText(['관리비']);
+    await expect(dialog.getByRole('rowheader')).toHaveText(['월 고정비', '관리비']);
     await dialog.getByRole('button', { name: '가람 101호 제외' }).click();
     await expect(dialog.getByText('확인한 방의 비교 항목이 모두 같습니다.')).toBeVisible();
     await differences.uncheck();
@@ -59,11 +61,14 @@ test('restores selections and the active search after a detail visit and refresh
   await page.reload();
   await expect(choose(page, 102)).toHaveAttribute('aria-pressed', 'true');
   rooms[1].rentalCosts.rent = 510000;
+  rooms[1].rentalCosts.managementFee = 35000;
   rooms[1].roomSt = 'contracted';
   rooms[1].roomType = 'two_room';
   await page.getByRole('button', { name: '비교표 보기' }).click();
   const dialog = page.getByRole('dialog', { name: '방 비교' });
-  await expect(dialog.getByRole('row', { name: /^월세 / }).getByRole('cell')).toHaveText(['500,000원', '510,000원']);
+  await expect(dialog.getByRole('row', { name: /^임대료 / }).getByRole('cell')).toHaveText(['500,000원', '510,000원']);
+  await expect(dialog.getByRole('row', { name: /^월 고정비 / }).getByRole('cell'))
+    .toHaveText(['500,000원', '545,000원']);
   await expect(dialog.getByText('계약 중')).toBeVisible();
   await expect(dialog.getByText('투룸')).toBeVisible();
   await dialog.getByRole('button', { name: '닫기' }).click();
@@ -151,6 +156,7 @@ test('signed-in recommendations use only budget fields and recheck live availabi
   const list = page.getByRole('list', { name: '예산에 맞는 추천 방' });
   await expect(list.getByRole('link')).toHaveText(['가람 101호']);
   await expect(list.getByText('관리비 0원')).toBeVisible();
+  await expect(list.getByText('월 고정비 500,000원')).toBeVisible();
   await list.getByRole('button', { name: '가람 101호 비교' }).click();
   await page.getByRole('button', { name: '월세 조건 해제' }).click();
   await expect(list).toHaveCount(0);
@@ -191,6 +197,8 @@ test('mobile search combines quick filters, validates area and keeps them across
 test('opted-in matching rechecks filters on detail, fills gaps in rank order and clears outdated results', async ({ page }) => {
   const rooms = await mockRooms(page);
   for (const room of rooms) Object.assign(room, { buildingId: 7, petAllowedYn: 'Y', parkingCapacity: 2 });
+  Object.assign(rooms[3].rentalCosts, { rent: 500000, managementFee: 50000 });
+  Object.assign(rooms[1].rentalCosts, { rent: 530000, managementFee: 0 });
   rooms[0].parkingCapacity = 0;
   await page.addInitScript(() => localStorage.setItem('access_token', 'fixture'));
   await page.route(`${origin}/api/users/me`, route => route.fulfill({
@@ -202,15 +210,20 @@ test('opted-in matching rechecks filters on detail, fills gaps in rank order and
     const recommendations = [1, 4, 2, 3].map(room_id => ({ room_id }));
     return route.fulfill({ json: { success: true, data: { metadata: { recommendations } } } });
   });
-  await page.goto(`${origin}/rooms?buildingId=7&roomType=one_room&minRoomSize=24&maxRentPrice=600000&petAllowedYn=Y&minParkingCapacity=1&sort=deposit`);
+  await page.goto(`${origin}/rooms?buildingId=7&roomType=one_room&minRoomSize=24&maxRentPrice=530000&petAllowedYn=Y&minParkingCapacity=1&sort=deposit`);
   const optIn = page.getByRole('checkbox', { name: /검색 조건도 적용/ });
   await expect(optIn).not.toBeChecked();
   await optIn.check();
   await page.getByRole('button', { name: 'AI 맞춤 추천' }).click();
   const list = page.getByRole('list', { name: '예산에 맞는 추천 방' });
   await expect(list.getByRole('link')).toHaveText(['가람 104호', '가람 102호', '가람 103호']);
+  // The cap applies to rent alone, so fees may reverse the monthly cost order.
+  const cards = list.getByRole('listitem');
+  await expect(cards.nth(0).getByText('월 고정비 550,000원')).toBeVisible();
+  await expect(cards.nth(1).getByText('월 고정비 530,000원')).toBeVisible();
+  await expect(cards.nth(2).getByText('월 고정비 미정')).toBeVisible();
   expect(requests).toEqual([{ intent: 'ROOM_AVAILABILITY_SEARCH', slots: {
-    buildingId: 7, roomType: 'one_room', minRoomSize: 24, maxRentPrice: 600000, petAllowedYn: 'Y', minParkingCapacity: 1,
+    buildingId: 7, roomType: 'one_room', minRoomSize: 24, maxRentPrice: 530000, petAllowedYn: 'Y', minParkingCapacity: 1,
   } }]);
   await list.getByRole('button', { name: '가람 104호 비교' }).click();
   await page.getByRole('button', { name: '주차 가능' }).click();
@@ -218,4 +231,50 @@ test('opted-in matching rechecks filters on detail, fills gaps in rank order and
   await expect(optIn).not.toBeChecked();
   await expect(choose(page, 104)).toHaveAttribute('aria-pressed', 'true');
   expect(requests).toHaveLength(1);
+});
+
+for (const width of [390, 1280]) {
+  test(`keeps deposits separate and short stays out of monthly totals at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    const rooms = await mockRooms(page);
+    Object.assign(rooms[0].rentalCosts, { managementFee: 50000, refundableDeposit: 10000000 });
+    rooms[1].rentType = 'stay';
+    rooms[1].rentalCosts.managementFee = 0;
+    Object.assign(rooms[2], { rentPrice: 0, manageFee: 0 });
+    await page.goto(`${origin}/rooms`);
+    await expect(page.getByText('월 고정비 550,000원')).toBeVisible();
+    await expect(page.getByText('단기 이용료 500,000원')).toBeVisible();
+    await expect(page.getByText('보증금 10,000,000원')).toBeVisible();
+    await expect(page.getByText('월 고정비 미정')).toHaveCount(2);
+    await expect(page.getByText('월 고정비 500,000원')).toHaveCount(0);
+    for (const no of [101, 102, 103]) await choose(page, no).click();
+    await page.getByRole('button', { name: '비교표 보기' }).click();
+    const dialog = page.getByRole('dialog', { name: '방 비교' });
+    await expect(dialog.getByRole('row', { name: /^월 고정비 / }).getByRole('cell'))
+      .toHaveText(['550,000원', '해당 없음', '미정']);
+    await page.keyboard.press('Escape');
+    await page.getByText('101호 · 1층', { exact: true }).click();
+    await expect(page.getByText('월 고정비 550,000원')).toBeVisible();
+    await expect(page.getByText('보증금 10,000,000원')).toBeVisible();
+    await page.goto(`${origin}/rooms/2`);
+    await expect(page.getByText('단기 이용료 500,000원')).toBeVisible();
+    await expect(page.getByText(/월 고정비/)).toHaveCount(0);
+  });
+}
+
+test('building room cards keep unknown rent distinct from known zero rent', async ({ page }) => {
+  const rooms = await mockRooms(page);
+  await page.route(`${origin}/api/buildings/7`, route => route.fulfill({
+    json: { success: true, data: { buildingId: 7, buildingNm: '가람', files: [] } },
+  }));
+  await page.route(`${origin}/api/buildings/7/rooms**`, route => route.fulfill({
+    json: { success: true, data: { totalPages: 1, totalElements: 2, content: [
+      { ...rooms[0], rentalCosts: null, rentPrice: 0, manageFee: 0 },
+      { ...rooms[1], rentPrice: 0, rentalCosts: { ...rooms[1].rentalCosts, rent: null } },
+    ] } },
+  }));
+  await page.goto(`${origin}/buildings/7`);
+  await expect(page.getByText('월 고정비 0원')).toBeVisible();
+  await expect(page.getByText('월 고정비 미정')).toBeVisible();
+  await expect(page.getByText('월세 미정')).toBeVisible();
 });

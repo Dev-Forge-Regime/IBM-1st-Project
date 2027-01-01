@@ -11,7 +11,8 @@ import styles from './RoomList.module.css';
 const rows = [
   ['입주 상태', room => statusLabel[room.roomSt] ?? '미정'],
   ['임대 유형', room => rentTypeLabel[room.rentType] ?? '미정'],
-  ['월세', (_, costs) => costs.rent],
+  ['월 고정비', (room, costs) => costs.monthlyFixed ?? (room.rentType === 'stay' ? '해당 없음' : '미정')],
+  ['임대료', (_, costs) => costs.rent],
   ['관리비', (_, costs) => costs.managementFee],
   ['보증금', (_, costs) => costs.deposit],
   ['방 유형', room => roomTypeLabel[room.roomType] ?? '미정'],
@@ -135,6 +136,7 @@ function ComparisonDialog({ selection, onClose, budget }) {
       </div>
       <p>
         {ids.length > 1 && <span className={styles.scrollHint}>옆으로 밀어 다른 방을 확인하세요. </span>}
+        월 고정비는 월세와 관리비의 합계이며 보증금은 별도입니다. 단기 이용료는 월 단위로 환산하지 않습니다.
         방 이름을 누르면 상세 정보가 새 탭에서 열립니다.
       </p>
     </dialog>

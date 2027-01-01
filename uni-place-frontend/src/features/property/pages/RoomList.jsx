@@ -4,6 +4,7 @@ import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import PageTabs from '../../../shared/components/PageTabs/PageTabs';
 import Footer from '../../../app/layouts/components/Footer';
+import RoomCostSummary from './RoomCostSummary';
 import { propertyApi } from '../api/propertyApi';
 import styles from './RoomList.module.css';
 import Modal from '../../../shared/components/Modal/Modal';
@@ -240,17 +241,8 @@ function RoomCard({ room, onClick }) {
           {rentTypeLabel[room.rentType] || room.rentType} ·{' '}
           {room.roomSize == null ? '면적 미정' : withUnit(room.roomSize, '㎡')}
         </h3>
-        <div className={styles.priceRow}>
-          <span className={styles.priceDeposit}>
-            보증금 {costs.deposit}
-          </span>
-          <span className={styles.priceSep}>/</span>
-          <span className={styles.priceRent}>
-            월 {costs.rent}
-          </span>
-        </div>
+        <RoomCostSummary costs={costs} />
         <div className={styles.cardMeta}>
-          <span>관리비 {costs.managementFee}</span>
           <span>{room.roomCapacity == null ? '정원 미정' : `${room.roomCapacity}인`}</span>
           <span>{room.rentMin == null ? '기간 미정' : `최소 ${room.rentMin}개월`}</span>
           {room.sunDirection && (
