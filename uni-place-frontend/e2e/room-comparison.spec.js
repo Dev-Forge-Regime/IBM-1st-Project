@@ -78,6 +78,69 @@ for (const width of [390, 1280]) {
   });
 }
 
+for (const width of [390, 1280]) {
+  test(`compares the full monthly limit separately from the search filters at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    const rooms = await mockRooms(page);
+    Object.assign(rooms[0].rentalCosts, { managementFee: 50000, refundableDeposit: 10000000 });
+    Object.assign(rooms[1].rentalCosts, { rent: 530000, managementFee: 0 });
+    rooms[2].rentalCosts.managementFee = -3000;
+    await page.goto(`${origin}/rooms?maxRentPrice=530000`);
+    for (const no of [101, 102, 103]) await choose(page, no).click();
+    const open = page.getByRole('button', { name: '비교표 보기' });
+    await open.click();
+    const dialog = page.getByRole('dialog', { name: '방 비교' });
+    await expect(dialog.getByText('월세 조건 충족')).toHaveCount(3);
+    const limit = dialog.getByRole('textbox', { name: /월 고정비 한도/ });
+    const row = dialog.getByRole('row', { name: /^한도 대비 / });
+    const requests = [];
+    page.on('request', request => {
+      if (request.url().startsWith(`${origin}/api/rooms`)) requests.push(request.url());
+    });
+    await limit.fill('540,000');
+    await expect(row.getByRole('cell')).toHaveText(['10,000원 초과', '10,000원 여유', '비용 확인 필요']);
+    await dialog.getByRole('checkbox').check();
+    await limit.fill('530000');
+    await expect(row.getByRole('cell')).toHaveText(['20,000원 초과', '한도와 일치', '비용 확인 필요']);
+    await limit.fill('1_0');
+    await expect(limit).toHaveAttribute('aria-invalid', 'true');
+    await expect(row).toHaveCount(0);
+    await expect(dialog.getByRole('alert')).toContainText('월 고정비 한도');
+    await limit.fill('0');
+    await expect(row.getByRole('cell')).toHaveText(['550,000원 초과', '530,000원 초과', '비용 확인 필요']);
+    await dialog.getByRole('button', { name: '가람 101호 제외' }).click();
+    await expect(row.getByRole('cell')).toHaveText(['530,000원 초과', '비용 확인 필요']);
+    await dialog.getByRole('button', { name: '한도 지우기' }).click();
+    await expect(row).toHaveCount(0);
+    await limit.fill('543210');
+    await expect(page).toHaveURL(`${origin}/rooms?maxRentPrice=530000`);
+    expect(requests).toEqual([]);
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.keyboard.press('Escape');
+    await open.click();
+    await expect(limit).toHaveValue('');
+    await expect(row).toHaveCount(0);
+  });
+}
+
+test('never budgets a short stay, unavailable room or failed lookup as a zero-cost monthly room', async ({ page }) => {
+  const rooms = await mockRooms(page);
+  Object.assign(rooms[0].rentalCosts, { rent: 0, managementFee: 0 });
+  rooms[1].rentType = 'stay';
+  rooms[2].roomSt = 'contracted';
+  await page.goto(`${origin}/rooms`);
+  for (const no of [101, 102, 103]) await choose(page, no).click();
+  await page.route(`${origin}/api/rooms/3`, route => route.fulfill({ status: 503 }));
+  await page.getByRole('button', { name: '비교표 보기' }).click();
+  const dialog = page.getByRole('dialog', { name: '방 비교' });
+  await dialog.getByRole('textbox', { name: /월 고정비 한도/ }).fill('0');
+  const cells = dialog.getByRole('row', { name: /^한도 대비 / }).getByRole('cell');
+  await expect(cells).toHaveText(['한도와 일치', '단기 제외', '—']);
+  await page.unroute(`${origin}/api/rooms/3`);
+  await dialog.getByRole('button', { name: '다시 시도' }).click();
+  await expect(cells).toHaveText(['한도와 일치', '단기 제외', '입주 확인 필요']);
+});
+
 test('restores selections and the active search after a detail visit and refresh', async ({ page }) => {
   const rooms = await mockRooms(page);
   await page.goto(`${origin}/rooms?maxRentPrice=600000`);
@@ -152,7 +215,7 @@ test('management fee limits keep zero, flag missing fees and survive a refresh o
   rooms[1].rentalCosts.rent = 510000;
   await page.getByRole('button', { name: '비교표 보기' }).click();
   const dialog = page.getByRole('dialog', { name: '방 비교' });
-  await expect(dialog.getByText('예산 범위 내')).toBeVisible();
+  await expect(dialog.getByText('월세·관리비 조건 충족')).toBeVisible();
   await expect(dialog.getByText('월세 초과 · 관리비 확인 필요')).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '관리비 조건 해제' }).click();

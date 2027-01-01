@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatRoomCosts, monthlyGaps } from './roomCosts';
+import { formatRoomCosts, monthlyBalance, monthlyGaps } from './roomCosts';
 
 const monthly = { rentType: 'monthly_rent', rentPrice: 500000, manageFee: 50000, deposit: 10000000 };
 const structured = (overrides) => ({
@@ -78,4 +78,19 @@ describe('monthly differences for available rooms', () => {
       expect(monthlyGaps([available({}), available(override)])).toEqual([]);
     }
   );
+});
+
+describe('monthly spending limit', () => {
+  it('reports exact differences above, below and at the limit', () => {
+    expect(monthlyBalance('550000', 540000)).toEqual({ over: true, text: '10,000원 초과' });
+    expect(monthlyBalance('530000', 540000)).toEqual({ over: false, text: '10,000원 여유' });
+    expect(monthlyBalance('0', 0)).toEqual({ over: false, text: '한도와 일치' });
+    expect(monthlyBalance('500000.01000000000001', 500000.01).text).toBe('0.00000000000001원 초과');
+    expect(monthlyBalance('9007199254740993.25', 1).text).toBe('9,007,199,254,740,992.25원 초과');
+  });
+
+  it('does not treat an unknown amount or unset limit as zero', () => {
+    expect(monthlyBalance(null, 500000)).toBeNull();
+    expect(monthlyBalance('500000', undefined)).toBeNull();
+  });
 });

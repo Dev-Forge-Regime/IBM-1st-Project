@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { formatBuildingDisplay } from '../../../shared/utils/branchLabel';
 import { propertyApi } from '../api/propertyApi';
 import { comparisonLimit } from '../hooks/useRoomSelection';
-import { budgetIssues } from '../utils/roomBudget';
-import { formatRoomCosts, monthlyGaps } from '../utils/roomCosts';
+import { budgetIssues, budgetMatchLabel, parseBudgetAmount } from '../utils/roomBudget';
+import { formatRoomCosts, monthlyBalance, monthlyGaps } from '../utils/roomCosts';
 import { rentTypeLabel, roomTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
 import styles from './RoomList.module.css';
 
@@ -52,7 +52,9 @@ async function loadColumn(id, signal, budget) {
     const costs = formatRoomCosts(room);
     const issues = budget && Object.keys(budget).length ? budgetIssues(room, budget) : null;
     return {
-      id, name: roomName(room), issues, comparableMonthly: costs.comparableMonthly,
+      id, name: roomName(room), issues,
+      budgetLabel: issues && (issues.join(' · ') || budgetMatchLabel(room.rentType, budget)),
+      rentType: room.rentType, roomSt: room.roomSt, comparableMonthly: costs.comparableMonthly,
       values: rows.map(([, read]) => read(room, costs)),
     };
   } catch (error) {
@@ -60,10 +62,40 @@ async function loadColumn(id, signal, budget) {
   }
 }
 
+function MonthlyLimit({ value, onChange, error }) {
+  const hintId = useId();
+  return (
+    <div className={styles.monthlyLimit}>
+      <label>
+        월 고정비 한도
+        <input type="text" inputMode="decimal" placeholder="금액 입력" autoComplete="off"
+          aria-describedby={hintId} aria-invalid={Boolean(error)} value={value}
+          onChange={event => onChange(event.target.value)} />
+        <span>원</span>
+      </label>
+      {value && <button type="button" onClick={() => onChange('')}>한도 지우기</button>}
+      <span id={hintId} role={error ? 'alert' : undefined}>
+        {error || '월세와 관리비의 합계를 이 표에서만 비교합니다.'}
+      </span>
+    </div>
+  );
+}
+
+function BalanceCell({ column, limit }) {
+  if (!column?.values) return <td>—</td>;
+  if (column.rentType === 'stay') return <td>단기 제외</td>;
+  if (column.roomSt !== 'available') return <td>입주 확인 필요</td>;
+  const balance = monthlyBalance(column.comparableMonthly, limit);
+  if (!balance) return <td>비용 확인 필요</td>;
+  return <td className={balance.over ? styles.budgetWarning : styles.budgetMatch}>{balance.text}</td>;
+}
+
 function ComparisonDialog({ selection, onClose, budget }) {
   const dialog = useRef(null);
   const [differences, setDifferences] = useState(false);
   const [columns, setColumns] = useState({});
+  const [limitInput, setLimitInput] = useState('');
+  const { amount: limit, error: limitError } = parseBudgetAmount(limitInput, '월 고정비 한도');
   // Removing a room must not refresh the other columns.
   const [requested, setRequested] = useState(selection.ids);
   const { ids, toggle } = selection;
@@ -83,6 +115,7 @@ function ComparisonDialog({ selection, onClose, budget }) {
   }, [requested, budget]);
 
   const ready = ids.filter(id => columns[id]?.values);
+  const hasMonthly = ready.some(id => columns[id].rentType === 'monthly_rent');
   const loading = ids.some(id => !columns[id]);
   const canCompare = !loading && ready.length >= 2;
   const gaps = canCompare ? monthlyGaps(ids.map(id => columns[id]?.comparableMonthly)) : [];
@@ -101,6 +134,7 @@ function ComparisonDialog({ selection, onClose, budget }) {
         </label>
         <button type="button" onClick={() => dialog.current.close()}>닫기</button>
       </header>
+      {hasMonthly && <MonthlyLimit value={limitInput} onChange={setLimitInput} error={limitError} />}
       {ids.some(id => columns[id]?.error) && (
         <div role="alert" className={styles.compareError}>
           불러오지 못한 방은 차이점 계산에서 제외됩니다.
@@ -118,9 +152,9 @@ function ComparisonDialog({ selection, onClose, budget }) {
                   {column?.values
                     ? <Link to={`/rooms/${id}`} target="_blank" rel="noopener noreferrer">{name}</Link>
                     : <span>{name} · {column?.error ?? '확인 중'}</span>}
-                  {column?.issues && (
+                  {column?.budgetLabel && (
                     <span className={column.issues.length ? styles.budgetWarning : styles.budgetMatch}>
-                      {column.issues.join(' · ') || '예산 범위 내'}
+                      {column.budgetLabel}
                     </span>
                   )}
                   <button type="button" aria-label={`${name} 제외`} onClick={() => toggle(id)}>제외</button>
@@ -129,6 +163,12 @@ function ComparisonDialog({ selection, onClose, budget }) {
             })}
           </tr></thead>
           <tbody>
+            {hasMonthly && limit != null && (
+              <tr className={styles.balanceRow} aria-live="polite">
+                <th scope="row">한도 대비</th>
+                {ids.map(id => <BalanceCell key={id} column={columns[id]} limit={limit} />)}
+              </tr>
+            )}
             {visibleRows.map(({ label, index, different }) => (
               <tr key={label} className={different ? styles.differentRow : undefined}>
                 <th scope="row">{label}</th>

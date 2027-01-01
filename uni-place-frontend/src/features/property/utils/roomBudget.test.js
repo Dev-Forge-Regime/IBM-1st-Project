@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { budgetIssues, parseBudget, readBudget } from './roomBudget';
+import { budgetIssues, budgetMatchLabel, parseBudget, parseBudgetAmount, readBudget } from './roomBudget';
 
 describe('room budgets', () => {
   it('retains zero and parses only the requested price fields', () => {
@@ -53,5 +53,24 @@ describe('room budgets', () => {
       expect(budgetIssues(room, { maxManageFee: 0 })).toEqual(['관리비 확인 필요']);
       expect(budgetIssues(room, {})).toEqual([]);
     }
+  });
+});
+
+describe('comparison limits', () => {
+  it('names only the filters applied to this listing, including a zero cap', () => {
+    expect(budgetMatchLabel('monthly_rent', { maxRentPrice: 530000 })).toBe('월세 조건 충족');
+    expect(budgetMatchLabel('stay', { minRentPrice: 0, maxRentPrice: 300000, maxManageFee: 0 }))
+      .toBe('단기 이용료·관리비 조건 충족');
+    expect(budgetMatchLabel(null, { minDeposit: 0 })).toBe('보증금 조건 충족');
+  });
+
+  it('uses the same amount syntax and never forwards a comparison limit as a search filter', () => {
+    expect(parseBudgetAmount('', '월 한도')).toEqual({});
+    expect(parseBudgetAmount('0', '월 한도')).toEqual({ amount: 0 });
+    expect(parseBudgetAmount('540,000.01', '월 한도')).toEqual({ amount: 540000.01 });
+    for (const invalid of ['-1', '1_0', '1,2', '1e10', '1.005', '1000000000000']) {
+      expect(parseBudgetAmount(invalid, '월 한도').error).toContain('월 한도');
+    }
+    expect(parseBudget({ monthlyLimit: 540000, maxRentPrice: 530000 })).toEqual({ budget: { maxRentPrice: 530000 } });
   });
 });

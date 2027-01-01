@@ -30,6 +30,16 @@ function amountText(amount) {
   return digits.slice(0, -scale) + (fraction ? '.' + fraction : '');
 }
 
+export function monthlyBalance(total, limit) {
+  const cost = roomAmount(total);
+  const cap = roomAmount(limit);
+  if (cost == null || cap == null) return null;
+  if (cost === cap) return { over: false, text: '한도와 일치' };
+  const over = cost > cap;
+  const difference = formatMoney(amountText(over ? cost - cap : cap - cost));
+  return { over, text: difference + (over ? ' 초과' : ' 여유') };
+}
+
 export function monthlyGaps(amounts) {
   const values = amounts.map(roomAmount);
   const known = values.filter(value => value != null);

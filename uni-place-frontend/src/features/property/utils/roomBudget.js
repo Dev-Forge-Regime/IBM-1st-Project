@@ -14,19 +14,32 @@ export function readBudget(params = new URLSearchParams()) {
   return Object.fromEntries(keys.map(key => [key, params.get(key) || undefined]));
 }
 
+export function budgetMatchLabel(rentType, budget) {
+  const labels = budgetFields(rentType)
+    .filter(({ min, max }) => budget[min] != null || budget[max] != null)
+    .map(field => field.label);
+  return labels.length ? labels.join('·') + ' 조건 충족' : '';
+}
+
+export function parseBudgetAmount(input, label) {
+  const raw = String(input ?? '').trim();
+  if (!raw) return {};
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(raw)) {
+    return { error: `${label}에 0원 이상의 금액을 입력해 주세요. 소수점 두 자리까지 가능합니다.` };
+  }
+  const value = Number(raw.replaceAll(',', ''));
+  if (value >= 1e12) return { error: `${label} 금액은 1조 원 미만으로 입력해 주세요.` };
+  return { amount: value };
+}
+
 // Keep budget-only requests limited to the six numeric filters.
 export function parseBudget(values) {
   const budget = {};
   for (const { label, min, max } of budgetFields(values.rentType)) {
     for (const key of [min, max]) {
-      const raw = String(values[key] ?? '').trim();
-      if (!raw) continue;
-      if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(raw)) {
-        return { error: `${label}에 0원 이상의 금액을 입력해 주세요. 소수점 두 자리까지 가능합니다.` };
-      }
-      const value = Number(raw.replaceAll(',', ''));
-      if (value >= 1e12) return { error: `${label} 금액은 1조 원 미만으로 입력해 주세요.` };
-      budget[key] = value;
+      const { amount, error } = parseBudgetAmount(values[key], label);
+      if (error) return { error };
+      if (amount != null) budget[key] = amount;
     }
     if (budget[min] > budget[max]) return { error: `${label} 최솟값이 최댓값보다 큽니다.` };
   }

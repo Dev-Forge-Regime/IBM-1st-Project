@@ -809,6 +809,43 @@
 }
 .differences input { width: 16px; height: 16px; accent-color: #62461e; }
 .differences:has(:disabled) { color: #756f68; cursor: default; }
+.monthlyLimit {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #faf7f1;
+}
+.monthlyLimit label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.monthlyLimit input {
+  width: 134px;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid #d7c9b2;
+  border-radius: 7px;
+  background: white;
+  padding: 7px 9px;
+  text-align: right;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: #332c24;
+}
+.monthlyLimit input[aria-invalid="true"] { border-color: #983d14; }
+.monthlyLimit > span { font-size: 13px; color: #675b49; word-break: keep-all; }
+.monthlyLimit > [role="alert"] { color: #983d14; }
+.comparison .balanceRow th, .balanceRow td { background: #f4f6f1; font-weight: 600; }
+.balanceRow td { color: #675f54; }
+.balanceRow td.budgetMatch { color: #286344; }
+.balanceRow td.budgetWarning { color: #983d14; }
 .compareError {
   display: flex;
   align-items: center;
@@ -861,7 +898,7 @@
 
 .roomFilters { position: sticky; top: 24px; }
 .filterToggle { display: none; }
-.budgetMatch, .budgetWarning {
+.comparison thead .budgetMatch, .comparison thead .budgetWarning {
   margin-top: 6px;
   white-space: normal;
   overflow-wrap: anywhere;
