@@ -101,15 +101,26 @@ class ContractRenewalCandidatesMySqlTest {
                 (?, 3, 2, 23, 500000, NULL, 0),
                 (?, 4, 2, 23, 500000, 0, 0),
                 (?, 5, 2, 23, 500000, 2147483648, 50000),
-                (?, 6, 2, 23, 500000, 2147483649, 50001)
-            """, BUILDING, BUILDING, BUILDING, BUILDING, BUILDING, BUILDING);
+                (?, 6, 2, 23, 500000, 2147483649, 50001),
+                (?, 7, 2, 23, -1, NULL, NULL),
+                (?, 8, 2, 23, 500000, -1, NULL),
+                (?, 9, 2, 23, 500000, NULL, -1),
+                (?, 10, 2, 23, 0, NULL, NULL)
+            """, BUILDING, BUILDING, BUILDING, BUILDING, BUILDING, BUILDING, BUILDING, BUILDING, BUILDING, BUILDING);
 
         var service = new RoomServiceImpl(rooms, null, mock(FileService.class));
         var sort = Sort.by("roomNo");
         var all = PageRequest.of(0, 10, sort);
         var query = RoomSearchRequest.builder().buildingId(BUILDING).build();
         assertThat(service.searchPage(query, all)).extracting(RoomSummaryResponse::getRoomNo)
-                .containsExactly(1, 2, 3, 4, 5, 6);
+                .containsExactly(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+        query.setMaxRentPrice(BigDecimal.ZERO);
+        assertThat(service.searchPage(query, all))
+                .extracting(RoomSummaryResponse::getRoomNo).containsExactly(10);
+        query.setMaxRentPrice(BigDecimal.valueOf(500000));
+        assertThat(service.searchPage(query, all))
+                .extracting(RoomSummaryResponse::getRoomNo).containsExactly(1, 2, 3, 4, 5, 6, 8, 9, 10);
+        query.setMaxRentPrice(null);
         query.setMaxDeposit(BigDecimal.ZERO);
         assertThat(service.searchPage(query, all))
                 .extracting(RoomSummaryResponse::getRoomNo).containsExactly(2, 4);
@@ -130,6 +141,40 @@ class ContractRenewalCandidatesMySqlTest {
         assertThat(first).extracting(RoomSummaryResponse::getRoomNo).containsExactly(4);
         assertThat(service.searchPage(bounded, PageRequest.of(1, 1, sort)))
                 .extracting(RoomSummaryResponse::getRoomNo).containsExactly(5);
+    }
+
+    @Test
+    void feeCeilingExcludesNegativeFeesBeforeCountingPagesAndSelectingThirtyCandidates() {
+        jdbc.update("""
+            INSERT INTO building (building_id, building_nm, building_addr, delete_yn)
+            VALUES (?, 'Fee fixture', 'fixture', 'N')
+            """, BUILDING);
+        for (int id = 731001; id <= 731031; id++) {
+            room(id, BUILDING, 500000, "available", "N");
+        }
+        jdbc.update("""
+            UPDATE rooms SET manage_fee = CASE WHEN room_id = 731031 THEN 0 ELSE -3000 END
+             WHERE building_id = ?
+            """, BUILDING);
+
+        var service = new RoomServiceImpl(rooms, null, mock(FileService.class));
+        var query = RoomSearchRequest.builder().buildingId(BUILDING).maxManageFee(BigDecimal.ZERO).build();
+        var first = service.searchPage(query, PageRequest.of(0, 1, Sort.by("roomId")));
+        assertThat(first.getTotalElements()).isOne();
+        assertThat(first.getTotalPages()).isOne();
+        assertThat(first).extracting(RoomSummaryResponse::getRoomId).containsExactly(731031);
+
+        var buildings = mock(BuildingService.class);
+        when(buildings.searchPageWithFilters(any(), any(), any(), any())).thenReturn(Page.empty());
+        var useCase = new RoomAvailabilityUseCase(request -> AiGatewayResponse.builder()
+            .metadata(request.getSlots()).build(), service, buildings);
+        var response = useCase.execute(AiGatewayRequest.builder().intent(AiIntent.ROOM_AVAILABILITY_SEARCH)
+                .slots(Map.of("buildingId", BUILDING, "maxManageFee", 0)).build());
+        @SuppressWarnings("unchecked")
+        var candidates = (java.util.List<Map<String, Object>>) response.getMetadata().get("items");
+        assertThat(response.getMetadata()).containsEntry("matched_room_count", 1L);
+        assertThat(candidates).singleElement().satisfies(room -> assertThat(room)
+                .containsEntry("room_id", 731031));
     }
 
     @Test

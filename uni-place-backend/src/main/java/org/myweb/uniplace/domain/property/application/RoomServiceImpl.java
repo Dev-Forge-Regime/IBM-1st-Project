@@ -1,5 +1,6 @@
 package org.myweb.uniplace.domain.property.application;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -77,6 +78,12 @@ public class RoomServiceImpl implements RoomService {
         return AdminRoomDetailResponse.fromEntity(room, files);
     }
 
+    // Only filter out missing or invalid charges for components included in the budget.
+    private static BigDecimal costFloor(BigDecimal minimum, BigDecimal maximum) {
+        if (minimum != null) return minimum.max(BigDecimal.ZERO);
+        return maximum == null ? null : BigDecimal.ZERO;
+    }
+
     @Override
     @Transactional(readOnly = true)
     public Page<RoomSummaryResponse> searchPage(RoomSearchRequest request, Pageable pageable) {
@@ -96,13 +103,13 @@ public class RoomServiceImpl implements RoomService {
                 request.getRoomType(),
                 request.getPetAllowedYn(),
 
-                request.getMinDeposit(),
+                costFloor(request.getMinDeposit(), request.getMaxDeposit()),
                 request.getMaxDeposit(),
 
-                request.getMinRentPrice(),
+                costFloor(request.getMinRentPrice(), request.getMaxRentPrice()),
                 request.getMaxRentPrice(),
 
-                request.getMinManageFee(),
+                costFloor(request.getMinManageFee(), request.getMaxManageFee()),
                 request.getMaxManageFee(),
 
                 request.getRentType(),
