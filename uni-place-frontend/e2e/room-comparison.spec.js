@@ -92,7 +92,7 @@ for (const width of [390, 1280]) {
     const dialog = page.getByRole('dialog', { name: '방 비교' });
     await expect(dialog.getByText('월세 조건 충족')).toHaveCount(3);
     const limit = dialog.getByRole('textbox', { name: /월 고정비 한도/ });
-    const row = dialog.getByRole('row', { name: /^한도 대비 / });
+    const row = dialog.getByRole('row', { name: /^월 한도 대비 / });
     const requests = [];
     page.on('request', request => {
       if (request.url().startsWith(`${origin}/api/rooms`)) requests.push(request.url());
@@ -134,12 +134,64 @@ test('never budgets a short stay, unavailable room or failed lookup as a zero-co
   await page.getByRole('button', { name: '비교표 보기' }).click();
   const dialog = page.getByRole('dialog', { name: '방 비교' });
   await dialog.getByRole('textbox', { name: /월 고정비 한도/ }).fill('0');
-  const cells = dialog.getByRole('row', { name: /^한도 대비 / }).getByRole('cell');
+  const cells = dialog.getByRole('row', { name: /^월 한도 대비 / }).getByRole('cell');
   await expect(cells).toHaveText(['한도와 일치', '단기 제외', '—']);
   await page.unroute(`${origin}/api/rooms/3`);
   await dialog.getByRole('button', { name: '다시 시도' }).click();
   await expect(cells).toHaveText(['한도와 일치', '단기 제외', '입주 확인 필요']);
 });
+
+for (const width of [320, 390, 1280]) {
+  test(`respects minimum stays when estimating fixed costs at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    const rooms = await mockRooms(page);
+    rooms[0].rentMin = 12;
+    rooms[1].rentMin = 6;
+    rooms[2].rentMin = 3;
+    Object.assign(rooms[1].rentalCosts, { managementFee: 30000, refundableDeposit: 10000000 });
+    Object.assign(rooms[2].rentalCosts, { managementFee: 50000 });
+    await page.goto(`${origin}/rooms?maxRentPrice=530000`);
+    for (const no of [101, 102, 103]) await choose(page, no).click();
+    const open = page.getByRole('button', { name: '비교표 보기' });
+    await open.click();
+    const dialog = page.getByRole('dialog', { name: '방 비교' });
+    const monthly = dialog.getByRole('row', { name: /^월 고정비 / });
+    await expect(monthly.getByRole('cell').first()).toContainText('최저');
+    const duration = dialog.getByRole('textbox', { name: /예상 거주 기간/ });
+    const costs = dialog.getByRole('row', { name: /^\d+개월 고정비 / });
+    const requests = [];
+    page.on('request', request => {
+      if (request.url().startsWith(`${origin}/api/rooms`)) requests.push(request.url());
+    });
+    await duration.fill('6');
+    await expect(costs.getByRole('cell')).toHaveText(['최소 12개월', '3,180,000원', '3,300,000원']);
+    await expect(monthly.getByRole('cell')).toHaveText(['500,000원', '530,000원최저', '550,000원+20,000원']);
+    await dialog.getByRole('textbox', { name: /월 고정비 한도/ }).fill('540000');
+    await expect(dialog.getByRole('row', { name: /^월 한도 대비 / }).getByRole('cell'))
+      .toHaveText(['—', '10,000원 여유', '10,000원 초과']);
+    await dialog.getByRole('checkbox').check();
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await duration.fill('12');
+    await expect(costs.getByRole('cell').first()).toHaveText('6,000,000원');
+    await expect(monthly.getByRole('cell').first()).toContainText('최저');
+    await duration.fill('0');
+    await expect(duration).toHaveAttribute('aria-invalid', 'true');
+    await expect(dialog.getByRole('alert')).toContainText('거주 기간');
+    await expect(costs).toHaveCount(0);
+    await dialog.getByRole('button', { name: '기간 지우기' }).click();
+    await expect(duration).toHaveValue('');
+    await duration.fill('6');
+    await dialog.getByRole('button', { name: '가람 102호 제외' }).click();
+    await expect(costs.getByRole('cell')).toHaveText(['최소 12개월', '3,300,000원']);
+    await expect(monthly.getByText('최저')).toHaveCount(0);
+    expect(requests).toEqual([]);
+    await expect(page).toHaveURL(`${origin}/rooms?maxRentPrice=530000`);
+    await page.keyboard.press('Escape');
+    await open.click();
+    await expect(duration).toHaveValue('');
+    await expect(costs).toHaveCount(0);
+  });
+}
 
 test('restores selections and the active search after a detail visit and refresh', async ({ page }) => {
   const rooms = await mockRooms(page);

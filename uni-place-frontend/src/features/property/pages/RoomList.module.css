@@ -809,40 +809,67 @@
 }
 .differences input { width: 16px; height: 16px; accent-color: #62461e; }
 .differences:has(:disabled) { color: #756f68; cursor: default; }
-.monthlyLimit {
+.comparisonInputs {
   margin-top: 14px;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  align-items: start;
   gap: 8px 12px;
   padding: 12px;
   border-radius: 10px;
   background: #faf7f1;
 }
-.monthlyLimit label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+.comparisonInputs > span {
+  grid-column: 1 / -1;
+  font-size: 13px;
+  color: #675b49;
+  word-break: keep-all;
+}
+.comparisonField label {
+  display: block;
+  margin-bottom: 5px;
   font-size: 14px;
   font-weight: 600;
 }
-.monthlyLimit input {
-  width: 134px;
-  min-width: 0;
-  box-sizing: border-box;
+.comparisonField > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
   border: 1px solid #d7c9b2;
   border-radius: 7px;
   background: white;
-  padding: 7px 9px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.comparisonField input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 8px 2px;
   text-align: right;
-  font: inherit;
+  font-weight: 600;
+  line-height: 1.4;
+  font-family: inherit;
+  font-size: 16px;
   font-variant-numeric: tabular-nums;
   color: #332c24;
 }
-.monthlyLimit input[aria-invalid="true"] { border-color: #983d14; }
-.monthlyLimit > span { font-size: 13px; color: #675b49; word-break: keep-all; }
-.monthlyLimit > [role="alert"] { color: #983d14; }
+.comparisonField input::placeholder { font-size: 13px; }
+.comparisonField > div:focus-within { outline: 2px solid #85591e; }
+.comparisonField > div:has([aria-invalid="true"]) { border-color: #983d14; }
+.comparisonField > [role="alert"] { display: block; margin-top: 4px; color: #983d14; font-size: 13px; }
+.comparison .comparisonField button {
+  background: #f5f1eb;
+  padding: 0;
+  width: 30px;
+  height: 30px;
+  font-size: 20px;
+  border: 0;
+  border-radius: 50%;
+}
 .comparison .balanceRow th, .balanceRow td { background: #f4f6f1; font-weight: 600; }
+.comparison .balanceRow th { white-space: normal; overflow-wrap: anywhere; min-width: 64px; max-width: 120px; word-break: keep-all; }
 .balanceRow td { color: #675f54; }
 .balanceRow td.budgetMatch { color: #286344; }
 .balanceRow td.budgetWarning { color: #983d14; }
@@ -890,6 +917,9 @@
   .compareBar { padding: 8px; }
   .compareBar button { padding: 9px; }
   .comparison header strong { font-size: 16px; }
+  .comparisonInputs { gap: 6px 8px; padding: 8px; }
+  .comparisonField label { font-size: 13px; }
+  .comparisonField > div { padding: 0 3px; font-size: 13px; }
   .scrollHint { display: inline; }
   .comparison th, .comparison td { padding: 10px 8px; font-size: 13px; }
   .comparison th button { padding: 6px 8px; }

@@ -30,6 +30,32 @@ function amountText(amount) {
   return digits.slice(0, -scale) + (fraction ? '.' + fraction : '');
 }
 
+export function parseStayMonths(input) {
+  const raw = input.trim();
+  if (!raw) return {};
+  const months = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(months) || months < 1) {
+    return { error: '예상 거주 기간을 1개월 이상의 정수로 입력해 주세요.' };
+  }
+  return { months };
+}
+
+export function estimateRoomTerm(room, months) {
+  if (!room || room.error) return { reason: '—' };
+  if (room.rentType === 'stay') return { reason: '단기 제외' };
+  if (room.roomSt !== 'available') return { reason: '입주 확인 필요' };
+  if (room.rentType !== 'monthly_rent') return { reason: '임대 유형 확인' };
+  if (months != null) {
+    if (!Number.isSafeInteger(room.rentMin) || room.rentMin < 1) return { reason: '기간 확인 필요' };
+    if (months < room.rentMin) return { reason: `최소 ${room.rentMin}개월` };
+  }
+  const monthly = room.comparableMonthly;
+  const amount = roomAmount(monthly);
+  if (amount == null) return { reason: '비용 확인 필요' };
+  if (months == null) return { monthly };
+  return { monthly, total: formatMoney(amountText(amount * BigInt(months))) };
+}
+
 export function monthlyBalance(total, limit) {
   const cost = roomAmount(total);
   const cap = roomAmount(limit);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatRoomCosts, monthlyBalance, monthlyGaps } from './roomCosts';
+import { estimateRoomTerm, formatRoomCosts, monthlyBalance, monthlyGaps, parseStayMonths } from './roomCosts';
 
 const monthly = { rentType: 'monthly_rent', rentPrice: 500000, manageFee: 50000, deposit: 10000000 };
 const structured = (overrides) => ({
@@ -92,5 +92,41 @@ describe('monthly spending limit', () => {
   it('does not treat an unknown amount or unset limit as zero', () => {
     expect(monthlyBalance(null, 500000)).toBeNull();
     expect(monthlyBalance('500000', undefined)).toBeNull();
+  });
+});
+
+describe('estimated fixed costs over a stay', () => {
+  const room = { ...monthly, roomSt: 'available', rentMin: 3 };
+  const estimate = (months, overrides = {}) => {
+    const listing = { ...room, ...overrides };
+    return estimateRoomTerm({ ...listing, ...formatRoomCosts(listing) }, months);
+  };
+
+  it('only accepts whole positive months and allows clearing the estimate', () => {
+    expect(parseStayMonths('  ')).toEqual({});
+    expect(parseStayMonths('06')).toEqual({ months: 6 });
+    for (const input of ['0', '-1', '1.5', '2e2', '3개월', '9007199254740993']) {
+      expect(parseStayMonths(input).error).toContain('거주 기간');
+    }
+  });
+
+  it('counts monthly rent and fees at the minimum term without multiplying the deposit', () => {
+    expect(estimate(3)).toMatchObject({ monthly: '550000', total: '1,650,000원' });
+    expect(estimate(12, { rentPrice: 0, manageFee: 0 }).total).toBe('0원');
+    expect(estimate(6, { rentPrice: '9007199254740993.99', manageFee: '0.02' }).total)
+      .toBe('54,043,195,528,445,964.06원');
+  });
+
+  it('keeps the normal monthly comparison when no term is requested', () => {
+    expect(estimate(undefined, { rentMin: null })).toEqual({ monthly: '550000' });
+  });
+
+  it.each([
+    [{ rentMin: 7 }, '최소 7개월'], [{ rentMin: 0 }, '기간 확인 필요'],
+    [{ rentMin: null }, '기간 확인 필요'], [{ rentMin: 2.5 }, '기간 확인 필요'],
+    [{ rentType: 'stay' }, '단기 제외'], [{ roomSt: 'reserved' }, '입주 확인 필요'],
+    [{ manageFee: null }, '비용 확인 필요'], [{ currency: 'USD' }, '비용 확인 필요'],
+  ])('excludes an unverified stay from totals and monthly rankings (%o)', (overrides, reason) => {
+    expect(estimate(6, overrides)).toEqual({ reason });
   });
 });
