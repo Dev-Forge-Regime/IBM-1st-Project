@@ -106,11 +106,15 @@ function Suggestions({ budget, selection, preferences, unavailable }) {
 export default function RoomBudget({ values, budget, error, onChange, selection, signedIn, preferences }) {
   const [editing, setEditing] = useState(Boolean(error));
   const [warning, setWarning] = useState(error);
-  const active = budgetFields.filter(({ min, max }) => budget?.[min] != null || budget?.[max] != null);
+  const fields = budgetFields(values.rentType);
+  const active = fields.filter(({ min, max }) => budget?.[min] != null || budget?.[max] != null);
 
   function apply(event) {
     event.preventDefault();
-    const parsed = parseBudget(Object.fromEntries(new FormData(event.currentTarget)));
+    const parsed = parseBudget({
+      ...Object.fromEntries(new FormData(event.currentTarget)),
+      rentType: values.rentType,
+    });
     setWarning(parsed.error);
     if (parsed.error) return;
     setEditing(false);
@@ -131,11 +135,11 @@ export default function RoomBudget({ values, budget, error, onChange, selection,
             {label} {rangeText(budget[min], budget[max])} <span aria-hidden="true">×</span>
           </button>
         ))}
-        {!active.length && !error && <span>월세 · 관리비 · 보증금</span>}
+        {!active.length && !error && <span>{fields.map(field => field.label).join(' · ')}</span>}
       </div>
       {editing && (
         <form onSubmit={apply}>
-          {budgetFields.map(({ min, max, label }) => (
+          {fields.map(({ min, max, label }) => (
             <fieldset key={min}>
               <legend>{label} (원)</legend>
               <div className={styles.range}>
@@ -146,7 +150,7 @@ export default function RoomBudget({ values, budget, error, onChange, selection,
             </fieldset>
           ))}
           <div className={styles.actions}>
-            <span>월세와 관리비 한도는 각각 적용합니다. 설정한 항목의 금액이 미정인 방은 제외됩니다.</span>
+            <span>항목별 한도는 각각 적용합니다. 설정한 항목의 금액이 미정인 방은 제외됩니다.</span>
             <button type="button" onClick={() => { setWarning(null); setEditing(false); onChange({}); }}>예산 초기화</button>
             <button className={styles.apply} type="submit">예산 적용</button>
           </div>

@@ -20,7 +20,7 @@ import { roomPreferences } from '../utils/roomPreferences';
 import { parseBudget, readBudget } from '../utils/roomBudget';
 import RoomComparison, { CompareToggle } from './RoomComparison';
 import { rentTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
-import { formatRoomCosts } from '../utils/roomCosts';
+import { formatRoomCosts, rentPriceLabel } from '../utils/roomCosts';
 
 // ─── 방 쿼리 ──────────────────────────────────────────────────
 const INIT_QUERY = {
@@ -1120,7 +1120,7 @@ const TAB_IMAGES = {
           )}
           {activeTab === 'rooms' && (
             <RoomBudget
-              key={JSON.stringify(budget ?? budgetError)}
+              key={JSON.stringify([query.rentType, budget ?? budgetError])}
               values={query}
               preferences={preferences}
               budget={budget}
@@ -1173,7 +1173,7 @@ const TAB_IMAGES = {
                     }}
                   >
                     <option value="roomId">최신순</option>
-                    <option value="rentPrice">월세 낮은순</option>
+                    <option value="rentPrice">{rentPriceLabel(query.rentType)} 낮은순</option>
                     <option value="deposit">보증금 낮은순</option>
                     <option value="roomSize">면적순</option>
                     <option value="_rating">별점순</option>

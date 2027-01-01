@@ -108,7 +108,7 @@ test('management fee limits keep zero, flag missing fees and survive a refresh o
   await page.getByRole('button', { name: '예산 적용' }).click();
   await expect(page.getByRole('alert')).toHaveText('관리비 최솟값이 최댓값보다 큽니다.');
   await page.getByLabel('관리비 최소').fill('');
-  await page.getByLabel('월세 최대').fill('500,000');
+  await page.getByLabel('임대료 최대').fill('500,000');
   const request = page.waitForRequest(r => r.url().includes('/api/rooms?') && r.url().includes('maxManageFee=0'));
   await page.getByRole('button', { name: '예산 적용' }).click();
   const params = new URL((await request).url()).searchParams;
@@ -131,6 +131,30 @@ test('management fee limits keep zero, flag missing fees and survive a refresh o
   await expect(page).toHaveURL(/maxRentPrice=500000/);
   await expect(page).toHaveURL(/floor=1/);
   expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('short-stay filters and comparisons label the price without changing the budget', async ({ page }) => {
+  const rooms = await mockRooms(page);
+  for (const room of rooms) room.rentType = 'stay';
+  await page.goto(`${origin}/rooms?rentType=stay&maxRentPrice=500000`);
+  await expect(page.getByRole('button', { name: '단기 이용료 조건 해제' })).toContainText('500,000원 이하');
+  await expect(page.locator('option[value="rentPrice"]')).toHaveText('단기 이용료 낮은순');
+  await page.getByRole('button', { name: '예산 수정' }).click();
+  await expect(page.getByLabel('단기 이용료 최대')).toHaveValue('500000');
+  await page.getByLabel('단기 이용료 최소').fill('500001');
+  await page.getByRole('button', { name: '예산 적용' }).click();
+  await expect(page.getByRole('alert')).toHaveText('단기 이용료 최솟값이 최댓값보다 큽니다.');
+  await page.getByLabel('단기 이용료 최소').fill('0');
+  await page.getByRole('button', { name: '예산 적용' }).click();
+  await expect(page).toHaveURL(/minRentPrice=0/);
+  await expect(page).toHaveURL(/rentType=stay/);
+  await choose(page, 101).click();
+  rooms[0].rentalCosts.rent = 510000;
+  await page.getByRole('button', { name: '비교표 보기' }).click();
+  await expect(page.getByRole('dialog').getByText('단기 이용료 초과')).toBeVisible();
+  await page.goto(`${origin}/rooms?rentType=monthly_rent&maxRentPrice=500000`);
+  await expect(page.getByRole('button', { name: '월세 조건 해제' })).toContainText('500,000원 이하');
+  await expect(page.locator('option[value="rentPrice"]')).toHaveText('월세 낮은순');
 });
 
 test('signed-in recommendations use only budget fields and recheck live availability before comparison', async ({ page }) => {
@@ -158,7 +182,7 @@ test('signed-in recommendations use only budget fields and recheck live availabi
   await expect(list.getByText('관리비 0원')).toBeVisible();
   await expect(list.getByText('월 고정비 500,000원')).toBeVisible();
   await list.getByRole('button', { name: '가람 101호 비교' }).click();
-  await page.getByRole('button', { name: '월세 조건 해제' }).click();
+  await page.getByRole('button', { name: '임대료 조건 해제' }).click();
   await expect(list).toHaveCount(0);
   await expect(choose(page, 101)).toHaveAttribute('aria-pressed', 'true');
   expect(requests).toHaveLength(2);

@@ -1,12 +1,14 @@
-import { roomAmount, roomCosts } from './roomCosts';
+import { rentPriceLabel, roomAmount, roomCosts } from './roomCosts';
 
-export const budgetFields = [
-  { label: '월세', cost: 'rent', min: 'minRentPrice', max: 'maxRentPrice' },
-  { label: '관리비', cost: 'managementFee', min: 'minManageFee', max: 'maxManageFee' },
-  { label: '보증금', cost: 'refundableDeposit', min: 'minDeposit', max: 'maxDeposit' },
-];
+export function budgetFields(rentType) {
+  return [
+    { label: rentPriceLabel(rentType), cost: 'rent', min: 'minRentPrice', max: 'maxRentPrice' },
+    { label: '관리비', cost: 'managementFee', min: 'minManageFee', max: 'maxManageFee' },
+    { label: '보증금', cost: 'refundableDeposit', min: 'minDeposit', max: 'maxDeposit' },
+  ];
+}
 
-const keys = budgetFields.flatMap(({ min, max }) => [min, max]);
+const keys = budgetFields().flatMap(({ min, max }) => [min, max]);
 
 export function readBudget(params = new URLSearchParams()) {
   return Object.fromEntries(keys.map(key => [key, params.get(key) || undefined]));
@@ -15,7 +17,7 @@ export function readBudget(params = new URLSearchParams()) {
 // Keep budget-only requests limited to the six numeric filters.
 export function parseBudget(values) {
   const budget = {};
-  for (const { label, min, max } of budgetFields) {
+  for (const { label, min, max } of budgetFields(values.rentType)) {
     for (const key of [min, max]) {
       const raw = String(values[key] ?? '').trim();
       if (!raw) continue;
@@ -34,7 +36,7 @@ export function parseBudget(values) {
 export function budgetIssues(room, budget) {
   const costs = roomCosts(room);
   const issues = [];
-  for (const { label, cost, min, max } of budgetFields) {
+  for (const { label, cost, min, max } of budgetFields(room.rentType)) {
     if (budget[min] == null && budget[max] == null) continue;
     const value = roomAmount(costs[cost]);
     if (costs.currency !== 'KRW' || costs.unit !== 'major' || value == null) {

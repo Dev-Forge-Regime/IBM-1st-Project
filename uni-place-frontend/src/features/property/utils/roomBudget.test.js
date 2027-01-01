@@ -12,22 +12,32 @@ describe('room budgets', () => {
 
   it.each(['-1', '1,2', '1e6', 'NaN', 'Infinity', '0.001', '1000000000000'])(
     'rejects an invalid or unsupported amount %s', amount => {
-      expect(parseBudget({ maxRentPrice: amount }).error).toContain('월세');
+      expect(parseBudget({ rentType: 'monthly_rent', maxRentPrice: amount }).error).toContain('월세');
     }
   );
+
+  it.each([
+    ['stay', '단기 이용료'], ['monthly_rent', '월세'], [undefined, '임대료'],
+  ])('labels the rent filter and comparisons for %s', (rentType, label) => {
+    expect(parseBudget({ rentType, minRentPrice: 1, maxRentPrice: 0 }).error).toBe(
+      `${label} 최솟값이 최댓값보다 큽니다.`
+    );
+    expect(parseBudget({ rentType, maxRentPrice: 0 })).toEqual({ budget: { maxRentPrice: 0 } });
+    expect(budgetIssues({ rentType, rentPrice: 1 }, { maxRentPrice: 0 })).toEqual([`${label} 초과`]);
+  });
 
   it('rejects inverted ranges and includes both endpoints', () => {
     expect(parseBudget({ minDeposit: 10, maxDeposit: 0 }).error).toContain('보증금');
     expect(budgetIssues({ deposit: 0, manageFee: 25.3 }, {
       minDeposit: 0, maxDeposit: 0, minManageFee: 25, maxManageFee: 25.3,
     })).toEqual([]);
-    expect(budgetIssues({ rentPrice: 999, manageFee: 27 }, {
+    expect(budgetIssues({ rentType: 'monthly_rent', rentPrice: 999, manageFee: 27 }, {
       minRentPrice: 1000, maxManageFee: 25,
     })).toEqual(['월세 미달', '관리비 초과']);
   });
 
   it('requires a known amount in won only for the selected components', () => {
-    expect(budgetIssues({ currency: 'USD', rentPrice: 500 }, { maxRentPrice: 500000 })).toEqual(['월세 확인 필요']);
+    expect(budgetIssues({ rentType: 'monthly_rent', currency: 'USD', rentPrice: 500 }, { maxRentPrice: 500000 })).toEqual(['월세 확인 필요']);
     for (const override of [{ currency: 'USD' }, { unit: 'minor' }, { managementFee: null },
       { managementFee: false }, { managementFee: ['0'] }, { managementFee: '' }]) {
       const room = { manageFee: 0, rentalCosts: { currency: 'KRW', unit: 'major', managementFee: 0, ...override } };

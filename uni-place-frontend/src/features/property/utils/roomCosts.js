@@ -29,6 +29,11 @@ function monthlyFixed(costs, rent, fee) {
   return formatMoney(amount, 'KRW', '미정');
 }
 
+export function rentPriceLabel(rentType) {
+  if (rentType === 'monthly_rent') return '월세';
+  return rentType === 'stay' ? '단기 이용료' : '임대료';
+}
+
 export function formatRoomCosts(room) {
   const costs = roomCosts(room);
   const rent = roomAmount(costs.rent);
@@ -36,7 +41,7 @@ export function formatRoomCosts(room) {
   const currency = costs.unit == null || costs.unit === 'major' ? costs.currency ?? null : null;
   const monthly = room.rentType === 'monthly_rent';
   return {
-    rentLabel: monthly ? '월세' : room.rentType === 'stay' ? '단기 이용료' : '임대료',
+    rentLabel: rentPriceLabel(room.rentType),
     monthlyFixed: monthly ? monthlyFixed(costs, rent, fee) : null,
     rent: formatMoney(rent, currency, '미정'),
     managementFee: formatMoney(fee, currency, '미정'),
