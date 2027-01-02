@@ -1,5 +1,6 @@
 package org.myweb.uniplace.domain.property.application;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -54,7 +55,7 @@ public class RoomServiceImpl implements RoomService {
         Room room = roomRepository.findById(roomId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
 
-        if (room.isDeleted()) {
+        if (room.isDeleted() || room.getBuilding() == null || room.getBuilding().isDeleted()) {
             throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
         }
 
@@ -77,6 +78,12 @@ public class RoomServiceImpl implements RoomService {
         return AdminRoomDetailResponse.fromEntity(room, files);
     }
 
+    // Apply the same validity floor as recommendations before paging, only for requested fields.
+    private static <T extends Comparable<T>> T filterFloor(T minimum, T maximum, T floor) {
+        if (minimum == null && maximum == null) return null;
+        return minimum == null || minimum.compareTo(floor) < 0 ? floor : minimum;
+    }
+
     @Override
     @Transactional(readOnly = true)
     public Page<RoomSummaryResponse> searchPage(RoomSearchRequest request, Pageable pageable) {
@@ -90,26 +97,26 @@ public class RoomServiceImpl implements RoomService {
                 request.getRoomNo(),
                 request.getFloor(),
 
-                request.getMinRoomSize(),
+                filterFloor(request.getMinRoomSize(), request.getMaxRoomSize(), BigDecimal.ZERO),
                 request.getMaxRoomSize(),
 
                 request.getRoomType(),
                 request.getPetAllowedYn(),
 
-                request.getMinDeposit(),
+                filterFloor(request.getMinDeposit(), request.getMaxDeposit(), BigDecimal.ZERO),
                 request.getMaxDeposit(),
 
-                request.getMinRentPrice(),
+                filterFloor(request.getMinRentPrice(), request.getMaxRentPrice(), BigDecimal.ZERO),
                 request.getMaxRentPrice(),
 
-                request.getMinManageFee(),
+                filterFloor(request.getMinManageFee(), request.getMaxManageFee(), BigDecimal.ZERO),
                 request.getMaxManageFee(),
 
                 request.getRentType(),
                 request.getRoomSt(),
                 request.getSunDirection(),
 
-                request.getMinRoomCapacity(),
+                filterFloor(request.getMinRoomCapacity(), request.getMaxRoomCapacity(), 1),
                 request.getMaxRoomCapacity(),
 
                 request.getMinRentMin(),

@@ -47,12 +47,15 @@
 .breadcrumbInner {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 12px 32px;
+  padding: 22px 32px 10px;
   display: flex;
   align-items: center;
   gap: 6px;
 }
 .bcBtn {
+  min-height: 32px;
+  scroll-margin-top: 100px;
+  white-space: nowrap;
   background: none;
   border: none;
   font-size: 13px;
@@ -253,21 +256,6 @@
   letter-spacing: 0.05em;
   margin-bottom: 4px;
   text-transform: uppercase;
-}
-.priceMain {
-  font-size: 22px;
-  font-weight: 400;
-  color: var(--text);
-  margin-bottom: 4px;
-}
-.priceMain strong {
-  font-weight: 700;
-  font-size: 26px;
-  font-family: var(--font-body);
-}
-.priceSub {
-  font-size: 12px;
-  color: var(--muted);
 }
 
 .specGrid {

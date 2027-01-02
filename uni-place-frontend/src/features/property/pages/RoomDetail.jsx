@@ -1,8 +1,9 @@
 // features/property/pages/RoomDetail.jsx
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import Header from '../../../app/layouts/components/Header';
 import Footer from '../../../app/layouts/components/Footer';
+import RoomCostSummary from './RoomCostSummary';
 import { propertyApi } from '../api/propertyApi';
 import { useAuth } from '../../user/hooks/useAuth';
 import { adminApi } from '../../admin/api/adminApi';
@@ -16,7 +17,12 @@ import Modal from '../../../shared/components/Modal/Modal';
 import TourReservationCreate from '../../reservation/pages/TourReservationCreate';
 import TourReservationList from '../../reservation/pages/TourReservationList';
 import { useReviewRooms } from '../../review/hooks/useReviewRooms';
+import RoomComparison, { CompareToggle } from './RoomComparison';
+import { comparisonKey, useRoomSelection } from '../hooks/useRoomSelection';
+import { rentTypeLabel, roomTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
+import { parseBudget, readBudget } from '../utils/roomBudget';
 import { formatRoomCosts } from '../utils/roomCosts';
+import { searchMonths } from '../utils/roomPreferences';
 
 function StarRating({ value = 0, size = 'md' }) {
   return (
@@ -167,7 +173,7 @@ export default function RoomDetail() {
   if (loading) return null;
   return (
     <RoomPage
-      key={JSON.stringify([roomId, user?.userId, user?.userRole])}
+      key={JSON.stringify([roomId, comparisonKey(user), user?.userRole])}
       roomId={roomId}
       user={user}
     />
@@ -176,6 +182,19 @@ export default function RoomDetail() {
 
 function RoomPage({ roomId, user }) {
   const navigate = useNavigate();
+  const { state } = useLocation();
+  const selection = useRoomSelection(user);
+  const search = state?.fromList && typeof state.search === 'string' ? state.search : '';
+  const params = useMemo(() => new URLSearchParams(search), [search]);
+  const months = state?.budgetOnly ? undefined : searchMonths(params.get('maxRentMin')).months;
+  const { budget } = useMemo(() => parseBudget(readBudget(params)), [params]);
+  const backToList = () => navigate({ pathname: '/rooms', search });
+  const searchByTerm = filters => {
+    const next = new URLSearchParams(params);
+    next.delete('page');
+    Object.entries(filters).forEach(([key, value]) => next.set(key, value));
+    navigate({ pathname: '/rooms', search: next.toString() });
+  };
   const isAdmin = String(user?.userRole ?? '').toLowerCase() === 'admin';
 
   const [room, setRoom] = useState(null);
@@ -308,24 +327,7 @@ function RoomPage({ roomId, user }) {
     }
   };
 
-  const roomTypeLabel = {
-    one_room: '원룸',
-    two_room: '투룸',
-    three_room: '쓰리룸',
-    share: '쉐어',
-    loft: '로프트(복층)',
-  };
-  const rentTypeLabel = { monthly_rent: '월세', stay: '단기' };
-  const costs = room ? formatRoomCosts(room) : null;
-  const statusLabel = {
-    available: '입주 가능',
-    reserved: '예약 중',
-    contracted: '계약 중',
-    repair: '수리 중',
-    cleaning: '청소 중',
-  };
-  const sunLabel = { s: '남향', n: '북향', e: '동향', w: '서향' };
-
+  const costs = room ? formatRoomCosts(room, months) : null;
   if (roomLoading) {
     return (
       <div className={styles.page}>
@@ -344,7 +346,7 @@ function RoomPage({ roomId, user }) {
         <Header />
         <div className={styles.centerBox}>
           <p>⚠️ {roomError || '방 정보를 찾을 수 없습니다.'}</p>
-          <button onClick={() => navigate('/rooms')}>목록으로</button>
+          <button onClick={backToList}>목록으로</button>
         </div>
         <Footer />
       </div>
@@ -363,13 +365,13 @@ function RoomPage({ roomId, user }) {
       <Header />
 
       {/* 브레드크럼 */}
-      <div className={styles.breadcrumb}>
+      <nav className={styles.breadcrumb} aria-label="현재 위치">
         <div className={styles.breadcrumbInner}>
           <button className={styles.bcBtn} onClick={() => navigate('/')}>
             홈
           </button>
           <span className={styles.bcSep}>›</span>
-          <button className={styles.bcBtn} onClick={() => navigate('/rooms')}>
+          <button className={styles.bcBtn} onClick={backToList}>
             방 찾기
           </button>
           <span className={styles.bcSep}>›</span>
@@ -377,9 +379,13 @@ function RoomPage({ roomId, user }) {
             {room.buildingNm} {room.roomNo}호
           </span>
         </div>
-      </div>
+      </nav>
 
       <div className={styles.container}>
+        {selection.ids.length > 0 && (
+          <RoomComparison selection={selection} budget={budget} initialMonths={months}
+            onSearch={searchByTerm} />
+        )}
         {/* ── 상단: 이미지 + 기본정보 ── */}
         <div className={styles.topGrid}>
           <div className={styles.galleryCol}>
@@ -397,7 +403,7 @@ function RoomPage({ roomId, user }) {
 
             <div className={styles.roomTitle}>
               <h1 className={styles.roomName}>
-                {room.roomNo}호 · {room.floor}층
+                {room.roomNo}호 · {withUnit(room.floor, '층')}
               </h1>
               <span
                 className={`${styles.roomStatus} ${{ available: styles.statusAvailable, reserved: styles.statusOccupied, contracted: styles.statusOccupied, repair: styles.statusMaintenance, cleaning: styles.statusMaintenance }[room.roomSt] || styles.statusMaintenance}`}
@@ -428,13 +434,10 @@ function RoomPage({ roomId, user }) {
               <div className={styles.priceType}>
                 {rentTypeLabel[room.rentType] || room.rentType}
               </div>
-              <div className={styles.priceMain}>
-                월 <strong>{costs.rent}</strong>
-              </div>
-              <div className={styles.priceSub}>
-                보증금 {costs.deposit} · 관리비 {costs.managementFee}
-              </div>
+              <RoomCostSummary costs={costs} expanded />
             </div>
+
+            <CompareToggle room={room} selection={selection} />
 
             {/* 스펙 */}
             <div className={styles.specGrid}>
@@ -448,15 +451,15 @@ function RoomPage({ roomId, user }) {
               )}
               <div className={styles.specItem}>
                 <span className={styles.specLabel}>면적</span>
-                <span className={styles.specValue}>{room.roomSize}㎡</span>
+                <span className={styles.specValue}>{withUnit(room.roomSize, '㎡')}</span>
               </div>
               <div className={styles.specItem}>
                 <span className={styles.specLabel}>수용인원</span>
-                <span className={styles.specValue}>{room.roomCapacity}인</span>
+                <span className={styles.specValue}>{withUnit(room.roomCapacity, '인')}</span>
               </div>
               <div className={styles.specItem}>
                 <span className={styles.specLabel}>최소기간</span>
-                <span className={styles.specValue}>{room.rentMin}개월</span>
+                <span className={styles.specValue}>{withUnit(room.rentMin, '개월')}</span>
               </div>
               <div className={styles.specItem}>
                 <span className={styles.specLabel}>채광</span>
@@ -842,7 +845,8 @@ function RoomPage({ roomId, user }) {
               <strong>{room.roomNo}호</strong>를 계약하시겠습니까?
               <br />
               <span style={{ fontSize: '12px', color: '#9a8c70' }}>
-                보증금 {costs.deposit} · 월세 {costs.rent} · 관리비 {costs.managementFee}
+                {costs.monthlyFixed != null && <>월 고정비 {costs.monthlyFixed}<br /></>}
+                {costs.rentLabel} {costs.rent} · 관리비 {costs.managementFee} · 보증금 {costs.deposit}
               </span>
             </p>
             <div

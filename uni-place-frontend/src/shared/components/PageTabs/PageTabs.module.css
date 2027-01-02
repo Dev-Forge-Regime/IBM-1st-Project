@@ -64,3 +64,15 @@
   left: 0;
   right: 0;
 }
+
+@media (max-width: 480px) {
+  .tabInner {
+    padding-inline: 12px;
+    flex-wrap: wrap;
+  }
+
+  .tabBtn {
+    flex: 1;
+    padding-inline: 8px;
+  }
+}

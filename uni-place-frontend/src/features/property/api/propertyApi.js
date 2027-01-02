@@ -122,11 +122,17 @@ export const propertyApi = {
   /**
    * 객실 전체 목록 조회 (페이지 + 다양한 필터)
    */
-  getRoomsAll: (params = {}) => {
+  getRoomsAll: (params = {}, signal) => {
     const defaults = { page: 1, size: 10, sort: 'roomId', direct: 'DESC' };
     const query = buildQuery({ ...defaults, ...params });
-    return request(`/rooms${query}`);
+    return request(`/rooms${query}`, { signal });
   },
+
+  recommendByBudget: (slots, signal) =>
+    request('/ai/chat/agent-chatbot', {
+      method: 'POST', auth: true, signal,
+      body: { intent: 'ROOM_AVAILABILITY_SEARCH', slots },
+    }),
 
   /**
    * 객실 상세 조회

@@ -468,13 +468,6 @@
   font-size: 11px;
   color: var(--muted);
 }
-.roomMiniPrice {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text);
-  font-family: var(--font-body);
-}
 
 /* ── 공용공간 그리드 ── */
 .spaceGrid {
