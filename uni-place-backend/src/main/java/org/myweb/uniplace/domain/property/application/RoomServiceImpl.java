@@ -78,10 +78,10 @@ public class RoomServiceImpl implements RoomService {
         return AdminRoomDetailResponse.fromEntity(room, files);
     }
 
-    // Only filter out missing or invalid charges for components included in the budget.
-    private static BigDecimal costFloor(BigDecimal minimum, BigDecimal maximum) {
-        if (minimum != null) return minimum.max(BigDecimal.ZERO);
-        return maximum == null ? null : BigDecimal.ZERO;
+    // Apply the same validity floor as recommendations before paging, only for requested fields.
+    private static <T extends Comparable<T>> T filterFloor(T minimum, T maximum, T floor) {
+        if (minimum == null && maximum == null) return null;
+        return minimum == null || minimum.compareTo(floor) < 0 ? floor : minimum;
     }
 
     @Override
@@ -97,26 +97,26 @@ public class RoomServiceImpl implements RoomService {
                 request.getRoomNo(),
                 request.getFloor(),
 
-                request.getMinRoomSize(),
+                filterFloor(request.getMinRoomSize(), request.getMaxRoomSize(), BigDecimal.ZERO),
                 request.getMaxRoomSize(),
 
                 request.getRoomType(),
                 request.getPetAllowedYn(),
 
-                costFloor(request.getMinDeposit(), request.getMaxDeposit()),
+                filterFloor(request.getMinDeposit(), request.getMaxDeposit(), BigDecimal.ZERO),
                 request.getMaxDeposit(),
 
-                costFloor(request.getMinRentPrice(), request.getMaxRentPrice()),
+                filterFloor(request.getMinRentPrice(), request.getMaxRentPrice(), BigDecimal.ZERO),
                 request.getMaxRentPrice(),
 
-                costFloor(request.getMinManageFee(), request.getMaxManageFee()),
+                filterFloor(request.getMinManageFee(), request.getMaxManageFee(), BigDecimal.ZERO),
                 request.getMaxManageFee(),
 
                 request.getRentType(),
                 request.getRoomSt(),
                 request.getSunDirection(),
 
-                request.getMinRoomCapacity(),
+                filterFloor(request.getMinRoomCapacity(), request.getMaxRoomCapacity(), 1),
                 request.getMaxRoomCapacity(),
 
                 request.getMinRentMin(),

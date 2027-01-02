@@ -180,6 +180,53 @@ class ContractRenewalCandidatesMySqlTest {
     }
 
     @Test
+    void areaAndCapacityCeilingsExcludeInvalidValuesBeforePagingAndSelectingThirtyCandidates() {
+        jdbc.update("""
+            INSERT INTO building (building_id, building_nm, building_addr, delete_yn)
+            VALUES (?, 'Size fixture', 'fixture', 'N')
+            """, BUILDING);
+        for (int id = 731001; id <= 731033; id++) {
+            room(id, BUILDING, 530000, "available", "N");
+        }
+        // The first 30 rooms each fail just one of the two filters.
+        jdbc.update("""
+            UPDATE rooms SET
+                room_size = CASE WHEN room_no <= 15 THEN -1 WHEN room_no = 31 THEN 0
+                                 WHEN room_no = 33 THEN 26 ELSE 25 END,
+                room_capacity = CASE WHEN room_no BETWEEN 16 AND 30 THEN 0 WHEN room_no = 31 THEN 1
+                                     WHEN room_no = 33 THEN 3 ELSE 2 END
+            WHERE building_id = ?
+            """, BUILDING);
+
+        var service = new RoomServiceImpl(rooms, null, mock(FileService.class));
+        var query = RoomSearchRequest.builder().buildingId(BUILDING).roomSt(RoomStatus.available)
+                .maxRentPrice(BigDecimal.valueOf(530000)).build();
+        var page = PageRequest.of(0, 1, Sort.by("roomId"));
+        assertThat(service.searchPage(query, page).getTotalElements()).isEqualTo(33);
+        query.setMaxRoomSize(BigDecimal.valueOf(25));
+        assertThat(service.searchPage(query, page).getTotalElements()).isEqualTo(17);
+        query.setMaxRoomCapacity(2);
+        var first = service.searchPage(query, page);
+        assertThat(first.getTotalElements()).isEqualTo(2);
+        assertThat(first.getTotalPages()).isEqualTo(2);
+        assertThat(first).extracting(RoomSummaryResponse::getRoomId).containsExactly(731031);
+        assertThat(service.searchPage(query, page.next())).extracting(RoomSummaryResponse::getRoomId)
+                .containsExactly(731032);
+
+        var buildings = mock(BuildingService.class);
+        when(buildings.searchPageWithFilters(any(), any(), any(), any())).thenReturn(Page.empty());
+        var useCase = new RoomAvailabilityUseCase(request -> AiGatewayResponse.builder()
+                .metadata(request.getSlots()).build(), service, buildings);
+        var filters = Map.of("buildingId", BUILDING, "maxRentPrice", 530000, "maxRoomSize", 25, "maxRoomCapacity", 2);
+        var response = useCase.execute(AiGatewayRequest.builder().intent(AiIntent.ROOM_AVAILABILITY_SEARCH)
+                .slots(Map.of("slots", filters)).build());
+        @SuppressWarnings("unchecked")
+        var candidates = (java.util.List<Map<String, Object>>) response.getMetadata().get("items");
+        assertThat(response.getMetadata()).containsEntry("matched_room_count", 2L);
+        assertThat(candidates).extracting(room -> room.get("room_id")).containsExactly(731031, 731032);
+    }
+
+    @Test
     void listAndChatApplyMinimumLeaseBeforePaginationAndTheThirtyRoomCutoff() {
         jdbc.update("""
             INSERT INTO building (building_id, building_nm, building_addr, delete_yn)
