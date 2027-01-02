@@ -226,7 +226,11 @@ for (const width of [320, 390, 1280]) {
     await page.reload();
     const quick = page.getByRole('region', { name: '자주 쓰는 검색 조건' });
     await expect(quick.getByRole('button', { name: /거주 기간 6개월/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: '건물 목록', exact: true })).toBeInViewport({ ratio: 1 });
+    // A reload can restore the previous vertical scroll position below the tabs.
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    for (const name of ['방 목록', '공용공간', '건물 목록']) {
+      await expect(page.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
+    }
     await expect(choose(page, 101)).toHaveAttribute('aria-pressed', 'true');
     await page.getByText('102호 · 1층', { exact: true }).click();
     await open.click();
