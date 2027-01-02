@@ -603,6 +603,46 @@ class AiWireContractTest {
     }
 
     @Test
+    void chatUsesThePlannedTermToSelectRoomsBeforeAskingFastApi() throws Exception {
+        var body = json.readValue("""
+            {"intent":"ROOM_AVAILABILITY_SEARCH","slots":{
+              "rentType":"monthly_rent","minRentMin":1,"maxRentMin":6,"maxRentPrice":530000}}
+            """, AiAgentChatbotRequest.class);
+        var rooms = mock(RoomService.class);
+        var buildings = mock(BuildingService.class);
+        when(buildings.searchPageWithFilters(any(), any(), any(), any())).thenReturn(Page.empty());
+        var match = RoomSummaryResponse.builder().roomId(73).roomSt(RoomStatus.available)
+                .rentType(RentType.monthly_rent).rentMin(6).rentPrice(new BigDecimal("530000"))
+                .manageFee(BigDecimal.ZERO).build();
+        when(rooms.searchPage(any(), any())).thenAnswer(invocation -> {
+            org.myweb.uniplace.domain.property.api.dto.request.RoomSearchRequest query = invocation.getArgument(0);
+            assertThat(query.getRoomSt()).isEqualTo(RoomStatus.available);
+            assertThat(query.getRentType()).isEqualTo(RentType.monthly_rent);
+            assertThat(query.getMinRentMin()).isOne();
+            assertThat(query.getMaxRentMin()).isEqualTo(6);
+            assertThat(query.getMaxRentPrice()).isEqualByComparingTo("530000");
+            return new PageImpl<>(List.of(match));
+        }).thenReturn(Page.empty());
+        var useCase = new RoomAvailabilityUseCase(gateway, rooms, buildings);
+        var controller = new AiController(useCase::execute, json, null, client, null);
+        try {
+            authenticate(USER, "tenant");
+            var result = controller.agentChatbot(body).getData();
+            var recommendations = json.valueToTree(result.getMetadata()).path("recommendations");
+            assertThat(recommendations.size()).isOne();
+            assertThat(recommendations.get(0).path("room_id").intValue()).isEqualTo(73);
+            assertThat(result.getAnswer()).contains("월세 530,000원", "관리비 0원");
+
+            var empty = controller.agentChatbot(body).getData();
+            var remaining = json.valueToTree(empty.getMetadata()).path("recommendations");
+            assertThat(remaining.isArray()).isTrue();
+            assertThat(remaining.size()).isZero();
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
     void chatRoomPreferencesRejectChangedOrUnavailableCandidates() throws Exception {
         var body = json.readValue("""
             {"intent":"ROOM_AVAILABILITY_SEARCH","slots":{

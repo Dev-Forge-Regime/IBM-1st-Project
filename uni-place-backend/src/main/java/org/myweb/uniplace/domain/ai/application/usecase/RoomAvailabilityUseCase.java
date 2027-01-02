@@ -50,6 +50,7 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
     private static final Set<String> SEARCH_FIELDS = Set.of(
             "buildingId", "buildingNm", "buildingAddr", "roomNo", "roomType", "rentType", "sunDirection",
             "roomCapacity", "minRoomCapacity", "maxRoomCapacity", "minParkingCapacity",
+            "minRentMin", "maxRentMin",
             "minRoomSize", "maxRoomSize", "floor", "petAllowedYn", "option", "rentPrice",
             "minRentPrice", "maxRentPrice", "minDeposit", "maxDeposit", "minManageFee", "maxManageFee");
 
@@ -124,12 +125,24 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
             roomOptions = options.stream().filter(value -> !isParkingOption(value)).collect(Collectors.joining(","));
         }
         BigDecimal maxRent = decimalSlot(slots, "max_rent_price", "maxRentPrice", "rent_price", "rentPrice");
+        RentType rentType = enumSlot(RentType.class, stringSlot(slots, "rent_type", "rentType"));
+        Integer minMonths = takeMonthBound(slots, "min_rent_min", "minRentMin");
+        Integer maxMonths = takeMonthBound(slots, "max_rent_min", "maxRentMin");
+        if (minMonths != null || maxMonths != null) {
+            if (minMonths == null) minMonths = 1;
+            if (rentType == RentType.stay || (maxMonths != null && minMonths > maxMonths)) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST);
+            }
+            rentType = RentType.monthly_rent;
+        }
         RoomSearchRequest roomSearchRequest = RoomSearchRequest.builder()
                 .buildingId(intSlot(slots, 1, "building_id", "buildingId"))
                 .buildingNm(stringSlot(slots, "building_nm", "buildingNm"))
                 .buildingAddr(stringSlot(slots, "building_addr", "buildingAddr"))
                 .roomNo(intSlot(slots, 1, "room_no", "roomNo"))
-                .rentType(enumSlot(RentType.class, stringSlot(slots, "rent_type", "rentType")))
+                .rentType(rentType)
+                .minRentMin(minMonths)
+                .maxRentMin(maxMonths)
                 .sunDirection(enumSlot(SunDirection.class, stringSlot(slots, "sun_direction", "sunDirection")))
                 .maxRentPrice(maxRent)
                 .minRentPrice(decimalSlot(slots, "min_rent_price", "minRentPrice"))
@@ -223,6 +236,19 @@ public class RoomAvailabilityUseCase extends AbstractForwardUseCase {
         } catch (ArithmeticException invalid) {
             throw new BusinessException(ErrorCode.BAD_REQUEST);
         }
+    }
+
+    // Lease bounds apply to the database query only, not the recommendation payload.
+    private Integer takeMonthBound(Map<String, Object> slots, String... keys) {
+        for (String key : keys) {
+            Object raw = slots.get(key);
+            if (raw != null && !raw.toString().trim().matches("[0-9]+")) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST);
+            }
+        }
+        Integer months = intSlot(slots, 1, keys);
+        slots.keySet().removeAll(List.of(keys));
+        return months;
     }
 
     private BigDecimal areaSlot(Map<String, Object> slots, String... keys) {

@@ -56,6 +56,7 @@ class RoomAvailabilityUseCaseTest {
                 Map.entry("rentType", "monthly_rent"), Map.entry("sun_direction", "s"),
                 Map.entry("roomType", "투룸"), Map.entry("pet_allowed_yn", "N"), Map.entry("floor", -1),
                 Map.entry("min_room_capacity", 2), Map.entry("maxRoomCapacity", 4),
+                Map.entry("min_rent_min", "3"), Map.entry("maxRentMin", 6),
                 Map.entry("minParkingCapacity", 0), Map.entry("minRoomSize", 0), Map.entry("max_room_size", "23.25"),
                 Map.entry("maxRentPrice", "600000"), Map.entry("max_manage_fee", 0),
                 Map.entry("roomSt", "contracted"))));
@@ -69,6 +70,8 @@ class RoomAvailabilityUseCaseTest {
         assertThat(query.getFloor()).isEqualTo(-1);
         assertThat(query.getMinRoomCapacity()).isEqualTo(2);
         assertThat(query.getMaxRoomCapacity()).isEqualTo(4);
+        assertThat(query.getMinRentMin()).isEqualTo(3);
+        assertThat(query.getMaxRentMin()).isEqualTo(6);
         assertThat(query.getMinParkingCapacity()).isZero();
         assertThat(query.getMinRoomSize()).isZero();
         assertThat(query.getMaxRoomSize()).isEqualByComparingTo("23.25");
@@ -90,7 +93,43 @@ class RoomAvailabilityUseCaseTest {
         assertThat(query.getFloor()).isZero();
         assertThat(query.getSunDirection()).isNull();
         assertThat(query.getRentType()).isNull();
+        assertThat(query.getMinRentMin()).isNull();
+        assertThat(query.getMaxRentMin()).isNull();
         assertThat(query.getMinParkingCapacity()).isNull();
+    }
+
+    @Test
+    void monthsRestrictMonthlyCandidatesInSpringWithoutForwardingTheSearchBounds() {
+        var query = search(Map.of("slots", Map.of("max_rent_min", "6", "maxRentPrice", 520000)));
+        assertThat(query.getRentType()).isEqualTo(RentType.monthly_rent);
+        assertThat(query.getRoomSt()).isEqualTo(RoomStatus.available);
+        assertThat(query.getMinRentMin()).isOne();
+        assertThat(query.getMaxRentMin()).isEqualTo(6);
+
+        var forwarded = ArgumentCaptor.forClass(AiGatewayRequest.class);
+        verify(gateway).execute(forwarded.capture());
+        assertThat(forwarded.getValue().getSlots()).containsEntry("maxRentPrice", 520000)
+                .doesNotContainKeys("slots", "minRentMin", "min_rent_min", "maxRentMin", "max_rent_min");
+    }
+
+    @Test
+    void flatTermBoundsAreInclusiveAndConsumedWithoutChangingTheInput() {
+        Map<String, Object> filters = Map.of("minRentMin", 1, "max_rent_min", 1);
+        var query = search(filters);
+        assertThat(query.getMinRentMin()).isOne();
+        assertThat(query.getMaxRentMin()).isOne();
+        var forwarded = ArgumentCaptor.forClass(AiGatewayRequest.class);
+        verify(gateway).execute(forwarded.capture());
+        assertThat(forwarded.getValue().getSlots())
+                .doesNotContainKeys("minRentMin", "min_rent_min", "maxRentMin", "max_rent_min");
+    }
+
+    @Test
+    void lowerBoundAloneDoesNotCapTheMinimumLease() {
+        var query = search(Map.of("min_rent_min", 3));
+        assertThat(query.getMinRentMin()).isEqualTo(3);
+        assertThat(query.getMaxRentMin()).isNull();
+        assertThat(query.getRentType()).isEqualTo(RentType.monthly_rent);
     }
 
     @Test
@@ -125,6 +164,9 @@ class RoomAvailabilityUseCaseTest {
                 Map.of("roomCapacity", -1), Map.of("max_room_capacity", 2147483648L),
                 Map.of("minParkingCapacity", -1), Map.of("floor", "-2147483649"), Map.of("floor", "1.1"),
                 Map.of("min_room_size", "-0.1"), Map.of("maxRoomSize", -1),
+                Map.of("maxRentMin", 0), Map.of("min_rent_min", "-1"), Map.of("maxRentMin", 2.5),
+                Map.of("max_rent_min", "1e3"), Map.of("minRentMin", " "), Map.of("maxRentMin", 2147483648L),
+                Map.of("minRentMin", 7, "max_rent_min", 6), Map.of("maxRentMin", 6, "rentType", "stay"),
                 Map.of("rentType", "unknown"), Map.of("sun_direction", "northwest"))) {
             var request = AiGatewayRequest.builder().intent(AiIntent.ROOM_AVAILABILITY_SEARCH)
                     .slots(Map.of("slots", invalid)).build();

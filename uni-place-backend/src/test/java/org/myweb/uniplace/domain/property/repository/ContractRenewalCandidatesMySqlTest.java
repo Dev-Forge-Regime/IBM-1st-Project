@@ -13,6 +13,8 @@ import org.myweb.uniplace.domain.property.api.dto.response.RoomSummaryResponse;
 import org.myweb.uniplace.domain.property.application.BuildingService;
 import org.myweb.uniplace.domain.property.application.RoomServiceImpl;
 import org.myweb.uniplace.domain.property.domain.entity.Room;
+import org.myweb.uniplace.domain.property.domain.enums.RentType;
+import org.myweb.uniplace.domain.property.domain.enums.RoomStatus;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -175,6 +177,47 @@ class ContractRenewalCandidatesMySqlTest {
         assertThat(response.getMetadata()).containsEntry("matched_room_count", 1L);
         assertThat(candidates).singleElement().satisfies(room -> assertThat(room)
                 .containsEntry("room_id", 731031));
+    }
+
+    @Test
+    void listAndChatApplyMinimumLeaseBeforePaginationAndTheThirtyRoomCutoff() {
+        jdbc.update("""
+            INSERT INTO building (building_id, building_nm, building_addr, delete_yn)
+            VALUES (?, 'Term fixture', 'fixture', 'N')
+            """, BUILDING);
+        for (int id = 731001; id <= 731032; id++) {
+            room(id, BUILDING, 500000, "available", "N");
+        }
+        room(731033, BUILDING, 500000, "contracted", "N");
+        jdbc.update("""
+            UPDATE rooms SET rent_type = CASE WHEN room_id = 731004 THEN 'stay' ELSE 'monthly_rent' END,
+                rent_min = CASE room_id
+                    WHEN 731001 THEN NULL WHEN 731002 THEN 0 WHEN 731003 THEN -1 WHEN 731004 THEN 1
+                    WHEN 731031 THEN 1 WHEN 731032 THEN 6 WHEN 731033 THEN 6 ELSE 12 END
+            WHERE building_id = ?
+            """, BUILDING);
+
+        var service = new RoomServiceImpl(rooms, null, mock(FileService.class));
+        var query = RoomSearchRequest.builder().buildingId(BUILDING).roomSt(RoomStatus.available)
+                .rentType(RentType.monthly_rent).minRentMin(1).maxRentMin(6).build();
+        var first = service.searchPage(query, PageRequest.of(0, 1, Sort.by("roomId")));
+        assertThat(first.getTotalElements()).isEqualTo(2);
+        assertThat(first.getTotalPages()).isEqualTo(2);
+        assertThat(first).extracting(RoomSummaryResponse::getRoomId).containsExactly(731031);
+        assertThat(service.searchPage(query, PageRequest.of(1, 1, Sort.by("roomId"))))
+                .extracting(RoomSummaryResponse::getRoomId).containsExactly(731032);
+
+        var buildings = mock(BuildingService.class);
+        when(buildings.searchPageWithFilters(any(), any(), any(), any())).thenReturn(Page.empty());
+        var useCase = new RoomAvailabilityUseCase(request -> AiGatewayResponse.builder()
+                .metadata(request.getSlots()).build(), service, buildings);
+        var response = useCase.execute(AiGatewayRequest.builder().intent(AiIntent.ROOM_AVAILABILITY_SEARCH)
+                .slots(Map.of("slots", Map.of("buildingId", BUILDING, "maxRentMin", 6, "maxRentPrice", 500000)))
+                .build());
+        @SuppressWarnings("unchecked")
+        var candidates = (java.util.List<Map<String, Object>>) response.getMetadata().get("items");
+        assertThat(response.getMetadata()).containsEntry("matched_room_count", 2L);
+        assertThat(candidates).extracting(room -> room.get("room_id")).containsExactly(731031, 731032);
     }
 
     @Test
