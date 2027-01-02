@@ -193,7 +193,7 @@ for (const width of [320, 390, 1280]) {
   });
 }
 
-for (const width of [390, 1280]) {
+for (const width of [320, 390, 1280]) {
   test(`a period search is explicit and preserves room filters at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 840 });
     const rooms = await mockRooms(page);
@@ -226,6 +226,7 @@ for (const width of [390, 1280]) {
     await page.reload();
     const quick = page.getByRole('region', { name: '자주 쓰는 검색 조건' });
     await expect(quick.getByRole('button', { name: /거주 기간 6개월/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: '건물 목록', exact: true })).toBeInViewport({ ratio: 1 });
     await expect(choose(page, 101)).toHaveAttribute('aria-pressed', 'true');
     await page.getByText('102호 · 1층', { exact: true }).click();
     await open.click();
@@ -465,6 +466,7 @@ test('mobile search combines quick filters, validates area and keeps them across
 });
 
 test('opted-in matching rechecks filters on detail, fills gaps in rank order and clears outdated results', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 840 });
   const rooms = await mockRooms(page);
   for (const room of rooms) Object.assign(room, { buildingId: 7, petAllowedYn: 'Y', parkingCapacity: 2 });
   Object.assign(rooms[3].rentalCosts, { rent: 500000, managementFee: 50000 });
@@ -492,6 +494,7 @@ test('opted-in matching rechecks filters on detail, fills gaps in rank order and
   await expect(cards.nth(0).getByText('월 고정비 550,000원')).toBeVisible();
   await expect(cards.nth(1).getByText('월 고정비 530,000원')).toBeVisible();
   await expect(cards.nth(2).getByText('월 고정비 미정')).toBeVisible();
+  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
   expect(requests).toEqual([{ intent: 'ROOM_AVAILABILITY_SEARCH', slots: {
     buildingId: 7, roomType: 'one_room', minRoomSize: 24, maxRentPrice: 530000, petAllowedYn: 'Y', minParkingCapacity: 1,
   } }]);
