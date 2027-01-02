@@ -119,7 +119,10 @@ function ComparisonDialog({ selection, onClose, budget, initialMonths, onSearch 
   const loading = ids.some(id => !columns[id]);
   const canCompare = !loading && ready.length >= 2;
   const estimates = ids.map(id => estimateRoomTerm(columns[id], months));
-  const gaps = canCompare && !termError ? monthlyGaps(estimates.map(estimate => estimate.monthly)) : [];
+  const amounts = canCompare && !termError ? estimates.map(estimate => estimate.monthly) : [];
+  const gaps = monthlyGaps(amounts);
+  const termGaps = months > 1 && new Set(amounts.filter(value => value != null)).size > 1
+    ? monthlyGaps(amounts, months) : [];
   const visibleRows = rows.map(([label], index) => ({
     label, index, different: new Set(ready.map(id => columns[id].values[index])).size > 1,
   })).filter(row => !differences || !canCompare || row.different);
@@ -195,6 +198,12 @@ function ComparisonDialog({ selection, onClose, budget, initialMonths, onSearch 
                 ))}
               </tr>
             )}
+            {termGaps.length > 0 && (
+              <tr className={styles.balanceRow}>
+                <th scope="row">{months}개월 차액</th>
+                {ids.map((id, index) => <td key={id}>{termGaps[index] ?? '—'}</td>)}
+              </tr>
+            )}
             {hasMonthly && limit != null && !termError && (
               <tr className={styles.balanceRow} aria-live="polite">
                 <th scope="row">월 한도 대비</th>
@@ -227,7 +236,7 @@ function ComparisonDialog({ selection, onClose, budget, initialMonths, onSearch 
         {hasStay && '단기 이용료는 월 단위로 환산하지 않습니다. '}
         {hasMonthly && !months && '보증금은 월 고정비에서 제외합니다. '}
         {hasMonthly && months && '최소 거주 기간을 충족한 방만 계산합니다. '}
-        {gaps.length > 0 && '차액은 최저 월 고정비 기준입니다.'}
+        {gaps.length > 0 && '차액은 같은 기간의 최저 고정비 기준입니다.'}
       </p>
     </dialog>
   );

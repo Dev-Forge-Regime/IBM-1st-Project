@@ -22,6 +22,7 @@ import { comparisonKey, useRoomSelection } from '../hooks/useRoomSelection';
 import { rentTypeLabel, roomTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
 import { parseBudget, readBudget } from '../utils/roomBudget';
 import { formatRoomCosts } from '../utils/roomCosts';
+import { searchMonths } from '../utils/roomPreferences';
 
 function StarRating({ value = 0, size = 'md' }) {
   return (
@@ -185,6 +186,7 @@ function RoomPage({ roomId, user }) {
   const selection = useRoomSelection(user);
   const search = state?.fromList && typeof state.search === 'string' ? state.search : '';
   const params = useMemo(() => new URLSearchParams(search), [search]);
+  const months = state?.budgetOnly ? undefined : searchMonths(params.get('maxRentMin')).months;
   const { budget } = useMemo(() => parseBudget(readBudget(params)), [params]);
   const backToList = () => navigate({ pathname: '/rooms', search });
   const searchByTerm = filters => {
@@ -325,7 +327,7 @@ function RoomPage({ roomId, user }) {
     }
   };
 
-  const costs = room ? formatRoomCosts(room) : null;
+  const costs = room ? formatRoomCosts(room, months) : null;
   if (roomLoading) {
     return (
       <div className={styles.page}>
@@ -381,7 +383,7 @@ function RoomPage({ roomId, user }) {
 
       <div className={styles.container}>
         {selection.ids.length > 0 && (
-          <RoomComparison selection={selection} budget={budget} initialMonths={params.get('maxRentMin')}
+          <RoomComparison selection={selection} budget={budget} initialMonths={months}
             onSearch={searchByTerm} />
         )}
         {/* ── 상단: 이미지 + 기본정보 ── */}

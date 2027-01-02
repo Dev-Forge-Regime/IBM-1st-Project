@@ -72,6 +72,13 @@ describe('monthly differences for available rooms', () => {
     ])).toEqual(['공동 최저', '공동 최저', '+0.01원']);
   });
 
+  it('compares the full term using exact monthly differences and only eligible rooms', () => {
+    expect(monthlyGaps([null, '530000', '550000'], 6)).toEqual([null, '최저', '+120,000원']);
+    expect(monthlyGaps(['0', '0.00', '0.01'], 12)).toEqual(['공동 최저', '공동 최저', '+0.12원']);
+    expect(monthlyGaps(['0', null], 12)).toEqual([]);
+    expect(monthlyGaps(['0', '1'], 1.5)).toEqual([]);
+  });
+
   it.each([{ roomSt: 'contracted' }, { roomSt: null }, { rentType: 'stay' }, { rentType: null },
     { manageFee: null }, { currency: 'USD' }, { unit: 'minor' }])(
     'does not declare a single eligible listing lowest when the other is %o', override => {
@@ -121,6 +128,15 @@ describe('estimated fixed costs over a stay', () => {
     expect(estimate(undefined, { rentMin: null })).toEqual({ monthly: '550000' });
   });
 
+  it('uses the same eligible monthly cost for cards and comparisons', () => {
+    const listing = { ...room, ...structured({ rent: '500000.01', managementFee: '30000.09' }) };
+    const costs = formatRoomCosts(listing, 6);
+    expect(costs.term).toMatchObject({ months: 6, total: '3,180,000.6원' });
+    expect(costs.term.total).toBe(estimateRoomTerm({ ...listing, ...costs }, 6).total);
+    expect(formatRoomCosts(room).term).toBeNull();
+    expect(formatRoomCosts(room, 1.5).term).toBeNull();
+  });
+
   it.each([
     [{ rentMin: 7 }, '최소 7개월'], [{ rentMin: 0 }, '기간 확인 필요'],
     [{ rentMin: null }, '기간 확인 필요'], [{ rentMin: 2.5 }, '기간 확인 필요'],
@@ -128,5 +144,8 @@ describe('estimated fixed costs over a stay', () => {
     [{ manageFee: null }, '비용 확인 필요'], [{ currency: 'USD' }, '비용 확인 필요'],
   ])('excludes an unverified stay from totals and monthly rankings (%o)', (overrides, reason) => {
     expect(estimate(6, overrides)).toEqual({ reason });
+    const { term } = formatRoomCosts({ ...room, ...overrides }, 6);
+    expect(term.reason).toBe(reason);
+    expect(term.total).toBeUndefined();
   });
 });

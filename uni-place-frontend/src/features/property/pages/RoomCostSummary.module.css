@@ -33,6 +33,24 @@
   gap: 0 5px;
 }
 
+.term,
+.termWarning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  padding: 6px 8px;
+  background: #edf5ef;
+  color: #20533a;
+  border-radius: 6px;
+}
+
+.termWarning {
+  background: #fff2e6;
+  color: #873f15;
+}
+
 .deposit {
   margin-top: 2px;
   border-top: 1px solid #e9e2d8;

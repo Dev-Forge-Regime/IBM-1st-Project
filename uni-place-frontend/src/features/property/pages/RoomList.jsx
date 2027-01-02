@@ -202,8 +202,8 @@ function StarRating({ value = 0, count = 0 }) {
 }
 
 // ─── 방 카드 ─────────────────────────────────────────────────
-function RoomCard({ room, onClick }) {
-  const costs = formatRoomCosts(room);
+function RoomCard({ room, months, onClick }) {
+  const costs = formatRoomCosts(room, months);
   const stClass = {
     available: styles.statusAvailable,
     reserved: styles.statusOccupied,
@@ -1218,7 +1218,7 @@ const TAB_IMAGES = {
                 <div className={styles.grid}>
                   {rooms.map(room => (
                     <div className={styles.candidate} key={room.roomId}>
-                      <RoomCard room={room} onClick={id =>
+                      <RoomCard room={room} months={preferences.filters.maxRentMin} onClick={id =>
                         navigate(`/rooms/${id}`, { state: { fromList: true, search: location.search } })
                       } />
                       <CompareToggle room={room} selection={selection} />

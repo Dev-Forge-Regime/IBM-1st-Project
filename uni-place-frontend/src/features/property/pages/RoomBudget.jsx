@@ -34,7 +34,7 @@ async function fetchSuggestions(budget, filters, signal) {
       if (value?.roomId !== batch[index] || !matchesPreferences(value, filters) || budgetIssues(value, budget).length) return;
       const { roomId, buildingNm, buildingAddr, roomNo, roomType, roomSize, floor, rentMin } = value;
       rooms.push({ roomId, buildingNm, buildingAddr, roomNo, roomType, roomSize, floor, rentMin,
-        costs: formatRoomCosts(value) });
+        costs: formatRoomCosts(value, filters.maxRentMin) });
     });
   }
   return { rooms, skipped: rooms.length < Math.min(comparisonLimit, options.length) };
@@ -90,7 +90,7 @@ function Suggestions({ budget, selection, preferences, unavailable }) {
         <ul className={styles.cards} aria-label="예산에 맞는 추천 방">
           {result.rooms.map(room => (
             <li key={room.roomId}>
-              <Link to={`/rooms/${room.roomId}`} state={{ fromList: true, search }}>
+              <Link to={`/rooms/${room.roomId}`} state={{ fromList: true, search, budgetOnly: !includeFilters }}>
                 {formatBuildingDisplay(room)} {room.roomNo}호
               </Link>
               <span>{roomTypeLabel[room.roomType] ?? '유형 미정'} · {withUnit(room.roomSize, '㎡')} · {withUnit(room.floor, '층')}</span>

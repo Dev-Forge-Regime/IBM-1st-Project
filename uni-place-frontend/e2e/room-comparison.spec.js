@@ -159,12 +159,14 @@ for (const width of [320, 390, 1280]) {
     await expect(monthly.getByRole('cell').first()).toContainText('최저');
     const duration = dialog.getByRole('textbox', { name: /예상 거주 기간/ });
     const costs = dialog.getByRole('row', { name: /^\d+개월 고정비 / });
+    const gaps = dialog.getByRole('row', { name: /^\d+개월 차액 / });
     const requests = [];
     page.on('request', request => {
       if (request.url().startsWith(`${origin}/api/rooms`)) requests.push(request.url());
     });
     await duration.fill('6');
     await expect(costs.getByRole('cell')).toHaveText(['최소 12개월', '3,180,000원', '3,300,000원']);
+    await expect(gaps.getByRole('cell')).toHaveText(['—', '최저', '+120,000원']);
     await expect(monthly.getByRole('cell')).toHaveText(['500,000원', '530,000원최저', '550,000원+20,000원']);
     await dialog.getByRole('textbox', { name: /월 고정비 한도/ }).fill('540000');
     await expect(dialog.getByRole('row', { name: /^월 한도 대비 / }).getByRole('cell'))
@@ -173,6 +175,7 @@ for (const width of [320, 390, 1280]) {
     expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await duration.fill('12');
     await expect(costs.getByRole('cell').first()).toHaveText('6,000,000원');
+    await expect(gaps.getByRole('cell')).toHaveText(['최저', '+360,000원', '+600,000원']);
     await expect(monthly.getByRole('cell').first()).toContainText('최저');
     await duration.fill('0');
     await expect(duration).toHaveAttribute('aria-invalid', 'true');
@@ -183,6 +186,7 @@ for (const width of [320, 390, 1280]) {
     await duration.fill('6');
     await dialog.getByRole('button', { name: '가람 102호 제외' }).click();
     await expect(costs.getByRole('cell')).toHaveText(['최소 12개월', '3,300,000원']);
+    await expect(gaps).toHaveCount(0);
     await expect(monthly.getByText('최저')).toHaveCount(0);
     expect(requests).toEqual([]);
     await expect(page).toHaveURL(`${origin}/rooms?maxRentPrice=530000`);
@@ -250,6 +254,38 @@ for (const width of [320, 390, 1280]) {
   });
 }
 
+for (const width of [320, 1280]) {
+  test(`estimates the selected stay on cards and rechecks current costs on detail at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    const rooms = await mockRooms(page);
+    for (const room of rooms) room.rentMin = 6;
+    Object.assign(rooms[0].rentalCosts, { managementFee: 30000, refundableDeposit: 10000000 });
+    Object.assign(rooms[2].rentalCosts, { rent: 0, managementFee: 0 });
+    await page.goto(`${origin}/rooms?maxRentMin=6`);
+    const amounts = page.getByText(/^6개월 (예상 고정비|거주) /);
+    await expect(amounts).toHaveText([
+      '6개월 예상 고정비 3,180,000원', '6개월 거주 비용 확인 필요',
+      '6개월 예상 고정비 0원', '6개월 거주 비용 확인 필요',
+    ]);
+    expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
+
+    rooms[0].rentalCosts.managementFee = 50000;
+    await page.getByText('101호 · 1층', { exact: true }).click();
+    await expect(page).toHaveURL(`${origin}/rooms/1`);
+    await expect(amounts).toHaveText('6개월 예상 고정비 3,300,000원');
+    await expect(page.getByText('보증금 10,000,000원', { exact: true })).toBeVisible();
+    rooms[0].rentMin = 12;
+    await page.reload();
+    await expect(amounts).toHaveText('6개월 거주 최소 12개월');
+    await page.getByRole('navigation', { name: '현재 위치' }).getByText('방 찾기').click();
+    await page.getByRole('button', { name: /거주 기간 6개월/ }).click();
+    await page.getByRole('button', { name: '기간 초기화' }).click();
+    await expect(page).not.toHaveURL(/RentMin/);
+    await expect(page.getByText('101호 · 1층', { exact: true })).toBeVisible();
+    await expect(amounts).toHaveCount(0);
+  });
+}
+
 test('monthly quick filter rejects invalid periods and clears when switching to a short stay', async ({ page }) => {
   await mockRooms(page);
   await page.goto(`${origin}/rooms?maxRentMin=1e2&maxRentPrice=0`);
@@ -275,6 +311,7 @@ test('monthly quick filter rejects invalid periods and clears when switching to 
 test('period applies to recommendations only on opt-in and is checked against current room details', async ({ page }) => {
   const rooms = await mockRooms(page);
   rooms.forEach((room, index) => { room.rentMin = [7, null, 6, 3][index]; });
+  rooms[2].rentalCosts.managementFee = 30000;
   await page.addInitScript(() => localStorage.setItem('access_token', 'fixture'));
   await page.route(`${origin}/api/users/me`, route => route.fulfill({
     json: { success: true, data: { userId: 'tenant', userRole: 'tenant' } },
@@ -289,10 +326,19 @@ test('period applies to recommendations only on opt-in and is checked against cu
   await page.getByRole('button', { name: 'AI 예산 추천' }).click();
   const list = page.getByRole('list', { name: '예산에 맞는 추천 방' });
   await expect(list.getByRole('link')).toHaveCount(3);
+  await expect(list.getByText(/개월 예상 고정비/)).toHaveCount(0);
+  await list.getByRole('link', { name: '가람 103호' }).click();
+  await expect(page.getByText('월 고정비 530,000원')).toBeVisible();
+  await expect(page.getByText(/개월 예상 고정비/)).toHaveCount(0);
+  await page.getByRole('navigation', { name: '현재 위치' }).getByText('방 찾기').click();
+  await expect(page).toHaveURL(/maxRentMin=6/);
   await page.getByRole('checkbox', { name: /검색 조건도 적용.*거주 6개월/ }).check();
   await page.getByRole('button', { name: 'AI 맞춤 추천' }).click();
   await expect(list.getByRole('link')).toHaveText(['가람 103호', '가람 104호']);
   await expect(list.getByText(/^최소 계약 /)).toHaveText(['최소 계약 6개월', '최소 계약 3개월']);
+  await expect(list.getByText(/^6개월 (예상 고정비|거주) /)).toHaveText([
+    '6개월 예상 고정비 3,180,000원', '6개월 거주 비용 확인 필요',
+  ]);
   expect(requests).toEqual([{ maxRentPrice: 530000 },
     { maxRentPrice: 530000, rentType: 'monthly_rent', minRentMin: 1, maxRentMin: 6 }]);
   await page.getByRole('button', { name: '입주 가능', exact: true }).click();
