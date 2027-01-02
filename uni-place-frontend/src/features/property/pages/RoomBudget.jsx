@@ -32,8 +32,9 @@ async function fetchSuggestions(budget, filters, signal) {
     const results = await Promise.allSettled(batch.map(id => propertyApi.getRoomDetail(id, signal)));
     results.forEach(({ value }, index) => {
       if (value?.roomId !== batch[index] || !matchesPreferences(value, filters) || budgetIssues(value, budget).length) return;
-      const { roomId, buildingNm, buildingAddr, roomNo, roomType, roomSize, floor } = value;
-      rooms.push({ roomId, buildingNm, buildingAddr, roomNo, roomType, roomSize, floor, costs: formatRoomCosts(value) });
+      const { roomId, buildingNm, buildingAddr, roomNo, roomType, roomSize, floor, rentMin } = value;
+      rooms.push({ roomId, buildingNm, buildingAddr, roomNo, roomType, roomSize, floor, rentMin,
+        costs: formatRoomCosts(value) });
     });
   }
   return { rooms, skipped: rooms.length < Math.min(comparisonLimit, options.length) };
@@ -93,6 +94,9 @@ function Suggestions({ budget, selection, preferences, unavailable }) {
                 {formatBuildingDisplay(room)} {room.roomNo}호
               </Link>
               <span>{roomTypeLabel[room.roomType] ?? '유형 미정'} · {withUnit(room.roomSize, '㎡')} · {withUnit(room.floor, '층')}</span>
+              {includeFilters && preferences.filters.maxRentMin != null && (
+                <span>최소 계약 {room.rentMin}개월</span>
+              )}
               <RoomCostSummary costs={room.costs} />
               <CompareToggle room={room} selection={selection} />
             </li>

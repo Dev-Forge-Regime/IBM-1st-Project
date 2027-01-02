@@ -5,6 +5,7 @@ import { propertyApi } from '../api/propertyApi';
 import { comparisonLimit } from '../hooks/useRoomSelection';
 import { budgetIssues, budgetMatchLabel, parseBudgetAmount } from '../utils/roomBudget';
 import { estimateRoomTerm, formatRoomCosts, monthlyBalance, monthlyGaps, parseStayMonths } from '../utils/roomCosts';
+import { monthlySearch, searchMonths } from '../utils/roomPreferences';
 import { rentTypeLabel, roomTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
 import styles from './RoomList.module.css';
 
@@ -86,13 +87,13 @@ function BalanceCell({ estimate, limit, showTerm }) {
   return <td className={balance.over ? styles.budgetWarning : styles.budgetMatch}>{balance.text}</td>;
 }
 
-function ComparisonDialog({ selection, onClose, budget }) {
+function ComparisonDialog({ selection, onClose, budget, initialMonths, onSearch }) {
   const dialog = useRef(null);
   const [differences, setDifferences] = useState(false);
   const [columns, setColumns] = useState({});
   const [limitInput, setLimitInput] = useState('');
   const { amount: limit, error: limitError } = parseBudgetAmount(limitInput, '월 고정비 한도');
-  const [termInput, setTermInput] = useState('');
+  const [termInput, setTermInput] = useState(String(initialMonths ?? ''));
   const { months, error: termError } = parseStayMonths(termInput);
   // Removing a room must not refresh the other columns.
   const [requested, setRequested] = useState(selection.ids);
@@ -142,6 +143,19 @@ function ComparisonDialog({ selection, onClose, budget }) {
             mode="numeric" value={termInput} onChange={setTermInput} error={termError} />
           <span>{months ? '현재 월세와 관리비로 계산한 예상액입니다. 보증금은 별도입니다.'
             : '월세와 관리비의 합계를 이 표에서만 비교합니다.'}</span>
+          {months && months !== Number(initialMonths) && (
+            <div className={styles.termSearch}>
+              {searchMonths(months).error ? <span>검색에 적용할 수 없는 기간입니다.</span> : (
+                <>
+                  <span>검색하면 기간이 주소에 표시됩니다. 월 한도는 이 표에서만 사용합니다.</span>
+                  <button type="button" onClick={() => {
+                    onClose();
+                    onSearch(monthlySearch(months));
+                  }}>{months}개월 월세방 찾기</button>
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
       {ids.some(id => columns[id]?.error) && (
@@ -219,14 +233,17 @@ function ComparisonDialog({ selection, onClose, budget }) {
   );
 }
 
-export default function RoomComparison({ selection, budget }) {
+export default function RoomComparison({ selection, budget, initialMonths, onSearch }) {
   const [open, setOpen] = useState(false);
   return (
     <div className={styles.compareBar}>
       <strong aria-live="polite">비교 {selection.ids.length} / {comparisonLimit}</strong>
       <button type="button" onClick={selection.clear}>전체 해제</button>
       <button type="button" onClick={() => setOpen(true)}>비교표 보기</button>
-      {open && <ComparisonDialog budget={budget} selection={selection} onClose={() => setOpen(false)} />}
+      {open && (
+        <ComparisonDialog budget={budget} selection={selection} onClose={() => setOpen(false)}
+          initialMonths={initialMonths} onSearch={onSearch} />
+      )}
     </div>
   );
 }

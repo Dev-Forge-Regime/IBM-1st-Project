@@ -825,6 +825,24 @@
   color: #675b49;
   word-break: keep-all;
 }
+.termSearch {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  color: #564b3c;
+  font-size: 13px;
+  word-break: keep-all;
+}
+.termSearch span { flex: 1 1 200px; }
+.comparison .termSearch button {
+  background: #62461e;
+  color: white;
+  border: 0;
+  font-weight: 600;
+  min-height: 40px;
+}
 .comparisonField label {
   display: block;
   margin-bottom: 5px;
@@ -990,7 +1008,9 @@
 .quickFilters input { display: block; width: 100%; margin-top: 6px; box-sizing: border-box; }
 .quickFilters form button, .quickFilters input { border-radius: 8px; }
 .quickFilters [role="alert"] { color: #893e17; flex-basis: 100%; }
+.termHint { flex-basis: 100%; font-size: 13px; word-break: keep-all; }
 @media (max-width: 600px) {
+  .comparison .termSearch button { flex: 1 1 100%; }
   .quickFilters button { padding: 10px 12px; font-size: 13px; }
   .quickFilters input { font-size: 16px; }
 }

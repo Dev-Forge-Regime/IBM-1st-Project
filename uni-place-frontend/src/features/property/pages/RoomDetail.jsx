@@ -184,8 +184,15 @@ function RoomPage({ roomId, user }) {
   const { state } = useLocation();
   const selection = useRoomSelection(user);
   const search = state?.fromList && typeof state.search === 'string' ? state.search : '';
-  const { budget } = useMemo(() => parseBudget(readBudget(new URLSearchParams(search))), [search]);
+  const params = useMemo(() => new URLSearchParams(search), [search]);
+  const { budget } = useMemo(() => parseBudget(readBudget(params)), [params]);
   const backToList = () => navigate({ pathname: '/rooms', search });
+  const searchByTerm = filters => {
+    const next = new URLSearchParams(params);
+    next.delete('page');
+    Object.entries(filters).forEach(([key, value]) => next.set(key, value));
+    navigate({ pathname: '/rooms', search: next.toString() });
+  };
   const isAdmin = String(user?.userRole ?? '').toLowerCase() === 'admin';
 
   const [room, setRoom] = useState(null);
@@ -373,7 +380,10 @@ function RoomPage({ roomId, user }) {
       </nav>
 
       <div className={styles.container}>
-        {selection.ids.length > 0 && <RoomComparison selection={selection} budget={budget} />}
+        {selection.ids.length > 0 && (
+          <RoomComparison selection={selection} budget={budget} initialMonths={params.get('maxRentMin')}
+            onSearch={searchByTerm} />
+        )}
         {/* ── 상단: 이미지 + 기본정보 ── */}
         <div className={styles.topGrid}>
           <div className={styles.galleryCol}>

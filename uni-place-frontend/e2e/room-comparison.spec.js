@@ -193,6 +193,108 @@ for (const width of [320, 390, 1280]) {
   });
 }
 
+for (const width of [390, 1280]) {
+  test(`a period search is explicit and preserves room filters at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    const rooms = await mockRooms(page);
+    rooms[0].rentMin = 12;
+    rooms[1].rentMin = 6;
+    const search = [];
+    page.on('request', req => {
+      const url = new URL(req.url());
+      if (url.pathname === '/api/rooms') search.push(Object.fromEntries(url.searchParams));
+    });
+    await page.goto(`${origin}/rooms?buildingId=7&maxRentPrice=530000&minRoomSize=23&sort=deposit&page=3`);
+    for (const no of [101, 102]) await choose(page, no).click();
+    const open = page.getByRole('button', { name: '비교표 보기' });
+    const dialog = page.getByRole('dialog', { name: '방 비교' });
+    await open.click();
+    await dialog.getByRole('textbox', { name: '월 고정비 한도' }).fill('543210');
+    const duration = dialog.getByRole('textbox', { name: '예상 거주 기간' });
+    await duration.fill('6');
+    await expect(dialog.getByText('최소 12개월', { exact: true })).toBeVisible();
+    const initial = search.length;
+    await dialog.getByRole('button', { name: '6개월 월세방 찾기' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => search.length).toBe(initial + 1);
+    expect(search.at(-1)).toMatchObject({ roomSt: 'available', rentType: 'monthly_rent',
+      minRentMin: '1', maxRentMin: '6', page: '1', buildingId: '7', maxRentPrice: '530000',
+      minRoomSize: '23', sort: 'deposit' });
+    expect(JSON.stringify(search)).not.toContain('543210');
+    await expect(page).toHaveURL(/maxRentMin=6/);
+    await expect(page).not.toHaveURL(/543210|page=/);
+    await page.reload();
+    const quick = page.getByRole('region', { name: '자주 쓰는 검색 조건' });
+    await expect(quick.getByRole('button', { name: /거주 기간 6개월/ })).toBeVisible();
+    await expect(choose(page, 101)).toHaveAttribute('aria-pressed', 'true');
+    await page.getByText('102호 · 1층', { exact: true }).click();
+    await open.click();
+    await expect(duration).toHaveValue('6');
+    await expect(dialog.getByRole('textbox', { name: '월 고정비 한도' })).toHaveValue('');
+    await duration.fill('12');
+    await dialog.getByRole('button', { name: '12개월 월세방 찾기' }).click();
+    await expect(page).toHaveURL(/maxRentMin=12/);
+    await expect(page).toHaveURL(/buildingId=7/);
+    await expect(page).toHaveURL(/maxRentPrice=530000/);
+    await quick.getByRole('button', { name: /거주 기간 12개월/ }).click();
+    await quick.getByRole('button', { name: '기간 초기화' }).click();
+    await expect(page).not.toHaveURL(/RentMin/);
+    await expect(page).toHaveURL(/maxRentPrice=530000/);
+    await expect.poll(() => Object.keys(search.at(-1)).filter(key => key.endsWith('RentMin'))).toEqual([]);
+    expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
+  });
+}
+
+test('monthly quick filter rejects invalid periods and clears when switching to a short stay', async ({ page }) => {
+  await mockRooms(page);
+  await page.goto(`${origin}/rooms?maxRentMin=1e2&maxRentPrice=0`);
+  await expect(page.getByRole('alert')).toContainText('거주 기간');
+  await page.getByRole('button', { name: '상세 필터 초기화' }).click();
+  const quick = page.getByRole('region', { name: '자주 쓰는 검색 조건' });
+  await quick.getByRole('button', { name: '거주 기간' }).click();
+  for (const value of ['0', '1.5', '2147483648']) {
+    await quick.getByLabel('거주 기간 (개월)').fill(value);
+    await quick.getByRole('button', { name: '기간 적용' }).click();
+    await expect(quick.getByRole('alert')).toContainText('거주 기간');
+    await expect(page).not.toHaveURL(/maxRentMin/);
+  }
+  await quick.getByLabel('거주 기간 (개월)').fill('3');
+  await quick.getByRole('button', { name: '기간 적용' }).click();
+  await expect(page).toHaveURL(/maxRentMin=3/);
+  await page.getByRole('combobox', { name: '임대 유형' }).selectOption('stay');
+  await expect(page).not.toHaveURL(/RentMin/);
+  await expect(page).toHaveURL(/rentType=stay/);
+  await expect(page).toHaveURL(/maxRentPrice=0/);
+});
+
+test('period applies to recommendations only on opt-in and is checked against current room details', async ({ page }) => {
+  const rooms = await mockRooms(page);
+  rooms.forEach((room, index) => { room.rentMin = [7, null, 6, 3][index]; });
+  await page.addInitScript(() => localStorage.setItem('access_token', 'fixture'));
+  await page.route(`${origin}/api/users/me`, route => route.fulfill({
+    json: { success: true, data: { userId: 'tenant', userRole: 'tenant' } },
+  }));
+  const requests = [];
+  await page.route(`${origin}/api/ai/chat/agent-chatbot`, route => {
+    requests.push(route.request().postDataJSON().slots);
+    const recommendations = [1, 2, 3, 4].map(room_id => ({ room_id }));
+    return route.fulfill({ json: { success: true, data: { metadata: { recommendations } } } });
+  });
+  await page.goto(`${origin}/rooms?maxRentPrice=530000&maxRentMin=6`);
+  await page.getByRole('button', { name: 'AI 예산 추천' }).click();
+  const list = page.getByRole('list', { name: '예산에 맞는 추천 방' });
+  await expect(list.getByRole('link')).toHaveCount(3);
+  await page.getByRole('checkbox', { name: /검색 조건도 적용.*거주 6개월/ }).check();
+  await page.getByRole('button', { name: 'AI 맞춤 추천' }).click();
+  await expect(list.getByRole('link')).toHaveText(['가람 103호', '가람 104호']);
+  await expect(list.getByText(/^최소 계약 /)).toHaveText(['최소 계약 6개월', '최소 계약 3개월']);
+  expect(requests).toEqual([{ maxRentPrice: 530000 },
+    { maxRentPrice: 530000, rentType: 'monthly_rent', minRentMin: 1, maxRentMin: 6 }]);
+  await page.getByRole('button', { name: '입주 가능', exact: true }).click();
+  await expect(page).not.toHaveURL(/RentMin/);
+  await expect(list).toHaveCount(0);
+});
+
 test('restores selections and the active search after a detail visit and refresh', async ({ page }) => {
   const rooms = await mockRooms(page);
   await page.goto(`${origin}/rooms?maxRentPrice=600000`);

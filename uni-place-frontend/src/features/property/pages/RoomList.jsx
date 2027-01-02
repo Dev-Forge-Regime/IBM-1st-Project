@@ -16,7 +16,7 @@ import { useAuth } from '../../user/hooks/useAuth';
 import { comparisonKey, useRoomSelection } from '../hooks/useRoomSelection';
 import RoomBudget from './RoomBudget';
 import RoomQuickFilters from './RoomQuickFilters';
-import { roomPreferences } from '../utils/roomPreferences';
+import { monthlySearch, roomPreferences } from '../utils/roomPreferences';
 import { parseBudget, readBudget } from '../utils/roomBudget';
 import RoomComparison, { CompareToggle } from './RoomComparison';
 import { rentTypeLabel, statusLabel, sunLabel, withUnit } from '../utils/roomLabels';
@@ -29,6 +29,7 @@ const INIT_QUERY = {
   sort: 'roomId',
   direct: 'DESC',
   rentType: undefined,
+  maxRentMin: undefined,
   roomSt: undefined,
   roomType: undefined,
   roomNo: undefined,
@@ -45,8 +46,11 @@ const INIT_QUERY = {
 };
 function queryReducer(state, action) {
   switch (action.type) {
-    case 'SET_FILTER':
-      return { ...state, ...action.payload, page: 1 };
+    case 'SET_FILTER': {
+      const next = { ...state, ...action.payload, page: 1 };
+      if (next.rentType !== 'monthly_rent' || next.roomSt !== 'available') next.maxRentMin = undefined;
+      return next;
+    }
     case 'SET_PAGE':
       return { ...state, page: action.payload };
     case 'SET_SORT':
@@ -804,13 +808,15 @@ const TAB_IMAGES = {
     const p = (key) => searchParams.get(key) || undefined;
     const n = (key) =>
       searchParams.get(key) ? Number(searchParams.get(key)) : undefined;
+    const term = p('maxRentMin') ? monthlySearch(p('maxRentMin')) : {};
     return {
       ...INIT_QUERY,
       page: n('page') ?? 1,
       sort: p('sort') ?? 'roomId',
       direct: p('direct') ?? 'DESC',
-      rentType: p('rentType'),
-      roomSt: p('roomSt'),
+      rentType: p('rentType') ?? term.rentType,
+      roomSt: p('roomSt') ?? term.roomSt,
+      maxRentMin: term.maxRentMin,
       roomType: p('roomType'),
       roomNo: p('roomNo'),
       floor: n('floor'),
@@ -1107,7 +1113,7 @@ const TAB_IMAGES = {
         <main className={styles.main}>
           {/* ════ 방 목록 ════ */}
           {activeTab === 'rooms' && (
-            <RoomQuickFilters key={JSON.stringify([query.minRoomSize, query.maxRoomSize])}
+            <RoomQuickFilters key={JSON.stringify([query.minRoomSize, query.maxRoomSize, query.maxRentMin])}
               query={query} onChange={setFilter} />
           )}
           {activeTab === 'rooms' && preferences.error && (
@@ -1180,7 +1186,10 @@ const TAB_IMAGES = {
                   </select>
                 </div>
               </div>
-              {selection.ids.length > 0 && <RoomComparison selection={selection} budget={budget} />}
+              {selection.ids.length > 0 && (
+                <RoomComparison selection={selection} budget={budget} initialMonths={preferences.filters.maxRentMin}
+                  onSearch={setFilter} />
+              )}
               {roomLoading && (
                 <div className={styles.loadingWrap}>
                   <div className={styles.spinner} />

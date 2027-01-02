@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { areaRange, matchesPreferences, roomPreferences } from './roomPreferences';
+import { areaRange, matchesPreferences, monthlySearch, roomPreferences } from './roomPreferences';
 
 const request = {
   buildingId: 4, buildingNm: 'TEST', roomNo: 305, floor: 0,
@@ -46,11 +46,28 @@ describe('room search preferences', () => {
     expect(areaRange('', '0')).toEqual({ range: { maxRoomSize: 0 } });
   });
 
+  it('uses the planned months as an inclusive ceiling on a verified monthly minimum', () => {
+    const criteria = monthlySearch(6);
+    expect(criteria).toEqual({ roomSt: 'available', rentType: 'monthly_rent', maxRentMin: 6 });
+    const { filters, summary } = roomPreferences({ ...criteria, maxRentMin: '06' });
+    expect(filters).toEqual({ rentType: 'monthly_rent', minRentMin: 1, maxRentMin: 6 });
+    expect(summary).toContain('거주 6개월');
+    const listing = { ...room, rentType: 'monthly_rent' };
+    for (const rentMin of [1, 3, 6]) expect(matchesPreferences({ ...listing, rentMin }, filters)).toBe(true);
+    for (const rentMin of [7, 0, null, -1, 2.5, undefined, '3']) {
+      expect(matchesPreferences({ ...listing, rentMin }, filters)).toBe(false);
+    }
+    expect(matchesPreferences({ ...room, rentMin: 3 }, filters)).toBe(false);
+    expect(matchesPreferences(listing, {})).toBe(true);
+  });
+
   it.each([
     { roomNo: 'one' }, { floor: 1.2 }, { buildingId: -2 }, { minParkingCapacity: -1 },
     { minRoomSize: '1e30' }, { minRoomSize: -1 }, { maxRoomCapacity: 0 },
     { minRoomSize: 25, maxRoomSize: 24 }, { minRoomCapacity: 3, maxRoomCapacity: 2 },
     { roomSt: 'invalid' }, { roomType: 'constructor' }, { sunDirection: 'x' }, { minRoomCapacity: 2147483648 },
+    { maxRentMin: 0 }, { maxRentMin: '2e2' }, { maxRentMin: 1.5 }, { maxRentMin: 2147483648 },
+    { rentType: 'stay', maxRentMin: 3 }, { roomSt: 'contracted', maxRentMin: 6 },
   ])('rejects invalid conditions before requesting recommendations %o', query => {
     expect(roomPreferences(query)).toEqual({ error: expect.any(String) });
   });

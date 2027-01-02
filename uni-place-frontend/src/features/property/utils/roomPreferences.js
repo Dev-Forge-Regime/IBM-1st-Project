@@ -1,4 +1,5 @@
 import { rentTypeLabel, roomTypeLabel, statusLabel, sunLabel } from './roomLabels';
+import { parseStayMonths } from './roomCosts';
 
 const enums = {
   roomType: roomTypeLabel,
@@ -36,6 +37,16 @@ export function rangeLabel(min, max, unit) {
   return min === max ? `${min}${unit}` : `${min}~${max}${unit}`;
 }
 
+export function monthlySearch(months) {
+  return { rentType: 'monthly_rent', roomSt: 'available', maxRentMin: months };
+}
+
+export function searchMonths(value) {
+  const { months, error } = parseStayMonths(String(value ?? ''));
+  if (!months || months > 2147483647) return { error: error || '거주 기간을 확인해 주세요.' };
+  return { months };
+}
+
 // Only public search conditions may be added to the budget on explicit selection.
 export function roomPreferences(query) {
   const { range, error } = areaRange(query.minRoomSize, query.maxRoomSize);
@@ -58,12 +69,24 @@ export function roomPreferences(query) {
     filters[key] = query[key];
   }
   if (query.buildingNm?.trim()) filters.buildingNm = query.buildingNm.trim();
+  if (query.maxRentMin != null) {
+    const term = searchMonths(query.maxRentMin);
+    if (term.error) return { error: term.error };
+    if ((query.rentType && query.rentType !== 'monthly_rent') || (query.roomSt && query.roomSt !== 'available')) {
+      return { error: '거주 기간은 입주 가능한 월세방에만 적용할 수 있습니다.' };
+    }
+    // A zero or missing minimum does not confirm eligibility for the requested stay.
+    filters.rentType = 'monthly_rent';
+    filters.minRentMin = 1;
+    filters.maxRentMin = term.months;
+  }
 
   const summary = [
     filters.buildingNm || (filters.buildingId && `건물 번호 ${filters.buildingId}`),
     filters.roomNo && `${filters.roomNo}호`,
     filters.floor != null && `${filters.floor}층`,
     ...Object.entries(enums).map(([key, labels]) => labels[filters[key]]),
+    filters.maxRentMin && `거주 ${filters.maxRentMin}개월`,
     rangeLabel(filters.minRoomSize, filters.maxRoomSize, '㎡'),
     rangeLabel(filters.minRoomCapacity, filters.maxRoomCapacity, '인'),
     filters.minParkingCapacity != null && `주차 ${filters.minParkingCapacity}대 이상`,
@@ -89,6 +112,8 @@ export function matchesPreferences(room, filters) {
     if (!Number.isInteger(room.roomCapacity) || room.roomCapacity < 1) return false;
   }
   if (filters.minParkingCapacity != null && !Number.isInteger(room.parkingCapacity)) return false;
+  if (filters.maxRentMin != null && (!Number.isInteger(room.rentMin) ||
+      room.rentMin < 1 || room.rentMin > filters.maxRentMin)) return false;
   return inRange(room.roomCapacity, filters.minRoomCapacity, filters.maxRoomCapacity)
     && inRange(room.roomSize, filters.minRoomSize, filters.maxRoomSize)
     && inRange(room.parkingCapacity, filters.minParkingCapacity);
